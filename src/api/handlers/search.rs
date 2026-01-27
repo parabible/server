@@ -10,7 +10,7 @@ use utoipa::IntoParams;
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{EditionContent, SearchResponse, SearchResultRow};
-use crate::models::reference::{parse_reference, ref_path_to_display};
+use crate::models::reference::{parse_range_filter, ref_path_to_display};
 use crate::models::search::{parse_search_terms, SearchScope};
 use crate::validation::{validate_editions, validate_pagination};
 
@@ -19,7 +19,30 @@ pub struct SearchParams {
     /// Comma-separated list of edition slugs
     #[param(example = "bible.sblgnt")]
     pub editions: String,
-    /// Optional reference range to limit search (e.g., "MAT 5-7")
+    /// Optional range filter to limit search scope. Supports multiple formats that can be combined with commas:
+    ///
+    /// **Corpus abbreviations:**
+    /// - `ot` - Old Testament (Gen-Mal)
+    /// - `nt` - New Testament (Matt-Rev)
+    /// - `apoc` - Apocrypha/Deuterocanonical books
+    /// - `af` - Apostolic Fathers
+    /// - `bible` - OT + NT combined
+    ///
+    /// **Book references:**
+    /// - Single book: `Matt`, `Genesis`, `1Cor`
+    /// - Book range: `Matt-Rev`, `Gen-Mal`, `1Cor-Gal`
+    ///
+    /// **Chapter/verse references:**
+    /// - Chapter range: `Matt 5-7`
+    /// - Single chapter: `Matt 5`
+    /// - Verse range: `Matt 5:1-10`
+    /// - Cross-chapter: `Matt 5:1-6:13`
+    ///
+    /// **Composite filters (comma-separated):**
+    /// - `ot,nt` - OT and NT
+    /// - `Matt 5-7,Luke 1-2` - Multiple ranges
+    /// - `af,Matt` - Apostolic Fathers plus Matthew
+    #[param(example = "nt")]
     #[serde(default)]
     pub range: Option<String>,
     /// Search scope/granularity
@@ -62,8 +85,8 @@ pub async fn search(
     // Validate inputs
     let editions = validate_editions(&params.editions)?;
 
-    let reference = match &params.range {
-        Some(r) => Some(parse_reference(r)?),
+    let range_filter = match &params.range {
+        Some(r) => Some(parse_range_filter(r)?),
         None => None,
     };
 
@@ -78,7 +101,7 @@ pub async fn search(
     // The editions list is used only for fetching text content to display
     let (search_results, total) = state
         .search_service
-        .search(params.scope, terms, reference, page, page_size)
+        .search(params.scope, terms, range_filter, page, page_size)
         .await?;
 
     // Get ref_path values for fetching text content

@@ -1,13 +1,13 @@
-use crate::models::reference::ParsedReference;
+use crate::models::reference::RangeFilter;
 use crate::models::search::{SearchScope, SearchTerm};
 use crate::validation::escape_sql_string;
 
 /// Build a search query for multi-term morphological search
-/// Searches across all tokens in the database; use reference filter to limit scope
+/// Searches across all tokens in the database; use range filter to limit scope
 pub struct SearchQueryBuilder {
     pub scope: SearchScope,
     pub terms: Vec<SearchTerm>,
-    pub reference: Option<ParsedReference>,
+    pub range_filter: Option<RangeFilter>,
     pub page_size: u32,
     pub page: u32,
 }
@@ -17,14 +17,14 @@ impl SearchQueryBuilder {
         Self {
             scope,
             terms,
-            reference: None,
+            range_filter: None,
             page_size: 10,
             page: 0,
         }
     }
 
-    pub fn with_reference(mut self, reference: Option<ParsedReference>) -> Self {
-        self.reference = reference;
+    pub fn with_range_filter(mut self, range_filter: Option<RangeFilter>) -> Self {
+        self.range_filter = range_filter;
         self
     }
 
@@ -70,11 +70,12 @@ impl SearchQueryBuilder {
             }
         }
 
-        // WHERE clause - search across all tokens, filter by reference if specified
+        // WHERE clause - search across all tokens, filter by range if specified
+        // Use qualified column name to avoid ambiguity with aggregated alias
         let mut where_clauses = vec![];
 
-        if let Some(ref parsed_ref) = self.reference {
-            where_clauses.push(parsed_ref.to_ref_path_condition("ref_path"));
+        if let Some(ref range_filter) = self.range_filter {
+            where_clauses.push(range_filter.to_sql_condition("tokens.ref_path"));
         }
 
         let where_clause_str = if where_clauses.is_empty() {
@@ -119,6 +120,7 @@ LIMIT {limit} OFFSET {offset}"#,
     /// This version doesn't include per-term token arrays (t0, t1, etc.)
     /// Uses a CTE pattern to avoid window function serialization issues with clickhouse-rs
     pub fn build_basic(&self) -> String {
+        // NB: It is critical that updates to this query are also reflected in build_count()
         let scope_col = self.scope.to_column();
         let group_col = self.scope.to_group_column();
 
@@ -149,10 +151,11 @@ LIMIT {limit} OFFSET {offset}"#,
         }
 
         // WHERE clause - search across all tokens, not just a single edition
+        // Use qualified column name to avoid ambiguity with aggregated alias
         let mut where_clauses = vec![];
 
-        if let Some(ref parsed_ref) = self.reference {
-            where_clauses.push(parsed_ref.to_ref_path_condition("ref_path"));
+        if let Some(ref range_filter) = self.range_filter {
+            where_clauses.push(range_filter.to_sql_condition("tokens.ref_path"));
         }
 
         let where_clause = if where_clauses.is_empty() {
@@ -191,6 +194,49 @@ LIMIT {limit} OFFSET {offset}"#,
             having = having_clauses.join(" AND "),
             limit = self.page_size,
             offset = self.page * self.page_size,
+        )
+    }
+
+    /// Build a count-only query (no pagination, just returns total count)
+    /// Used when the paginated query returns no rows to still get the correct total
+    pub fn build_count(&self) -> String {
+        let group_col = self.scope.to_group_column();
+
+        let mut having_clauses = vec![format!("{} != 0", group_col)];
+
+        for (i, term) in self.terms.iter().enumerate() {
+            let filter = self.build_term_filter(term);
+
+            if term.inverted {
+                having_clauses.push(format!("countIf({}) = 0", filter));
+            } else {
+                having_clauses.push(format!("countIf({}) >= 1", filter));
+            }
+        }
+
+        let mut where_clauses = vec![];
+        if let Some(ref range_filter) = self.range_filter {
+            where_clauses.push(range_filter.to_sql_condition("tokens.ref_path"));
+        }
+
+        let where_clause = if where_clauses.is_empty() {
+            "1=1".to_string()
+        } else {
+            where_clauses.join(" AND ")
+        };
+
+        format!(
+            r#"SELECT count(*) AS total_count
+FROM (
+    SELECT 1
+    FROM tokens
+    WHERE {where_clause}
+    GROUP BY {group_col}
+    HAVING {having}
+)"#,
+            where_clause = where_clause,
+            group_col = group_col,
+            having = having_clauses.join(" AND "),
         )
     }
 
@@ -288,7 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn test_with_reference_filter() {
+    fn test_with_range_filter() {
+        use crate::models::reference::{RefPathBound, RangeFilter};
+
         let terms = vec![SearchTerm {
             id: "t0".into(),
             inverted: false,
@@ -299,20 +347,62 @@ mod tests {
             },
         }];
 
-        let reference = ParsedReference {
-            book_id: 40,
-            book_name: "Matthew".into(),
-            start_chapter: 5,
-            start_verse: None,
-            end_chapter: 5,
-            end_verse: None,
+        // Test with a simple chapter range filter
+        let range_filter = RangeFilter {
+            bounds: vec![RefPathBound {
+                start: vec![40, 5],
+                end: vec![40, 6],
+                label: "Matthew 5".into(),
+            }],
         };
 
         let builder = SearchQueryBuilder::new(SearchScope::Clause, terms)
-            .with_reference(Some(reference));
+            .with_range_filter(Some(range_filter));
         let sql = builder.build();
 
-        assert!(sql.contains("ref_path >= [40, 5]"));
-        assert!(sql.contains("ref_path < [40, 6]"));
+        assert!(sql.contains("tokens.ref_path >= [40, 5]"));
+        assert!(sql.contains("tokens.ref_path < [40, 6]"));
+    }
+
+    #[test]
+    fn test_with_composite_range_filter() {
+        use crate::models::reference::{RefPathBound, RangeFilter};
+
+        let terms = vec![SearchTerm {
+            id: "t0".into(),
+            inverted: false,
+            features: {
+                let mut m = HashMap::new();
+                m.insert("part_of_speech".into(), "noun".into());
+                m
+            },
+        }];
+
+        // Test with composite filter (OT + Matt 5-7)
+        let range_filter = RangeFilter {
+            bounds: vec![
+                RefPathBound {
+                    start: vec![1],
+                    end: vec![40],
+                    label: "Old Testament".into(),
+                },
+                RefPathBound {
+                    start: vec![40, 5],
+                    end: vec![40, 8],
+                    label: "Matthew 5-7".into(),
+                },
+            ],
+        };
+
+        let builder = SearchQueryBuilder::new(SearchScope::Clause, terms)
+            .with_range_filter(Some(range_filter));
+        let sql = builder.build();
+
+        // Should have OR-combined conditions
+        assert!(sql.contains("tokens.ref_path >= [1]"));
+        assert!(sql.contains("tokens.ref_path < [40]"));
+        assert!(sql.contains("tokens.ref_path >= [40, 5]"));
+        assert!(sql.contains("tokens.ref_path < [40, 8]"));
+        assert!(sql.contains(" OR "));
     }
 }

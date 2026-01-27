@@ -2,7 +2,7 @@ use clickhouse::{Client, Row};
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::models::reference::ParsedReference;
+use crate::models::reference::RangeFilter;
 use crate::models::search::{SearchScope, SearchTerm};
 use crate::query::search::SearchQueryBuilder;
 
@@ -27,6 +27,12 @@ struct SearchRowBasic {
     total_count: u64,
 }
 
+/// Row structure for count-only queries
+#[derive(Debug, Row, Deserialize)]
+struct CountRow {
+    total_count: u64,
+}
+
 pub struct SearchService {
     db: Client,
 }
@@ -43,7 +49,7 @@ impl SearchService {
         &self,
         scope: SearchScope,
         terms: Vec<SearchTerm>,
-        reference: Option<ParsedReference>,
+        range_filter: Option<RangeFilter>,
         page: u32,
         page_size: u32,
     ) -> Result<(Vec<SearchResult>, u64), AppError> {
@@ -55,7 +61,7 @@ impl SearchService {
         // The term-specific token arrays can be computed client-side if needed,
         // or we can use a different approach for highlighting
         let builder = SearchQueryBuilder::new(scope, terms)
-            .with_reference(reference)
+            .with_range_filter(range_filter)
             .with_pagination(page, page_size);
 
         let sql = builder.build_basic();
@@ -63,7 +69,16 @@ impl SearchService {
 
         let rows: Vec<SearchRowBasic> = self.db.query(&sql).fetch_all().await?;
 
-        let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
+        // Get total count from first row, or run a separate count query if no rows
+        let total_count = if let Some(first_row) = rows.first() {
+            first_row.total_count
+        } else {
+            // No rows on this page - run a separate count query to get the actual total
+            let count_sql = builder.build_count();
+            tracing::debug!("Count query: {}", count_sql);
+            let count_rows: Vec<CountRow> = self.db.query(&count_sql).fetch_all().await?;
+            count_rows.first().map(|r| r.total_count).unwrap_or(0)
+        };
 
         let results: Vec<SearchResult> = rows
             .into_iter()
