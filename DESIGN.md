@@ -1,0 +1,405 @@
+# Parabible API Server - Technical Design Document
+
+## 1. Overview
+
+This document describes the technical architecture and design decisions for the Parabible API server. The server provides a REST API for accessing biblical texts, morphological data, and advanced search capabilities across multiple editions and languages.
+
+## 2. Technology Stack
+
+### 2.1 Core Technologies
+
+| Technology | Version | Purpose |
+|------------|---------|---------|
+| **Rust** | 2021 edition | Systems programming language with memory safety |
+| **Axum** | 0.7 | Async web framework built on Tower/Hyper |
+| **ClickHouse** | (via clickhouse crate 0.13) | Column-oriented database for analytical queries |
+| **Tokio** | 1.x | Async runtime |
+
+### 2.2 Why These Choices?
+
+**Rust over Node.js/Python:**
+- Memory safety without garbage collection pauses
+- Predictable latency for API responses
+- Strong type system catches errors at compile time
+- Excellent async performance for database-heavy workloads
+
+**Axum over Actix-web/Rocket:**
+- Built on Tower middleware ecosystem (composable, well-tested)
+- First-class async/await support
+- Excellent ergonomics with extractors
+- Strong community and Tokio team backing
+
+**ClickHouse over PostgreSQL/SQLite:**
+- Optimized for analytical queries over large text corpora
+- Excellent performance for GROUP BY aggregations (search queries)
+- Array data types for ref_path storage
+- Columnar storage efficient for morphological feature filtering
+
+## 3. Database Schema
+
+### 3.1 Tables
+
+#### `text_units`
+Stores rendered text content at the verse/segment level.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `edition_slug` | String | Edition identifier (e.g., "bible.sblgnt") |
+| `ref_path` | Array(UInt32) | Reference path [book, chapter, verse, ...] |
+| `master_ref_start` | UInt32 | Alignment key for parallel texts |
+| `master_ref_end` | UInt32 | End alignment key (for spanning content) |
+| `ref_display_label` | String | Human-readable reference |
+| `content_html` | Nullable(String) | Pre-rendered HTML content |
+| `content_json` | Nullable(String) | Token stream as JSON |
+| `segment_type` | String | "content" or "heading" |
+| `local_sequence` | UInt32 | Ordering within edition |
+
+#### `tokens`
+Stores word-level data with morphological features.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `edition_slug` | String | Edition identifier |
+| `token_id` | UInt32 | Unique token ID within edition |
+| `ref_path` | Array(UInt32) | Reference path |
+| `surface_text` | String | Display form of word |
+| `lexeme` | Nullable(String) | Dictionary form |
+| `gloss` | Nullable(String) | English gloss |
+| `part_of_speech` | Nullable(String) | POS tag |
+| `clause_node_id` | Nullable(UInt32) | Syntax tree: clause |
+| `sentence_node_id` | Nullable(UInt32) | Syntax tree: sentence |
+| `phrase_node_id` | Nullable(UInt32) | Syntax tree: phrase |
+| `master_ref_node_id` | Nullable(UInt32) | Cross-edition alignment |
+| *...morphological features...* | Various | case_, number, gender, tense, voice, mood, person, stem, state, etc. |
+
+#### `text_footnotes`
+Stores footnotes and apparatus entries.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `edition_slug` | String | Edition identifier |
+| `note_id` | String | Unique note identifier |
+| `note_type` | String | Type of note |
+| `content_html` | String | Note content |
+
+### 3.2 Key Design Decisions
+
+**ref_path as Array:**
+- Enables hierarchical reference representation [book, chapter, verse, segment]
+- ClickHouse array comparison operators simplify range queries
+- `ref_path >= [40, 5] AND ref_path < [40, 6]` naturally selects Matthew chapter 5
+
+**master_ref_start for Alignment:**
+- Single integer key enables efficient JOINs across editions
+- Skeleton/driver pattern: query one edition, join others by master_ref_start
+- Handles versification differences between traditions
+
+**Separate tokens Table:**
+- Normalized storage for morphological data
+- Efficient columnar filtering on specific features
+- Supports complex multi-term queries with GROUP BY
+
+## 4. API Design
+
+### 4.1 Endpoint Overview
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/health` | GET | Health check |
+| `/v1/corpora` | GET | List available corpora and books |
+| `/v1/editions` | GET | List available text editions |
+| `/v1/text` | GET | Retrieve parallel text for reading |
+| `/v1/editions/{slug}/tokens/{id}` | GET | Get full token data |
+| `/v1/editions/{slug}/notes/{id}` | GET | Get footnote content |
+| `/v1/search` | GET | Advanced multi-term search |
+
+### 4.2 Reference Format
+
+References use a controlled vocabulary format:
+
+```
+BOOK CHAPTER[:VERSE[-[CHAPTER:]VERSE]]
+
+Examples:
+  MAT 5           -> Matthew chapter 5
+  MAT 5:1         -> Matthew 5:1
+  MAT 5:1-10      -> Matthew 5:1-10
+  MAT 5:1-6:13    -> Matthew 5:1 through 6:13
+```
+
+Book identifiers map to numeric IDs:
+- Genesis = 1, Exodus = 2, ..., Malachi = 39
+- Matthew = 40, Mark = 41, ..., Revelation = 66
+- 1 Clement = 1001, ..., Shepherd of Hermas = 1013
+
+### 4.3 Response Format
+
+All responses use JSON. Text retrieval returns rows aligned by master_ref_start:
+
+```json
+{
+  "range": { "start": "MAT 5:1", "end": "MAT 5:10" },
+  "rows": [
+    [
+      {
+        "edition": "bible.sblgnt",
+        "display_ref": ["Matt", "5", "1"],
+        "type": "content",
+        "content_json": [...]
+      },
+      {
+        "edition": "bible.net",
+        "display_ref": ["Matt", "5", "1"],
+        "type": "content",
+        "content_html": "..."
+      }
+    ]
+  ]
+}
+```
+
+### 4.4 Search Term Format
+
+Search terms are passed as query parameters with dot notation:
+
+```
+t.{index}.{field}={value}
+t.{index}.inverted={true|false}
+t.{index}.features.{feature}={value}
+
+Example:
+?t.0.features.part_of_speech=noun&t.0.features.case=nom&t.1.features.part_of_speech=verb&t.1.features.tense=aor
+```
+
+## 5. Query Patterns
+
+### 5.1 Skeleton/Driver Pattern (Parallel Text)
+
+To align multiple editions, use one edition as the "driver" to establish ordering:
+
+```sql
+WITH base_skeleton AS (
+    SELECT master_ref_start, local_sequence AS sort_order
+    FROM text_units
+    WHERE edition_slug = 'bible.sblgnt'
+      AND ref_path >= [40, 5] AND ref_path < [40, 6]
+)
+SELECT t.edition_slug, t.ref_display_label, t.content_html, t.content_json
+FROM text_units t
+JOIN base_skeleton b ON t.master_ref_start = b.master_ref_start
+WHERE t.edition_slug IN ('bible.sblgnt', 'bible.net', 'bible.niv')
+ORDER BY b.sort_order, t.edition_slug;
+```
+
+### 5.2 Multi-Term Search Pattern
+
+Find syntactic units matching multiple criteria using aggregation:
+
+```sql
+SELECT
+    clause_node_id,
+    groupArray(token_id) FILTER (WHERE part_of_speech = 'noun' AND case_ = 'nom') AS t0,
+    groupArray(token_id) FILTER (WHERE part_of_speech = 'verb' AND tense = 'aor') AS t1
+FROM tokens
+WHERE edition_slug = 'bible.sblgnt'
+  AND ref_path >= [40, 1] AND ref_path < [40, 10]
+GROUP BY clause_node_id
+HAVING length(t0) >= 1
+   AND length(t1) >= 1
+   AND set_cover_possible([t0, t1]) = 1
+ORDER BY min(master_ref_node_id)
+LIMIT 10 OFFSET 0;
+```
+
+### 5.3 The set_cover_possible UDF
+
+This user-defined function validates that distinct tokens can satisfy all search terms:
+
+```
+set_cover_possible([1,2], [1,2])       -- True:  pick 1 from first, 2 from second
+set_cover_possible([1], [1])           -- False: only token 1, can't fill 2 slots
+set_cover_possible([1,2], [2,3], [3,1]) -- True: pick 1, 2, 3 (one from each)
+```
+
+Without this check, a single noun could satisfy two separate "find a noun" terms.
+
+## 6. Architecture Decisions
+
+### 6.1 Simplified Query Builder (vs. pb2rs)
+
+The pb2rs implementation uses a three-layer compilation:
+1. AST (abstract syntax tree of the request)
+2. SQL IR (intermediate representation)
+3. SQL string emission
+
+**Decision: Use single-layer query builder**
+
+Rationale:
+- The SQL patterns are relatively fixed and well-understood
+- Three layers add complexity without proportional benefit
+- Debugging requires tracing through multiple transformations
+- A fluent builder API is sufficient and more readable
+
+```rust
+// Single-layer approach
+QueryBuilder::new("tokens")
+    .select("clause_node_id")
+    .select("groupArray(token_id) FILTER (WHERE ...) AS t0")
+    .where_clause("edition_slug = 'bible.sblgnt'")
+    .group_by("clause_node_id")
+    .having("length(t0) >= 1")
+    .build()  // -> SQL string
+```
+
+### 6.2 Service Layer Pattern
+
+Each endpoint has a corresponding service that encapsulates business logic:
+
+```
+Handler (HTTP concerns) -> Service (business logic) -> Database (queries)
+```
+
+Benefits:
+- Handlers remain thin and focused on HTTP concerns
+- Services are testable without HTTP infrastructure
+- Database queries are isolated and reusable
+
+### 6.3 Shared State via Arc<AppState>
+
+All services are instantiated once and shared across handlers:
+
+```rust
+pub struct AppState {
+    pub text_service: Arc<TextService>,
+    pub search_service: Arc<SearchService>,
+    // ...
+}
+```
+
+Axum extracts `State<Arc<AppState>>` in handlers, providing thread-safe access.
+
+### 6.4 Error Handling Strategy
+
+Unified `AppError` enum with automatic HTTP status mapping:
+
+```rust
+#[derive(Error, Debug)]
+pub enum AppError {
+    #[error("Database error: {0}")]
+    Database(#[from] clickhouse::error::Error),
+
+    #[error("Not found: {0}")]
+    NotFound(String),
+
+    #[error("Bad request: {0}")]
+    BadRequest(String),
+
+    #[error("Invalid reference: {0}")]
+    InvalidReference(String),
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            AppError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::NotFound(_) => StatusCode::NOT_FOUND,
+            AppError::BadRequest(_) | AppError::InvalidReference(_) => StatusCode::BAD_REQUEST,
+        };
+        (status, Json(ErrorBody { ... })).into_response()
+    }
+}
+```
+
+### 6.5 Configuration Management
+
+Environment-based configuration with sensible defaults:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CLICKHOUSE_URL` | `http://localhost:8123` | ClickHouse HTTP endpoint |
+| `CLICKHOUSE_USER` | `default` | Database user |
+| `CLICKHOUSE_PASSWORD` | `pass` | Database password |
+| `CLICKHOUSE_DB` | `parabible` | Database name |
+| `PORT` | `3000` | Server port |
+
+### 6.6 Input Validation Strategy
+
+Two-layer validation:
+
+1. **API Layer**: Validate format and bounds
+   - Edition slugs: alphanumeric + dots/hyphens
+   - References: controlled vocabulary format
+   - Pagination: page_size <= 100
+
+2. **Query Layer**: Escape values for SQL safety
+   - Single quotes escaped
+   - No raw string interpolation of user input
+
+### 6.7 Search Result Highlighting
+
+Search results include highlighting markers in the token stream:
+
+| Marker | Meaning |
+|--------|---------|
+| `"temp": "hot"` | Token directly matches a search term |
+| `"temp": "warm"` | Token is in the same scope (clause/sentence) as matches |
+
+This enables the frontend to visually distinguish matched terms from context.
+
+## 7. Performance Considerations
+
+### 7.1 Caching Strategy
+
+- **Edition metadata**: Cached in-memory on first access (OnceCell)
+- **Corpus/book hierarchy**: Static data, loaded once at startup
+- **Query results**: Not cached (ClickHouse is fast, data changes)
+
+### 7.2 Concurrent Query Execution
+
+Use `tokio::join!` or `futures::join_all` for parallel queries:
+
+```rust
+let (skeleton, editions_meta) = tokio::join!(
+    self.get_skeleton(&driver, &reference),
+    self.get_edition_metadata(&editions)
+);
+```
+
+### 7.3 Pagination
+
+All list endpoints support pagination to avoid large result sets:
+- `/v1/search`: page, pageSize parameters
+- Results include total count for UI pagination
+
+## 8. Security Considerations
+
+### 8.1 SQL Injection Prevention
+
+- All user values escaped before interpolation
+- Field names validated against allowlist
+- No dynamic column selection from user input
+
+### 8.2 Input Bounds
+
+- Reference strings limited to reasonable length
+- Pagination bounds enforced (max page_size: 100)
+- Edition list limited to prevent DoS via massive JOINs
+
+### 8.3 CORS Configuration
+
+Tower-http CORS middleware configured for frontend origins.
+
+## 9. Future Considerations
+
+### 9.1 Potential Enhancements
+
+- **WebSocket support**: Real-time search results
+- **GraphQL endpoint**: Flexible querying for complex UIs
+- **Response caching**: Redis/memcached for hot queries
+- **Rate limiting**: Tower middleware for API protection
+
+### 9.2 Schema Evolution
+
+- ClickHouse supports adding columns without downtime
+- New morphological features can be added to tokens table
+- API versioning (/v1/) allows breaking changes in /v2/

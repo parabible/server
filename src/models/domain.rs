@@ -1,0 +1,123 @@
+use serde::Serialize;
+use utoipa::ToSchema;
+
+// === Corpora Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct CorporaResponse {
+    pub corpora: Vec<Corpus>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Corpus {
+    pub id: String,
+    pub name: String,
+    pub books: Vec<Book>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Book {
+    pub id: u32,
+    pub name: String,
+    pub abbreviation: String,
+    pub chapters: u32,
+}
+
+// === Editions Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct EditionsResponse {
+    pub editions: Vec<Edition>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Edition {
+    pub slug: String,
+    pub shortname: String,
+    pub title: String,
+    pub language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+}
+
+// === Text Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct NavigationInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TextResponse {
+    pub range: RangeInfo,
+    pub navigation: NavigationInfo,
+    pub rows: Vec<Vec<EditionContent>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RangeInfo {
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct EditionContent {
+    pub edition: String,
+    pub display_ref: Vec<String>,
+    #[serde(rename = "type")]
+    pub content_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub content_json: Option<serde_json::Value>,
+}
+
+// === Token Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct Feature {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TokenResponse {
+    pub token_id: u64,
+    pub surface: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexeme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    pub features: Vec<Feature>,
+}
+
+// === Note Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct NoteResponse {
+    pub note_id: String,
+    pub note_type: String,
+    pub content_html: String,
+}
+
+// === Search Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct SearchResultRow {
+    /// Master reference display (e.g., ["GEN", "3", "16"])
+    pub display_ref: Vec<String>,
+    /// Text content from each requested edition
+    pub editions: Vec<EditionContent>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SearchResponse {
+    pub total_results: u64,
+    pub page: u32,
+    pub page_size: u32,
+    pub results: Vec<SearchResultRow>,
+}
