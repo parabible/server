@@ -1,4 +1,4 @@
-use clickhouse::{Client, Row};
+use clickhouse::Client;
 use serde::Deserialize;
 
 use crate::error::AppError;
@@ -17,22 +17,22 @@ pub struct SearchResult {
     pub total_count: u64,
 }
 
-/// Row structure for search results with up to 4 term arrays
-/// This is a limitation of the current approach - for more terms,
-/// we'd need a different query strategy
-#[derive(Debug, Row, Deserialize)]
-struct SearchRowBasic {
+/// ClickHouse JSON format response structure
+/// This allows us to get rows_before_limit_at_least for efficient pagination
+#[derive(Debug, Deserialize)]
+struct ClickHouseJsonResponse {
+    data: Vec<SearchRowJson>,
+    rows_before_limit_at_least: u64,
+}
+
+/// Row structure for JSON format results
+/// ClickHouse JSON format returns arrays as actual JSON arrays, not strings
+#[derive(Debug, Deserialize)]
+struct SearchRowJson {
     scope_id: String,
     ref_path: Vec<u32>,
     source_edition: String,
     all_tokens: Vec<u64>,
-    total_count: u64,
-}
-
-/// Row structure for count-only queries
-#[derive(Debug, Row, Deserialize)]
-struct CountRow {
-    total_count: u64,
 }
 
 pub struct SearchService {
@@ -47,6 +47,9 @@ impl SearchService {
     /// Execute a multi-term search query across all tokens
     /// The search runs against all editions; the editions parameter in the handler
     /// is used only for fetching text content to display.
+    ///
+    /// Uses FORMAT JSON to get rows_before_limit_at_least for efficient pagination
+    /// without needing to materialize the entire result set for counting.
     pub async fn search(
         &self,
         scope: SearchScope,
@@ -59,9 +62,6 @@ impl SearchService {
             return Err(AppError::BadRequest("No search terms provided".into()));
         }
 
-        // For simplicity, we'll use a basic query that returns scope_id, sort_key, all_tokens
-        // The term-specific token arrays can be computed client-side if needed,
-        // or we can use a different approach for highlighting
         let builder = SearchQueryBuilder::new(scope, terms)
             .with_range_filter(range_filter)
             .with_pagination(page, page_size);
@@ -69,20 +69,17 @@ impl SearchService {
         let sql = builder.build_basic();
         tracing::debug!("Search query: {}", sql);
 
-        let rows: Vec<SearchRowBasic> = self.db.query(&sql).fetch_all().await?;
+        // Use fetch_bytes() with JSON format to get rows_before_limit_at_least
+        let mut cursor = self.db.query(&sql).fetch_bytes("JSON")?;
+        let bytes = cursor.collect().await?;
 
-        // Get total count from first row, or run a separate count query if no rows
-        let total_count = if let Some(first_row) = rows.first() {
-            first_row.total_count
-        } else {
-            // No rows on this page - run a separate count query to get the actual total
-            let count_sql = builder.build_count();
-            tracing::debug!("Count query: {}", count_sql);
-            let count_rows: Vec<CountRow> = self.db.query(&count_sql).fetch_all().await?;
-            count_rows.first().map(|r| r.total_count).unwrap_or(0)
-        };
+        // Parse the JSON response
+        let response: ClickHouseJsonResponse = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::Internal(format!("Failed to parse ClickHouse JSON response: {}", e)))?;
 
-        let results: Vec<SearchResult> = rows
+        let total_count = response.rows_before_limit_at_least;
+
+        let results: Vec<SearchResult> = response.data
             .into_iter()
             .map(|row| SearchResult {
                 scope_id: row.scope_id,
@@ -90,7 +87,7 @@ impl SearchService {
                 source_edition: row.source_edition,
                 all_tokens: row.all_tokens,
                 term_tokens: vec![], // Not populated in basic query
-                total_count: row.total_count,
+                total_count,
             })
             .collect();
 

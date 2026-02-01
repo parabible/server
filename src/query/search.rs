@@ -46,8 +46,8 @@ impl SearchQueryBuilder {
         ];
 
         let mut having_clauses = vec![
-            // Ensure the scope column is valid (not null/zero) - use != 0 to include negative hashes
-            format!("{} != 0", group_col),
+            // Filter out null/empty groups - uses appropriate check for column type
+            self.scope.to_group_filter().to_string(),
         ];
         let mut positive_term_aliases = vec![];
 
@@ -116,17 +116,16 @@ LIMIT {limit} OFFSET {offset}"#,
         )
     }
 
-    /// Build a simplified query that returns fixed columns compatible with Row derive
+    /// Build a simplified query that returns fixed columns compatible with JSON parsing.
     /// This version doesn't include per-term token arrays (t0, t1, etc.)
-    /// Uses a CTE pattern to avoid window function serialization issues with clickhouse-rs
+    /// Uses FORMAT JSON to get rows_before_limit_at_least for efficient pagination.
     pub fn build_basic(&self) -> String {
-        // NB: It is critical that updates to this query are also reflected in build_count()
         let scope_col = self.scope.to_column();
         let group_col = self.scope.to_group_column();
 
         let mut having_clauses = vec![
-            // Use != 0 to include negative hash values (e.g., master_ref_node_id can be negative Int64)
-            format!("{} != 0", group_col),
+            // Filter out null/empty groups - uses appropriate check for column type
+            self.scope.to_group_filter().to_string(),
         ];
         let mut positive_term_aliases = vec![];
 
@@ -171,8 +170,8 @@ LIMIT {limit} OFFSET {offset}"#,
         // matches multiple terms
         let _ = &positive_term_aliases; // Acknowledge we're not using the full set_cover check
 
-        // Use CTE pattern instead of window function to avoid clickhouse crate deserialization issues
-        // Use ifNull to ensure total_count is non-nullable (scalar subqueries return Nullable)
+        // Simple query without CTE - use FORMAT JSON to get rows_before_limit_at_least
+        // This avoids materializing the entire result set just to count rows.
         //
         // VERSIFICATION NOTE: Different editions can have different verse numbering for the same
         // content (e.g., LXX EZK 21:17 = English EZK 21:22). When grouping by master_ref_node_id,
@@ -182,23 +181,29 @@ LIMIT {limit} OFFSET {offset}"#,
         // map ref_path → master_ref_start for parallel text alignment. Without this, the same
         // ref_path could resolve to different master_ref_start values in different editions,
         // causing extra/wrong verses to be returned.
+        //
+        // For Verse scope, we group by ref_path directly, so we select it without aggregation.
+        // We use a different alias to avoid "aggregate in GROUP BY" errors.
+        let (ref_path_expr, edition_expr) = match self.scope {
+            SearchScope::Verse => ("ref_path", "any(edition_slug)"),
+            _ => ("argMin(ref_path, edition_slug)", "argMin(edition_slug, edition_slug)"),
+        };
+
         format!(
-            r#"WITH base AS (
-    SELECT
-        toString({scope_col}) AS scope_id,
-        argMin(ref_path, edition_slug) AS ref_path,
-        argMin(edition_slug, edition_slug) AS source_edition,
-        groupArray(token_id) AS all_tokens
-    FROM tokens
-    WHERE {where_clause}
-    GROUP BY {group_col}
-    HAVING {having}
-)
-SELECT scope_id, ref_path, source_edition, all_tokens, ifNull((SELECT count(*) FROM base), 0) AS total_count
-FROM base
+            r#"SELECT
+    toString({scope_col}) AS scope_id,
+    {ref_path_expr} AS ref_path,
+    {edition_expr} AS source_edition,
+    groupArray(token_id) AS all_tokens
+FROM tokens
+WHERE {where_clause}
+GROUP BY {group_col}
+HAVING {having}
 ORDER BY ref_path ASC
 LIMIT {limit} OFFSET {offset}"#,
             scope_col = scope_col,
+            ref_path_expr = ref_path_expr,
+            edition_expr = edition_expr,
             where_clause = where_clause,
             group_col = group_col,
             having = having_clauses.join(" AND "),
@@ -212,7 +217,7 @@ LIMIT {limit} OFFSET {offset}"#,
     pub fn build_count(&self) -> String {
         let group_col = self.scope.to_group_column();
 
-        let mut having_clauses = vec![format!("{} != 0", group_col)];
+        let mut having_clauses = vec![self.scope.to_group_filter().to_string()];
 
         for (i, term) in self.terms.iter().enumerate() {
             let filter = self.build_term_filter(term);

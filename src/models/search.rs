@@ -41,6 +41,18 @@ impl SearchScope {
             SearchScope::Parallel => "master_ref_node_id",
         }
     }
+
+    /// Get the HAVING clause condition to filter out null/empty groups
+    /// For array columns (Verse), we check length > 0
+    /// For numeric columns, we check != 0
+    pub fn to_group_filter(&self) -> &'static str {
+        match self {
+            SearchScope::Clause => "clause_node_id != 0",
+            SearchScope::Sentence => "sentence_node_id != 0",
+            SearchScope::Verse => "length(ref_path) > 0",
+            SearchScope::Parallel => "master_ref_node_id != 0",
+        }
+    }
 }
 
 /// Parse search terms from query parameters
