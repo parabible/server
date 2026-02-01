@@ -1,1 +1,4 @@
 target/
+
+# Docker build artifacts
+*.tar.zst

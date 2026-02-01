@@ -11,6 +11,7 @@ use crate::query::search::SearchQueryBuilder;
 pub struct SearchResult {
     pub scope_id: String,
     pub ref_path: Vec<u32>,
+    pub source_edition: String,
     pub all_tokens: Vec<u64>,
     pub term_tokens: Vec<Vec<u64>>,
     pub total_count: u64,
@@ -23,6 +24,7 @@ pub struct SearchResult {
 struct SearchRowBasic {
     scope_id: String,
     ref_path: Vec<u32>,
+    source_edition: String,
     all_tokens: Vec<u64>,
     total_count: u64,
 }
@@ -85,6 +87,7 @@ impl SearchService {
             .map(|row| SearchResult {
                 scope_id: row.scope_id,
                 ref_path: row.ref_path,
+                source_edition: row.source_edition,
                 all_tokens: row.all_tokens,
                 term_tokens: vec![], // Not populated in basic query
                 total_count: row.total_count,

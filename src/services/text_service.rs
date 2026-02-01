@@ -102,32 +102,43 @@ ORDER BY b.sort_order, t.edition_slug
     }
 
     /// Fetch text for specific master_ref_start values (used by search results)
-    /// Uses master_ref_start for parallel alignment across editions with different versification
+    /// Uses master_ref_start for parallel alignment across editions with different versification.
+    ///
+    /// VERSIFICATION NOTE: Each ref_path must be paired with its source_edition because the same
+    /// ref_path can map to different master_ref_start values in different editions. For example:
+    /// - LXX ref_path=[26,21,17] → master_ref_start=[26,21,17,0]
+    /// - English ref_path=[26,21,17] → master_ref_start=[26,21,22,0] (different content!)
+    ///
+    /// By using (ref_path, source_edition) pairs, we ensure we use the correct master_ref_start
+    /// from the edition where the search match was found, then find parallel content in all
+    /// requested display editions via that master_ref_start.
     pub async fn get_text_by_master_refs(
         &self,
-        editions: &[String],
-        ref_paths: &[Vec<u32>],
+        display_editions: &[String],
+        ref_paths_with_source: &[(Vec<u32>, String)],
     ) -> Result<Vec<TextUnitRow>, AppError> {
-        if editions.is_empty() || ref_paths.is_empty() {
+        if display_editions.is_empty() || ref_paths_with_source.is_empty() {
             return Ok(vec![]);
         }
 
-        let edition_list = editions
+        let edition_list = display_editions
             .iter()
             .map(|e| format!("'{}'", escape_sql_string(e)))
             .collect::<Vec<_>>()
             .join(", ");
 
-        // Convert ref_paths to SQL array literals
-        let ref_path_list = ref_paths
+        // Convert (ref_path, source_edition) pairs to SQL tuple literals.
+        // This ensures we look up master_ref_start using the correct edition's versification.
+        let ref_path_edition_tuples = ref_paths_with_source
             .iter()
-            .map(|rp| {
+            .map(|(rp, edition)| {
                 format!(
-                    "[{}]",
+                    "([{}], '{}')",
                     rp.iter()
                         .map(|n| n.to_string())
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    escape_sql_string(edition)
                 )
             })
             .collect::<Vec<_>>()
@@ -135,17 +146,20 @@ ORDER BY b.sort_order, t.edition_slug
 
         let sql = format!(
             r#"
--- Step 1: Map the requested ref_paths (e.g., [40,5,3] = Matt 5:3) to their
--- master_ref_start values. This allows us to find parallel content across
--- editions that may have different versification schemes.
+-- Step 1: Map each (ref_path, source_edition) pair to its master_ref_start value.
+-- CRITICAL: We must filter by source_edition because different editions have different
+-- versification schemes. The same ref_path (e.g., [26,21,17]) can represent:
+-- - LXX EZK 21:17 (master_ref_start=[26,21,17,0])
+-- - English EZK 21:17 (master_ref_start=[26,21,22,0]) - different verse content!
+-- By using the source_edition from the search result, we get the correct alignment.
 WITH ref_mapping AS (
     SELECT DISTINCT ref_path, master_ref_start
     FROM text_units
-    WHERE ref_path IN ({ref_path_list})
+    WHERE (ref_path, edition_slug) IN ({ref_path_edition_tuples})
 )
--- Step 2: Join all requested editions against the mapping to get parallel text.
--- We preserve the original ref_path for grouping search results by their
--- source reference, and exclude headings from search result display.
+-- Step 2: Join all requested display editions against the mapping to get parallel text.
+-- The join on master_ref_start correctly aligns verses across editions:
+-- e.g., LXX EZK 21:17 and BSB EZK 21:12 both have master_ref_start=[26,21,17,0]
 SELECT
     CAST(t.edition_slug AS String) AS edition_slug,
     arrayStringConcat(t.ref_display_label, ' ') AS ref_display_label,
@@ -163,7 +177,7 @@ WHERE t.edition_slug IN ({edition_list})
 ORDER BY r.ref_path, t.edition_slug
             "#,
             edition_list = edition_list,
-            ref_path_list = ref_path_list
+            ref_path_edition_tuples = ref_path_edition_tuples
         );
 
         let rows: Vec<TextUnitRow> = self.db.query(&sql).fetch_all().await?;

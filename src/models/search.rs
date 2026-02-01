@@ -14,10 +14,10 @@ pub struct SearchTerm {
 #[derive(Debug, Clone, Copy, Deserialize, Default, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchScope {
-    #[default]
     Clause,
     Sentence,
     Verse,
+    #[default]
     Parallel,
 }
 

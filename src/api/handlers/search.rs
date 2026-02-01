@@ -104,13 +104,19 @@ pub async fn search(
         .search(params.scope, terms, range_filter, page, page_size)
         .await?;
 
-    // Get ref_path values for fetching text content
-    let ref_paths: Vec<Vec<u32>> = search_results.iter().map(|r| r.ref_path.clone()).collect();
+    // Collect (ref_path, source_edition) pairs for text fetching.
+    // The source_edition is critical for correct versification mapping: the same ref_path
+    // can have different master_ref_start values in different editions (e.g., LXX EZK 21:17
+    // vs English EZK 21:17 represent different content due to versification differences).
+    let ref_paths_with_source: Vec<(Vec<u32>, String)> = search_results
+        .iter()
+        .map(|r| (r.ref_path.clone(), r.source_edition.clone()))
+        .collect();
 
     // Fetch text content for the results using master_ref_start for parallel alignment
     let text_rows = state
         .text_service
-        .get_text_by_master_refs(&editions, &ref_paths)
+        .get_text_by_master_refs(&editions, &ref_paths_with_source)
         .await?;
 
     // Group text rows by ref_path for lookup

@@ -173,18 +173,28 @@ LIMIT {limit} OFFSET {offset}"#,
 
         // Use CTE pattern instead of window function to avoid clickhouse crate deserialization issues
         // Use ifNull to ensure total_count is non-nullable (scalar subqueries return Nullable)
+        //
+        // VERSIFICATION NOTE: Different editions can have different verse numbering for the same
+        // content (e.g., LXX EZK 21:17 = English EZK 21:22). When grouping by master_ref_node_id,
+        // tokens from multiple editions with different ref_paths can be in the same group. We use
+        // argMin to consistently select the (ref_path, edition) pair from the lexicographically
+        // first edition. The source_edition is then used by get_text_by_master_refs to correctly
+        // map ref_path → master_ref_start for parallel text alignment. Without this, the same
+        // ref_path could resolve to different master_ref_start values in different editions,
+        // causing extra/wrong verses to be returned.
         format!(
             r#"WITH base AS (
     SELECT
         toString({scope_col}) AS scope_id,
-        any(ref_path) AS ref_path,
+        argMin(ref_path, edition_slug) AS ref_path,
+        argMin(edition_slug, edition_slug) AS source_edition,
         groupArray(token_id) AS all_tokens
     FROM tokens
     WHERE {where_clause}
     GROUP BY {group_col}
     HAVING {having}
 )
-SELECT scope_id, ref_path, all_tokens, ifNull((SELECT count(*) FROM base), 0) AS total_count
+SELECT scope_id, ref_path, source_edition, all_tokens, ifNull((SELECT count(*) FROM base), 0) AS total_count
 FROM base
 ORDER BY ref_path ASC
 LIMIT {limit} OFFSET {offset}"#,
