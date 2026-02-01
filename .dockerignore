@@ -1,0 +1,25 @@
+# Build artifacts
+target/
+
+# Version control
+.git/
+.gitignore
+
+# Environment files (secrets)
+.env
+
+# Documentation
+*.md
+
+# Editor/IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Claude
+.claude/
+
+# Misc
+*.rs.bk
+Cargo.lock.bak
