@@ -44,3 +44,23 @@ pub struct NoteRow {
 pub struct EditionSlugRow {
     pub edition_slug: String,
 }
+
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct TextualEditionRow {
+    pub edition_slug: String,
+    pub title: String,
+    pub shortname: String,
+    pub description: String,
+    pub language: String,
+    pub reading_direction: String,
+    pub license: String,
+    pub copyright_holders: Vec<String>,
+    pub url_labels: Vec<String>,
+    pub url_urls: Vec<String>,
+    pub ref_delimiters: Vec<String>,
+    pub spine_edition: Option<String>,
+    pub corpus: String,
+    pub has_word_level_data: u8,
+    pub has_apparatus: u8,
+    pub has_syntax_data: u8,
+}

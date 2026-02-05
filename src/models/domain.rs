@@ -35,9 +35,22 @@ pub struct Edition {
     pub slug: String,
     pub shortname: String,
     pub title: String,
+    pub description: String,
     pub language: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub license: Option<String>,
+    pub reading_direction: String,
+    pub license: String,
+    pub copyright_holders: Vec<String>,
+    pub urls: Vec<EditionUrl>,
+    pub corpus: String,
+    pub has_word_level_data: bool,
+    pub has_apparatus: bool,
+    pub has_syntax_data: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct EditionUrl {
+    pub label: String,
+    pub url: String,
 }
 
 // === Text Response ===

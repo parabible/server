@@ -7,9 +7,9 @@ use std::sync::Arc;
 use utoipa::IntoParams;
 
 use crate::api::state::AppState;
-use crate::db::models::EditionSlugRow;
+use crate::db::models::TextualEditionRow;
 use crate::error::AppError;
-use crate::models::domain::{Edition, EditionsResponse};
+use crate::models::domain::{Edition, EditionUrl, EditionsResponse};
 
 #[derive(Deserialize, IntoParams)]
 pub struct EditionsParams {
@@ -34,76 +34,56 @@ pub async fn get_editions(
     State(state): State<Arc<AppState>>,
     Query(params): Query<EditionsParams>,
 ) -> Result<Json<EditionsResponse>, AppError> {
-    // Query distinct editions from text_units
-    let rows: Vec<EditionSlugRow> = state
-        .db
-        .query("SELECT DISTINCT edition_slug FROM text_units ORDER BY edition_slug")
-        .fetch_all()
-        .await?;
+    // Build query with optional filters
+    // Cast reading_direction from Enum8 to String for deserialization
+    let mut query = String::from(
+        "SELECT edition_slug, title, shortname, description, language, \
+         CAST(reading_direction AS String) AS reading_direction, \
+         license, copyright_holders, url_labels, url_urls, ref_delimiters, spine_edition, \
+         corpus, has_word_level_data, has_apparatus, has_syntax_data \
+         FROM textual_editions WHERE 1=1",
+    );
 
-    // Map to Edition structs, applying filters
-    let editions: Vec<Edition> = rows
-        .into_iter()
-        .filter_map(|row| parse_edition_slug(&row.edition_slug))
-        .filter(|e| {
-            let corpus_match = params
-                .corpus
-                .as_ref()
-                .map_or(true, |c| e.slug.starts_with(&c.to_lowercase()));
-            let language_match = params
-                .language
-                .as_ref()
-                .map_or(true, |l| e.language.eq_ignore_ascii_case(l));
-            corpus_match && language_match
-        })
-        .collect();
+    if let Some(ref corpus) = params.corpus {
+        query.push_str(&format!(" AND corpus = '{}'", corpus));
+    }
+    if let Some(ref language) = params.language {
+        query.push_str(&format!(" AND language = '{}'", language));
+    }
+    query.push_str(" ORDER BY edition_slug");
+
+    let rows: Vec<TextualEditionRow> = state.db.query(&query).fetch_all().await?;
+
+    // Convert rows to Edition structs
+    let editions: Vec<Edition> = rows.into_iter().map(|row| row.into()).collect();
 
     Ok(Json(EditionsResponse { editions }))
 }
 
-fn parse_edition_slug(slug: &str) -> Option<Edition> {
-    // Parse "bible.sblgnt" -> corpus=bible, shortname=sblgnt
-    let parts: Vec<&str> = slug.splitn(2, '.').collect();
-    if parts.len() != 2 {
-        return None;
-    }
+impl From<TextualEditionRow> for Edition {
+    fn from(row: TextualEditionRow) -> Self {
+        // Zip url_labels and url_urls into EditionUrl structs
+        let urls: Vec<EditionUrl> = row
+            .url_labels
+            .into_iter()
+            .zip(row.url_urls)
+            .map(|(label, url)| EditionUrl { label, url })
+            .collect();
 
-    let _corpus = parts[0];
-    let name = parts[1];
-
-    Some(Edition {
-        slug: slug.to_string(),
-        shortname: name.to_uppercase(),
-        title: format_title(name),
-        language: infer_language(name),
-        license: None,
-    })
-}
-
-fn format_title(name: &str) -> String {
-    match name.to_lowercase().as_str() {
-        "sblgnt" => "SBL Greek New Testament".into(),
-        "na28" => "Nestle-Aland 28th Edition".into(),
-        "bhsa" => "Biblia Hebraica Stuttgartensia Amstelodamensis".into(),
-        "rahlfs_lxx" | "lxx" => "Rahlfs Septuagint".into(),
-        "net" => "New English Translation".into(),
-        "niv" => "New International Version".into(),
-        "esv" => "English Standard Version".into(),
-        "kjv" => "King James Version".into(),
-        "nrsv" => "New Revised Standard Version".into(),
-        "ult" => "unfoldingWord Literal Text".into(),
-        "ust" => "unfoldingWord Simplified Text".into(),
-        "grc" => "Greek Text".into(),
-        other => other.to_uppercase(),
-    }
-}
-
-fn infer_language(name: &str) -> String {
-    match name.to_lowercase().as_str() {
-        "sblgnt" | "na28" | "grc" => "grc".into(),
-        "bhsa" => "hbo".into(),
-        "rahlfs_lxx" | "lxx" => "grc".into(),
-        "net" | "niv" | "esv" | "kjv" | "nrsv" | "ult" | "ust" => "eng".into(),
-        _ => "unknown".into(),
+        Edition {
+            slug: row.edition_slug,
+            shortname: row.shortname,
+            title: row.title,
+            description: row.description,
+            language: row.language,
+            reading_direction: row.reading_direction,
+            license: row.license,
+            copyright_holders: row.copyright_holders,
+            urls,
+            corpus: row.corpus,
+            has_word_level_data: row.has_word_level_data != 0,
+            has_apparatus: row.has_apparatus != 0,
+            has_syntax_data: row.has_syntax_data != 0,
+        }
     }
 }
