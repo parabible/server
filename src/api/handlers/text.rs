@@ -37,6 +37,7 @@ pub struct TextParams {
     ),
     tag = "Text"
 )]
+#[tracing::instrument(skip_all, fields(editions = %params.editions, reference = %params.reference))]
 pub async fn get_text(
     State(state): State<Arc<AppState>>,
     Query(params): Query<TextParams>,
@@ -106,6 +107,17 @@ pub async fn get_text(
                 .collect()
         })
         .collect();
+
+    tracing::info!(
+        event = "text_view",
+        editions = ?editions,
+        book_id = reference.book_id,
+        book_name = %reference.book_name,
+        start_chapter = reference.start_chapter,
+        end_chapter = reference.end_chapter,
+        row_count = rows.len(),
+        "Text viewed"
+    );
 
     Ok(Json(TextResponse {
         range: RangeInfo {

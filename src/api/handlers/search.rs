@@ -78,6 +78,7 @@ fn default_page_size() -> u32 {
     ),
     tag = "Search"
 )]
+#[tracing::instrument(skip_all, fields(editions = %params.editions, scope = ?params.scope))]
 pub async fn search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchParams>,
@@ -94,6 +95,13 @@ pub async fn search(
     if terms.is_empty() {
         return Err(AppError::BadRequest("No search terms provided".into()));
     }
+
+    // Serialize search terms for analytics logging before they're moved into the service call
+    let terms_json = serde_json::to_string(
+        &terms.iter().map(|t| &t.features).collect::<Vec<_>>(),
+    )
+    .unwrap_or_default();
+    let term_count = terms.len();
 
     let (page, page_size) = validate_pagination(params.page, params.page_size)?;
 
@@ -163,6 +171,18 @@ pub async fn search(
             }
         })
         .collect();
+
+    tracing::info!(
+        event = "search",
+        editions = ?editions,
+        scope = ?params.scope,
+        term_count = term_count,
+        search_terms = %terms_json,
+        range = ?params.range,
+        result_count = total,
+        page = page,
+        "Search executed"
+    );
 
     Ok(Json(SearchResponse {
         total_results: total,
