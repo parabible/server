@@ -64,3 +64,31 @@ pub struct TextualEditionRow {
     pub has_apparatus: u8,
     pub has_syntax_data: u8,
 }
+
+// === Lexicon Row Models ===
+
+/// Full row from lexicon_entries
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconEntryRow {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub original_id: String,
+    pub headword: String,
+    pub headword_normalized: String,
+    pub part_of_speech: String,
+    pub sort_key: String,
+    pub parent_entry_id: String,
+    pub html_content: String,
+    pub source_page_ref: String,
+    pub strongs_numbers: Vec<String>,
+}
+
+/// Slim join result from lexicon_token_lookup → lexicon_entries
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconEntryRefRow {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub headword: String,
+    pub part_of_speech: String,
+    pub anchor_id: String,
+}

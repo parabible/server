@@ -8,6 +8,7 @@ use crate::api::state::AppState;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, CorporaResponse, Corpus, Edition, EditionContent, EditionsResponse, Feature,
+    LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconsResponse,
     NoteResponse, RangeInfo, SearchResponse, TextResponse, TokenResponse,
 };
 use crate::models::search::SearchScope;
@@ -27,6 +28,8 @@ use crate::models::search::SearchScope;
         handlers::tokens::get_token,
         handlers::notes::get_note,
         handlers::search::search,
+        handlers::lexicon::get_lexicons,
+        handlers::lexicon::get_lexicon_entry,
     ),
     components(schemas(
         // Health
@@ -47,12 +50,18 @@ use crate::models::search::SearchScope;
         NoteResponse,
         SearchResponse,
         SearchScope,
+        // Lexicon
+        LexiconsResponse,
+        LexiconEntryRef,
+        LexiconEntry,
+        LexiconEntryResponse,
     )),
     tags(
         (name = "Health", description = "Health check endpoints"),
         (name = "Metadata", description = "Corpus and edition discovery"),
         (name = "Text", description = "Text retrieval and morphological data"),
-        (name = "Search", description = "Morphological search")
+        (name = "Search", description = "Morphological search"),
+        (name = "Lexicon", description = "Lexicon browsing and entry retrieval")
     )
 )]
 pub struct ApiDoc;
@@ -78,5 +87,11 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         // Search
         .route("/v1/search", get(handlers::search::search))
+        // Lexicon
+        .route("/v1/lexicons", get(handlers::lexicon::get_lexicons))
+        .route(
+            "/v1/lexicons/{lexicon_slug}/entries/{entry_id}",
+            get(handlers::lexicon::get_lexicon_entry),
+        )
         .with_state(state)
 }

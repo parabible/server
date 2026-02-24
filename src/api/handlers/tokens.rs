@@ -1,14 +1,20 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
+use serde::{Deserialize};
 use serde_json::Value;
 use std::sync::Arc;
 
 use crate::api::state::AppState;
 use crate::error::AppError;
-use crate::models::domain::{Feature, TokenResponse};
+use crate::models::domain::{Feature, LexiconEntryRef, TokenResponse};
 use crate::validation::escape_sql_string;
+
+#[derive(Deserialize)]
+pub struct TokenParams {
+    pub include: Option<String>,
+}
 
 /// Check if a field should be excluded from features
 fn is_excluded_field(key: &str) -> bool {
@@ -26,7 +32,8 @@ fn is_excluded_field(key: &str) -> bool {
     path = "/v1/editions/{slug}/tokens/{token_id}",
     params(
         ("slug" = String, Path, description = "Edition slug (e.g., bible.sblgnt)"),
-        ("token_id" = u64, Path, description = "Token ID")
+        ("token_id" = u64, Path, description = "Token ID"),
+        ("include" = Option<String>, Query, description = "Set to 'lexicon' to include slim lexicon entry references")
     ),
     responses(
         (status = 200, description = "Token morphological data", body = TokenResponse),
@@ -38,6 +45,7 @@ fn is_excluded_field(key: &str) -> bool {
 pub async fn get_token(
     State(state): State<Arc<AppState>>,
     Path((slug, token_id)): Path<(String, u64)>,
+    Query(params): Query<TokenParams>,
 ) -> Result<Json<TokenResponse>, AppError> {
     let sql = format!(
         "SELECT * FROM tokens WHERE edition_slug = '{}' AND token_id = {} LIMIT 1",
@@ -103,11 +111,37 @@ pub async fn get_token(
         })
         .collect();
 
+    // Optionally fetch lexicon entries
+    let lexicon_entries = if params.include.as_deref() == Some("lexicon") {
+        let refs = state
+            .lexicon_service
+            .get_entries_for_token(&slug, token_id)
+            .await?;
+        let mapped: Vec<LexiconEntryRef> = refs
+            .into_iter()
+            .map(|r| LexiconEntryRef {
+                lexicon_slug: r.lexicon_slug,
+                entry_id: r.entry_id,
+                headword: r.headword,
+                part_of_speech: r.part_of_speech,
+                anchor_id: if r.anchor_id.is_empty() {
+                    None
+                } else {
+                    Some(r.anchor_id)
+                },
+            })
+            .collect();
+        if mapped.is_empty() { None } else { Some(mapped) }
+    } else {
+        None
+    };
+
     Ok(Json(TokenResponse {
         token_id,
         surface,
         lexeme,
         gloss,
         features,
+        lexicon_entries,
     }))
 }

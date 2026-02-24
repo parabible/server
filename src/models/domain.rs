@@ -106,6 +106,43 @@ pub struct TokenResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gloss: Option<String>,
     pub features: Vec<Feature>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexicon_entries: Option<Vec<LexiconEntryRef>>,
+}
+
+// === Lexicon Domain Models ===
+
+#[derive(Serialize, ToSchema)]
+pub struct LexiconsResponse {
+    pub lexicons: Vec<String>,
+}
+
+/// Slim lexicon entry reference — used inside TokenResponse
+#[derive(Serialize, ToSchema)]
+pub struct LexiconEntryRef {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub headword: String,
+    pub part_of_speech: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_id: Option<String>,
+}
+
+/// Full lexicon entry with HTML content
+#[derive(Serialize, ToSchema)]
+pub struct LexiconEntry {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub original_id: String,
+    pub headword: String,
+    pub part_of_speech: String,
+    pub html_content: String,
+    pub strongs_numbers: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LexiconEntryResponse {
+    pub entry: LexiconEntry,
 }
 
 // === Note Response ===

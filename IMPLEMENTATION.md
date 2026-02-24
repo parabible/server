@@ -1531,6 +1531,127 @@ curl "http://localhost:3000/v1/search?editions=bible.sblgnt&scope=sentence&t.0.f
 
 ---
 
+## Phase 6: Lexicon Endpoints
+
+**Goal**: Implement lexicon browsing and token-level lexicon lookup using `lexicon_entries`, `lexicon_token_lookup`, and `lexicon_lexeme_lookup`.
+
+### Step 6.1: Add DB Row Models
+
+**File**: `src/db/models.rs`
+
+```rust
+/// Full row from lexicon_entries
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconEntryRow {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub original_id: String,
+    pub headword: String,
+    pub headword_normalized: String,
+    pub part_of_speech: String,
+    pub sort_key: String,
+    pub parent_entry_id: String,
+    pub html_content: String,
+    pub source_page_ref: String,
+    pub strongs_numbers: Vec<String>,
+}
+
+/// Slim join result from lexicon_token_lookup → lexicon_entries
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconEntryRefRow {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub headword: String,
+    pub part_of_speech: String,
+    pub anchor_id: String,
+}
+```
+
+### Step 6.2: Add Domain Models
+
+**File**: `src/models/domain.rs`
+
+```rust
+pub struct LexiconsResponse { pub lexicons: Vec<String> }
+
+pub struct LexiconEntryRef {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub headword: String,
+    pub part_of_speech: String,
+    // Skipped when empty — forward-compatible for lexicon_entry_anchors
+    pub anchor_id: Option<String>,
+}
+
+pub struct LexiconEntry {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+    pub original_id: String,
+    pub headword: String,
+    pub part_of_speech: String,
+    pub html_content: String,
+    pub strongs_numbers: Vec<String>,
+}
+
+pub struct LexiconEntryResponse { pub entry: LexiconEntry }
+```
+
+`TokenResponse` is extended with:
+```rust
+#[serde(skip_serializing_if = "Option::is_none")]
+pub lexicon_entries: Option<Vec<LexiconEntryRef>>,
+```
+
+### Step 6.3: Implement LexiconService
+
+**File**: `src/services/lexicon_service.rs`
+
+Three methods:
+- `get_lexicon_slugs()` — `SELECT DISTINCT lexicon_slug FROM lexicon_entries ORDER BY lexicon_slug`
+- `get_entries_for_token(corpus_slug, token_id)` — joins `lexicon_token_lookup` → `lexicon_entries`; returns all lexicons for that token
+- `get_entry(lexicon_slug, entry_id)` — fetches single full `LexiconEntryRow`; returns `Option`
+
+### Step 6.4: Extend Token Handler
+
+**File**: `src/api/handlers/tokens.rs`
+
+Add `Query<TokenParams>` extractor with `include: Option<String>`. When `include=lexicon`, call `lexicon_service.get_entries_for_token` and attach results as `lexicon_entries` on `TokenResponse`. Returns `None` (field omitted) if no entries found.
+
+### Step 6.5: Implement Lexicon Handlers
+
+**File**: `src/api/handlers/lexicon.rs`
+
+- `get_lexicons` — returns `LexiconsResponse` with all distinct slugs
+- `get_lexicon_entry` — path `{lexicon_slug}/{entry_id: u32}`, returns full entry HTML; 404 on miss
+
+### Step 6.6: Register Routes
+
+```rust
+.route("/v1/lexicons", get(handlers::lexicon::get_lexicons))
+.route(
+    "/v1/lexicons/{lexicon_slug}/entries/{entry_id}",
+    get(handlers::lexicon::get_lexicon_entry),
+)
+```
+
+### Verification
+
+```bash
+# List available lexicons
+curl http://localhost:3000/v1/lexicons
+
+# Token morphology only (unchanged)
+curl "http://localhost:3000/v1/editions/bible.sblgnt/tokens/12345"
+
+# Token with slim lexicon entry references (link data only — no HTML)
+curl "http://localhost:3000/v1/editions/bible.sblgnt/tokens/12345?include=lexicon"
+
+# Full entry HTML content
+curl "http://localhost:3000/v1/lexicons/lexicon.sdbg/entries/2456"
+```
+
+---
+
 ## Complete Route Summary
 
 | Route | Handler | Description |
@@ -1539,9 +1660,11 @@ curl "http://localhost:3000/v1/search?editions=bible.sblgnt&scope=sentence&t.0.f
 | `GET /v1/corpora` | `corpora::get_corpora` | List corpora and books |
 | `GET /v1/editions` | `editions::get_editions` | List editions |
 | `GET /v1/text` | `text::get_text` | Fetch parallel text |
-| `GET /v1/editions/:slug/tokens/:id` | `tokens::get_token` | Get token data |
+| `GET /v1/editions/:slug/tokens/:id` | `tokens::get_token` | Get token data; `?include=lexicon` for entry refs |
 | `GET /v1/editions/:slug/notes/:id` | `notes::get_note` | Get footnote |
 | `GET /v1/search` | `search::search` | Multi-term search |
+| `GET /v1/lexicons` | `lexicon::get_lexicons` | List lexicon slugs |
+| `GET /v1/lexicons/:slug/entries/:id` | `lexicon::get_lexicon_entry` | Full entry with HTML |
 
 ---
 
@@ -1554,7 +1677,11 @@ curl "http://localhost:3000/v1/search?editions=bible.sblgnt&scope=sentence&t.0.f
 - [ ] Editions endpoint returns available editions
 - [ ] Text endpoint returns parallel text for MAT 5
 - [ ] Token endpoint returns morphological data
+- [ ] Token endpoint with `?include=lexicon` returns slim entry refs (no HTML)
 - [ ] Search endpoint returns results with pagination
+- [ ] Lexicons endpoint returns list of slugs
+- [ ] Lexicon entry endpoint returns full HTML content
+- [ ] Lexicon entry endpoint returns 404 for unknown entry
 - [ ] Invalid references return 400 with helpful message
 - [ ] Unknown editions return 404
 - [ ] CORS headers present in responses
