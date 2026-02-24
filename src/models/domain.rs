@@ -145,6 +145,26 @@ pub struct LexiconEntryResponse {
     pub entry: LexiconEntry,
 }
 
+/// Response for lexeme-based entry lookup (may span multiple lexicons)
+#[derive(Serialize, ToSchema)]
+pub struct LexiconEntriesResponse {
+    pub entries: Vec<LexiconEntryRef>,
+}
+
+/// Slim headword item for prefix-search results
+#[derive(Serialize, ToSchema)]
+pub struct LexiconHeadword {
+    pub entry_id: u32,
+    pub headword: String,
+    pub headword_normalized: String,
+    pub part_of_speech: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LexiconHeadwordsResponse {
+    pub headwords: Vec<LexiconHeadword>,
+}
+
 // === Note Response ===
 
 #[derive(Serialize, ToSchema)]

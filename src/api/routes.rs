@@ -8,7 +8,7 @@ use crate::api::state::AppState;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, CorporaResponse, Corpus, Edition, EditionContent, EditionsResponse, Feature,
-    LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconsResponse,
+    LexiconEntry, LexiconEntryRef, LexiconHeadword, LexiconHeadwordsResponse, LexiconEntryResponse, LexiconEntriesResponse, LexiconsResponse,
     NoteResponse, RangeInfo, SearchResponse, TextResponse, TokenResponse,
 };
 use crate::models::search::SearchScope;
@@ -30,6 +30,8 @@ use crate::models::search::SearchScope;
         handlers::search::search,
         handlers::lexicon::get_lexicons,
         handlers::lexicon::get_lexicon_entry,
+        handlers::lexicon::get_entries_for_lexeme,
+        handlers::lexicon::get_headwords,
     ),
     components(schemas(
         // Health
@@ -55,6 +57,9 @@ use crate::models::search::SearchScope;
         LexiconEntryRef,
         LexiconEntry,
         LexiconEntryResponse,
+        LexiconEntriesResponse,
+        LexiconHeadword,
+        LexiconHeadwordsResponse,
     )),
     tags(
         (name = "Health", description = "Health check endpoints"),
@@ -89,9 +94,14 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/v1/search", get(handlers::search::search))
         // Lexicon
         .route("/v1/lexicons", get(handlers::lexicon::get_lexicons))
+        .route("/v1/lexicons/entries", get(handlers::lexicon::get_entries_for_lexeme))
         .route(
             "/v1/lexicons/{lexicon_slug}/entries/{entry_id}",
             get(handlers::lexicon::get_lexicon_entry),
+        )
+        .route(
+            "/v1/lexicons/{lexicon_slug}/headwords",
+            get(handlers::lexicon::get_headwords),
         )
         .with_state(state)
 }

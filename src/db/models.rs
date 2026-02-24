@@ -92,3 +92,12 @@ pub struct LexiconEntryRefRow {
     pub part_of_speech: String,
     pub anchor_id: String,
 }
+
+/// Slim row for headword prefix search results
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconHeadwordRow {
+    pub entry_id: u32,
+    pub headword: String,
+    pub headword_normalized: String,
+    pub part_of_speech: String,
+}
