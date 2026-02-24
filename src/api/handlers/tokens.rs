@@ -111,15 +111,23 @@ pub async fn get_token(
         })
         .collect();
 
-    // Optionally fetch lexicon entries
-    let lexicon_entries = if params.include.as_deref() == Some("lexicon") {
-        let refs = state
-            .lexicon_service
-            .get_entries_for_token(&slug, token_id)
-            .await?;
-        let mapped: Vec<LexiconEntryRef> = refs
-            .into_iter()
-            .map(|r| LexiconEntryRef {
+    // Optionally fetch lexicon entries by token and by lexeme in parallel
+    let (lexicon_entries_by_token, lexicon_entries_by_lexeme) =
+        if params.include.as_deref() == Some("lexicon") {
+            let by_token_fut = state.lexicon_service.get_entries_for_token(&slug, token_id);
+            let by_lexeme_fut = async {
+                match &lexeme {
+                    Some(lex) => state
+                        .lexicon_service
+                        .get_entries_for_lexeme(lex, &[])
+                        .await,
+                    None => Ok(vec![]),
+                }
+            };
+            let (by_token_rows, by_lexeme_rows) =
+                tokio::try_join!(by_token_fut, by_lexeme_fut)?;
+
+            let map_ref = |r: crate::db::models::LexiconEntryRefRow| LexiconEntryRef {
                 lexicon_slug: r.lexicon_slug,
                 entry_id: r.entry_id,
                 headword: r.headword,
@@ -129,12 +137,20 @@ pub async fn get_token(
                 } else {
                     Some(r.anchor_id)
                 },
-            })
-            .collect();
-        if mapped.is_empty() { None } else { Some(mapped) }
-    } else {
-        None
-    };
+            };
+
+            let by_token: Vec<LexiconEntryRef> =
+                by_token_rows.into_iter().map(&map_ref).collect();
+            let by_lexeme: Vec<LexiconEntryRef> =
+                by_lexeme_rows.into_iter().map(&map_ref).collect();
+
+            (
+                if by_token.is_empty() { None } else { Some(by_token) },
+                if by_lexeme.is_empty() { None } else { Some(by_lexeme) },
+            )
+        } else {
+            (None, None)
+        };
 
     Ok(Json(TokenResponse {
         token_id,
@@ -142,6 +158,7 @@ pub async fn get_token(
         lexeme,
         gloss,
         features,
-        lexicon_entries,
+        lexicon_entries_by_token,
+        lexicon_entries_by_lexeme,
     }))
 }

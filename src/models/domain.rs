@@ -107,7 +107,9 @@ pub struct TokenResponse {
     pub gloss: Option<String>,
     pub features: Vec<Feature>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub lexicon_entries: Option<Vec<LexiconEntryRef>>,
+    pub lexicon_entries_by_token: Option<Vec<LexiconEntryRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexicon_entries_by_lexeme: Option<Vec<LexiconEntryRef>>,
 }
 
 // === Lexicon Domain Models ===
