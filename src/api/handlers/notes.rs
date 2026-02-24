@@ -45,7 +45,7 @@ LIMIT 1
         escape_sql_string(&note_id)
     );
 
-    let note: Option<NoteRow> = state.db.query(&sql).fetch_optional().await?;
+    let note: Option<NoteRow> = state.db.query_fetch_optional(&sql).await?;
 
     match note {
         Some(n) => Ok(Json(NoteResponse {

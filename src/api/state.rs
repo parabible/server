@@ -1,20 +1,20 @@
-use clickhouse::Client;
-
-use crate::db::client::create_client;
-use crate::services::{SearchService, TextService};
+use crate::db::client::DbClient;
+use crate::services::{EditionService, SearchService, TextService};
 
 pub struct AppState {
-    pub db: Client,
+    pub db: DbClient,
     pub text_service: TextService,
     pub search_service: SearchService,
+    pub edition_service: EditionService,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        let db = create_client();
+        let db = DbClient::new();
         Self {
             text_service: TextService::new(db.clone()),
             search_service: SearchService::new(db.clone()),
+            edition_service: EditionService::new(db.clone()),
             db,
         }
     }

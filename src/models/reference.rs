@@ -47,7 +47,7 @@ impl Corpus {
         match s.to_lowercase().as_str() {
             "ot" | "oldtestament" | "old_testament" => Some(Corpus::OldTestament),
             "nt" | "newtestament" | "new_testament" => Some(Corpus::NewTestament),
-            "apoc" | "apocrypha" | "deuterocanonical" => Some(Corpus::Apocrypha),
+            "dc" | "apoc" | "apocrypha" | "deuterocanonical" => Some(Corpus::Apocrypha),
             "af" | "apostolicfathers" | "apostolic_fathers" => Some(Corpus::ApostolicFathers),
             "bible" => Some(Corpus::Bible),
             _ => None,
@@ -305,18 +305,18 @@ impl ParsedReference {
     }
 }
 
-// Book data structures for JSON deserialization
+/// Book data structures for JSON deserialization
 #[derive(Debug, Deserialize)]
-struct BookData {
-    books: Vec<BookEntry>,
+pub struct BookEntry {
+    pub id: u32,
+    pub display_name: String,
+    pub abbrev: String,
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct BookEntry {
-    id: u32,
-    display_name: String,
-    abbrev: String,
-    aliases: Vec<String>,
+struct BookData {
+    books: Vec<BookEntry>,
 }
 
 /// Load embedded book data from JSON
@@ -324,6 +324,16 @@ static BOOK_DATA: Lazy<BookData> = Lazy::new(|| {
     serde_json::from_str(include_str!("../data/books.json"))
         .expect("Failed to parse embedded books.json")
 });
+
+/// Get all book entries
+pub fn get_all_book_entries() -> &'static [BookEntry] {
+    &BOOK_DATA.books
+}
+
+/// Get book info by ID
+pub fn get_book_info(id: u32) -> Option<&'static BookEntry> {
+    BOOK_DATA.books.iter().find(|b| b.id == id)
+}
 
 /// Book name to ID mapping (built from embedded JSON)
 static BOOK_MAP: Lazy<HashMap<String, (u32, &'static str)>> = Lazy::new(|| {

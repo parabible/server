@@ -92,6 +92,7 @@ pub struct Config {
     pub clickhouse_db: String,
     pub server_host: String,
     pub server_port: u16,
+    pub max_db_concurrent_queries: usize,
 }
 
 pub static CONFIG: Lazy<Config> = Lazy::new(|| {
@@ -111,6 +112,10 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(3000),
+        max_db_concurrent_queries: std::env::var("MAX_DB_QUERIES")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(10),
     }
 });
 ```
@@ -174,16 +179,65 @@ impl IntoResponse for AppError {
 
 **File**: `src/db/client.rs`
 
+The `DbClient` wraps the ClickHouse `Client` with a `tokio::sync::Semaphore` to limit concurrent query execution. This prevents overwhelming ClickHouse in resource-constrained environments (e.g., 2GB RAM limit in Docker Swarm). Excess requests queue in the semaphore rather than being rejected.
+
 ```rust
+use std::sync::Arc;
 use clickhouse::Client;
+use serde::Deserialize;
+use tokio::sync::Semaphore;
 use crate::config::CONFIG;
 
-pub fn create_client() -> Client {
-    Client::default()
-        .with_url(&CONFIG.clickhouse_url)
-        .with_user(&CONFIG.clickhouse_user)
-        .with_password(&CONFIG.clickhouse_password)
-        .with_database(&CONFIG.clickhouse_db)
+#[derive(Clone)]
+pub struct DbClient {
+    client: Client,
+    semaphore: Arc<Semaphore>,
+}
+
+impl DbClient {
+    pub fn new() -> Self {
+        let client = Client::default()
+            .with_url(&CONFIG.clickhouse_url)
+            .with_user(&CONFIG.clickhouse_user)
+            .with_password(&CONFIG.clickhouse_password)
+            .with_database(&CONFIG.clickhouse_db);
+
+        let max_concurrent = CONFIG.max_db_concurrent_queries;
+        Self {
+            client,
+            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+        }
+    }
+
+    pub async fn query_fetch_all<T: clickhouse::Row + for<'b> Deserialize<'b>>(
+        &self, sql: &str,
+    ) -> Result<Vec<T>, clickhouse::error::Error> {
+        let _permit = self.semaphore.acquire().await.unwrap();
+        self.client.query(sql).fetch_all().await
+    }
+
+    pub async fn query_fetch_one<T: clickhouse::Row + for<'b> Deserialize<'b>>(
+        &self, sql: &str,
+    ) -> Result<T, clickhouse::error::Error> {
+        let _permit = self.semaphore.acquire().await.unwrap();
+        self.client.query(sql).fetch_one().await
+    }
+
+    pub async fn query_fetch_optional<T: clickhouse::Row + for<'b> Deserialize<'b>>(
+        &self, sql: &str,
+    ) -> Result<Option<T>, clickhouse::error::Error> {
+        let _permit = self.semaphore.acquire().await.unwrap();
+        self.client.query(sql).fetch_optional().await
+    }
+
+    pub async fn query_fetch_bytes(
+        &self, sql: &str, format: &str,
+    ) -> Result<Vec<u8>, clickhouse::error::Error> {
+        let _permit = self.semaphore.acquire().await.unwrap();
+        let mut cursor = self.client.query(sql).fetch_bytes(format)?;
+        let bytes = cursor.collect().await?;
+        Ok(bytes.to_vec())
+    }
 }
 ```
 
@@ -229,17 +283,16 @@ pub fn create_router(state: Arc<AppState>) -> Router {
 **File**: `src/api/state.rs`
 
 ```rust
-use clickhouse::Client;
-use crate::db::client::create_client;
+use crate::db::client::DbClient;
 
 pub struct AppState {
-    pub db: Client,
+    pub db: DbClient,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
-            db: create_client(),
+            db: DbClient::new(),
         }
     }
 }
@@ -437,8 +490,7 @@ pub async fn get_editions(
 ) -> Result<Json<EditionsResponse>, AppError> {
     // Query distinct editions from text_units
     let rows: Vec<EditionRow> = state.db
-        .query("SELECT DISTINCT edition_slug FROM text_units ORDER BY edition_slug")
-        .fetch_all()
+        .query_fetch_all("SELECT DISTINCT edition_slug FROM text_units ORDER BY edition_slug")
         .await?;
 
     // Map to Edition structs (parse slug for metadata)
@@ -816,12 +868,12 @@ impl QueryBuilder {
 **File**: `src/services/text_service.rs`
 
 ```rust
-use clickhouse::{Client, Row};
 use serde::Deserialize;
+use clickhouse::Row;
 
+use crate::db::client::DbClient;
 use crate::error::AppError;
 use crate::models::reference::ParsedReference;
-use crate::query::builder::QueryBuilder;
 
 #[derive(Row, Deserialize, Debug)]
 pub struct TextUnitRow {
@@ -835,11 +887,11 @@ pub struct TextUnitRow {
 }
 
 pub struct TextService {
-    db: Client,
+    db: DbClient,
 }
 
 impl TextService {
-    pub fn new(db: Client) -> Self {
+    pub fn new(db: DbClient) -> Self {
         Self { db }
     }
 
@@ -876,7 +928,7 @@ impl TextService {
                 .join(", ")
         );
 
-        let rows: Vec<TextUnitRow> = self.db.query(&sql).fetch_all().await?;
+        let rows: Vec<TextUnitRow> = self.db.query_fetch_all(&sql).await?;
         Ok(rows)
     }
 }
@@ -1025,7 +1077,7 @@ pub async fn get_token(
         slug, token_id
     );
 
-    let token: Option<TokenData> = state.db.query(&sql).fetch_optional().await?;
+    let token: Option<TokenData> = state.db.query_fetch_optional(&sql).await?;
 
     token
         .map(Json)
@@ -1063,7 +1115,7 @@ pub async fn get_note(
         slug, note_id
     );
 
-    let note: Option<NoteData> = state.db.query(&sql).fetch_optional().await?;
+    let note: Option<NoteData> = state.db.query_fetch_optional(&sql).await?;
 
     note
         .map(Json)
@@ -1278,9 +1330,10 @@ impl SearchQueryBuilder {
 **File**: `src/services/search_service.rs`
 
 ```rust
-use clickhouse::{Client, Row};
 use serde::Deserialize;
+use clickhouse::Row;
 
+use crate::db::client::DbClient;
 use crate::error::AppError;
 use crate::models::reference::ParsedReference;
 use crate::models::search::{SearchScope, SearchTerm};
@@ -1296,11 +1349,11 @@ pub struct SearchResultRow {
 }
 
 pub struct SearchService {
-    db: Client,
+    db: DbClient,
 }
 
 impl SearchService {
-    pub fn new(db: Client) -> Self {
+    pub fn new(db: DbClient) -> Self {
         Self { db }
     }
 
@@ -1325,7 +1378,7 @@ impl SearchService {
         let sql = builder.build();
         tracing::debug!("Search query: {}", sql);
 
-        let rows: Vec<SearchResultRow> = self.db.query(&sql).fetch_all().await?;
+        let rows: Vec<SearchResultRow> = self.db.query_fetch_all(&sql).await?;
 
         let total = rows.first().map(|r| r.total_count).unwrap_or(0);
 
@@ -1441,22 +1494,19 @@ pub async fn search(
 **File**: `src/api/state.rs`
 
 ```rust
-use std::sync::Arc;
-use clickhouse::Client;
-
-use crate::db::client::create_client;
+use crate::db::client::DbClient;
 use crate::services::text_service::TextService;
 use crate::services::search_service::SearchService;
 
 pub struct AppState {
-    pub db: Client,
+    pub db: DbClient,
     pub text_service: TextService,
     pub search_service: SearchService,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        let db = create_client();
+        let db = DbClient::new();
         Self {
             text_service: TextService::new(db.clone()),
             search_service: SearchService::new(db.clone()),

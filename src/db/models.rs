@@ -59,7 +59,7 @@ pub struct TextualEditionRow {
     pub url_urls: Vec<String>,
     pub ref_delimiters: Vec<String>,
     pub spine_edition: Option<String>,
-    pub corpus: String,
+    pub corpora: Vec<String>,
     pub has_word_level_data: u8,
     pub has_apparatus: u8,
     pub has_syntax_data: u8,

@@ -1,18 +1,156 @@
-use clickhouse::Client;
+use std::collections::HashMap;
+use tokio::sync::RwLock;
 
+use crate::db::client::DbClient;
 use crate::db::models::TextUnitRow;
 use crate::error::AppError;
-use crate::models::domain::NavigationInfo;
-use crate::models::reference::{format_nav_reference, ParsedReference, ReferenceGranularity};
+use crate::models::domain::{Book, NavigationInfo};
+use crate::models::reference::{format_nav_reference, get_book_info, ParsedReference, ReferenceGranularity};
 use crate::validation::escape_sql_string;
 
 pub struct TextService {
-    db: Client,
+    db: DbClient,
+    global_books_cache: RwLock<Option<Vec<Book>>>,
+    edition_books_cache: RwLock<HashMap<String, Vec<Book>>>,
 }
 
 impl TextService {
-    pub fn new(db: Client) -> Self {
-        Self { db }
+    pub fn new(db: DbClient) -> Self {
+        Self {
+            db,
+            global_books_cache: RwLock::new(None),
+            edition_books_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Get all books and their maximum chapter counts for a specific edition
+    pub async fn get_books_for_edition(&self, edition: &str) -> Result<Vec<Book>, AppError> {
+        // Check cache first
+        {
+            let cache = self.edition_books_cache.read().await;
+            if let Some(books) = cache.get(edition) {
+                return Ok(books.clone());
+            }
+        }
+
+        let sql = format!(
+            r#"
+            SELECT
+                ref_path[1] AS book_id,
+                max(ref_path[2]) AS max_chapter
+            FROM text_units
+            WHERE edition_slug = '{}'
+              AND segment_type = 'content'
+            GROUP BY book_id
+            ORDER BY book_id
+            "#,
+            escape_sql_string(edition)
+        );
+
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct BookRow {
+            book_id: u32,
+            max_chapter: u32,
+        }
+
+        let rows: Vec<BookRow> = self.db.query_fetch_all(&sql).await?;
+
+        let mut books = Vec::new();
+        for row in rows {
+            if let Some(info) = get_book_info(row.book_id) {
+                books.push(Book {
+                    id: row.book_id,
+                    name: info.display_name.clone(),
+                    abbreviation: info.abbrev.clone(),
+                    chapters: row.max_chapter,
+                });
+            }
+        }
+
+        // Populate cache
+        {
+            let mut cache = self.edition_books_cache.write().await;
+            cache.insert(edition.to_string(), books.clone());
+        }
+
+        Ok(books)
+    }
+
+    /// Get union of books for multiple editions
+    pub async fn get_books_for_editions(&self, editions: &[String]) -> Result<Vec<Book>, AppError> {
+        if editions.is_empty() {
+            return self.get_all_books_with_max_chapters().await;
+        }
+
+        if editions.len() == 1 {
+            return self.get_books_for_edition(&editions[0]).await;
+        }
+
+        // For multiple editions, we merge the individual cached results.
+        // This is efficient and avoids caching every combination.
+        let mut all_books: HashMap<u32, Book> = HashMap::new();
+        for edition in editions {
+            let books = self.get_books_for_edition(edition).await?;
+            for book in books {
+                all_books
+                    .entry(book.id)
+                    .and_modify(|b| b.chapters = b.chapters.max(book.chapters))
+                    .or_insert(book);
+            }
+        }
+
+        let mut result: Vec<Book> = all_books.into_values().collect();
+        result.sort_by_key(|b| b.id);
+        Ok(result)
+    }
+
+    /// Get all books across all editions with their global maximum chapter counts
+    pub async fn get_all_books_with_max_chapters(&self) -> Result<Vec<Book>, AppError> {
+        // Check cache first
+        {
+            let cache = self.global_books_cache.read().await;
+            if let Some(ref books) = *cache {
+                return Ok(books.clone());
+            }
+        }
+
+        let sql = r#"
+            SELECT
+                ref_path[1] AS book_id,
+                max(ref_path[2]) AS max_chapter
+            FROM text_units
+            WHERE segment_type = 'content'
+            GROUP BY book_id
+            ORDER BY book_id
+        "#;
+
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct BookRow {
+            book_id: u32,
+            max_chapter: u32,
+        }
+
+        let rows: Vec<BookRow> = self.db.query_fetch_all(sql).await?;
+
+        let mut books = Vec::new();
+        for row in rows {
+            if let Some(info) = get_book_info(row.book_id) {
+                books.push(Book {
+                    id: row.book_id,
+                    name: info.display_name.clone(),
+                    abbreviation: info.abbrev.clone(),
+                    chapters: row.max_chapter,
+                });
+            }
+        }
+
+        // Populate cache
+        {
+            let mut cache = self.global_books_cache.write().await;
+            *cache = Some(books.clone());
+        }
+
+        Ok(books)
     }
 
     /// Fetch text using skeleton/driver pattern for parallel alignment
@@ -67,8 +205,8 @@ WITH driver_edition AS (
 base_skeleton AS (
     SELECT master_ref_start, MIN(local_sequence) AS sort_order
     FROM text_units
-    WHERE edition_slug = (SELECT edition_slug FROM driver_edition)
-      AND {ref_condition}
+    JOIN driver_edition ON text_units.edition_slug = driver_edition.edition_slug
+    WHERE {ref_condition}
     GROUP BY master_ref_start
 )
 -- Step 3: Join all requested editions against the skeleton to get aligned parallel text.
@@ -97,7 +235,7 @@ ORDER BY b.sort_order, t.edition_slug
 
         tracing::debug!("Text query: {}", sql);
 
-        let rows: Vec<TextUnitRow> = self.db.query(&sql).fetch_all().await?;
+        let rows: Vec<TextUnitRow> = self.db.query_fetch_all(&sql).await?;
         Ok(rows)
     }
 
@@ -180,7 +318,7 @@ ORDER BY r.ref_path, t.edition_slug
             ref_path_edition_tuples = ref_path_edition_tuples
         );
 
-        let rows: Vec<TextUnitRow> = self.db.query(&sql).fetch_all().await?;
+        let rows: Vec<TextUnitRow> = self.db.query_fetch_all(&sql).await?;
         Ok(rows)
     }
 
@@ -212,7 +350,7 @@ ORDER BY r.ref_path, t.edition_slug
             max_chapter: u32,
         }
 
-        let row: Option<BoundsRow> = self.db.query(&sql).fetch_one().await.ok();
+        let row: Option<BoundsRow> = self.db.query_fetch_one(&sql).await.ok();
         match row {
             Some(r) => Ok((r.min_chapter, r.max_chapter)),
             None => Err(AppError::NotFound("No content found for book".into())),
@@ -248,7 +386,7 @@ ORDER BY r.ref_path, t.edition_slug
             max_verse: u32,
         }
 
-        let row: Option<BoundsRow> = self.db.query(&sql).fetch_one().await.ok();
+        let row: Option<BoundsRow> = self.db.query_fetch_one(&sql).await.ok();
         match row {
             Some(r) => Ok((r.min_verse, r.max_verse)),
             None => Err(AppError::NotFound("No content found for chapter".into())),
@@ -455,7 +593,7 @@ ORDER BY r.ref_path, t.edition_slug
             cnt: u64,
         }
 
-        let row: CountRow = self.db.query(&sql).fetch_one().await?;
+        let row: CountRow = self.db.query_fetch_one(&sql).await?;
         Ok(row.cnt as u32)
     }
 

@@ -49,6 +49,13 @@ pub async fn get_text(
     // Fetch text using the text service
     let rows = state.text_service.get_text(&editions, &reference).await?;
 
+    if rows.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "No content found for reference '{}' in the requested editions",
+            params.reference
+        )));
+    }
+
     // Determine driver edition (first edition in user's order that has content)
     let driver_edition = editions
         .iter()

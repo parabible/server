@@ -7,6 +7,7 @@ pub struct Config {
     pub clickhouse_db: String,
     pub server_host: String,
     pub server_port: u16,
+    pub max_db_concurrent_queries: usize,
 }
 
 pub static CONFIG: Lazy<Config> = Lazy::new(|| {
@@ -25,5 +26,9 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(3000),
+        max_db_concurrent_queries: std::env::var("MAX_DB_QUERIES")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(10),
     }
 });

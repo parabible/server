@@ -219,7 +219,7 @@ LIMIT {limit} OFFSET {offset}"#,
 
         let mut having_clauses = vec![self.scope.to_group_filter().to_string()];
 
-        for (i, term) in self.terms.iter().enumerate() {
+        for (_i, term) in self.terms.iter().enumerate() {
             let filter = self.build_term_filter(term);
 
             if term.inverted {

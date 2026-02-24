@@ -1,6 +1,6 @@
-use clickhouse::Client;
 use serde::Deserialize;
 
+use crate::db::client::DbClient;
 use crate::error::AppError;
 use crate::models::reference::RangeFilter;
 use crate::models::search::{SearchScope, SearchTerm};
@@ -36,11 +36,11 @@ struct SearchRowJson {
 }
 
 pub struct SearchService {
-    db: Client,
+    db: DbClient,
 }
 
 impl SearchService {
-    pub fn new(db: Client) -> Self {
+    pub fn new(db: DbClient) -> Self {
         Self { db }
     }
 
@@ -70,8 +70,7 @@ impl SearchService {
         tracing::debug!("Search query: {}", sql);
 
         // Use fetch_bytes() with JSON format to get rows_before_limit_at_least
-        let mut cursor = self.db.query(&sql).fetch_bytes("JSON")?;
-        let bytes = cursor.collect().await?;
+        let bytes = self.db.query_fetch_bytes(&sql, "JSON").await?;
 
         // Parse the JSON response
         let response: ClickHouseJsonResponse = serde_json::from_slice(&bytes)

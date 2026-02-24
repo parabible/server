@@ -15,7 +15,7 @@ pub struct Corpus {
     pub books: Vec<Book>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, Clone)]
 pub struct Book {
     pub id: u32,
     pub name: String,
@@ -30,7 +30,7 @@ pub struct EditionsResponse {
     pub editions: Vec<Edition>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, Clone)]
 pub struct Edition {
     pub slug: String,
     pub shortname: String,
@@ -41,13 +41,13 @@ pub struct Edition {
     pub license: String,
     pub copyright_holders: Vec<String>,
     pub urls: Vec<EditionUrl>,
-    pub corpus: String,
+    pub corpora: Vec<String>,
     pub has_word_level_data: bool,
     pub has_apparatus: bool,
     pub has_syntax_data: bool,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, Clone)]
 pub struct EditionUrl {
     pub label: String,
     pub url: String,

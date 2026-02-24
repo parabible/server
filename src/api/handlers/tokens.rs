@@ -46,8 +46,7 @@ pub async fn get_token(
     );
 
     // Use fetch_bytes with JSONEachRow format for dynamic column handling
-    let mut cursor = state.db.query(&sql).fetch_bytes("JSONEachRow")?;
-    let bytes = cursor.collect().await?;
+    let bytes = state.db.query_fetch_bytes(&sql, "JSONEachRow").await?;
 
     if bytes.is_empty() {
         return Err(AppError::NotFound(format!(
