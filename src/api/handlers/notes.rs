@@ -13,9 +13,9 @@ use crate::validation::escape_sql_string;
 /// Get a footnote or apparatus entry
 #[utoipa::path(
     get,
-    path = "/v1/editions/{slug}/notes/{note_id}",
+    path = "/v1/notes/{slug}/{note_id}",
     params(
-        ("slug" = String, Path, description = "Edition slug (e.g., bible.sblgnt)"),
+        ("slug" = String, Path, description = "Source slug (e.g., bible.sblgnt, lexicon.sdbg)"),
         ("note_id" = String, Path, description = "Note ID")
     ),
     responses(
@@ -32,12 +32,12 @@ pub async fn get_note(
     let sql = format!(
         r#"
 SELECT
-    edition_slug,
+    source_slug,
     note_id,
     note_type,
     content_html
-FROM text_footnotes
-WHERE edition_slug = '{}'
+FROM footnotes
+WHERE source_slug = '{}'
   AND note_id = '{}'
 LIMIT 1
         "#,

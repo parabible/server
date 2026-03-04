@@ -3,6 +3,7 @@ pub mod editions;
 pub mod health;
 pub mod lexicon;
 pub mod notes;
+pub mod resources;
 pub mod search;
 pub mod text;
 pub mod tokens;

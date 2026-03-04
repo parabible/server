@@ -1111,7 +1111,7 @@ pub async fn get_note(
 ) -> Result<Json<NoteData>, AppError> {
     let sql = format!(
         "SELECT note_id, note_type, content_html \
-         FROM text_footnotes WHERE edition_slug = '{}' AND note_id = '{}'",
+         FROM footnotes WHERE source_slug = '{}' AND note_id = '{}'",
         slug, note_id
     );
 

@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     Json,
 };
-use serde::{Deserialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -101,56 +101,63 @@ pub async fn get_token(
         .iter()
         .filter(|(key, _)| !is_excluded_field(key))
         .filter_map(|(key, value)| {
-            value
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|v| Feature {
-                    key: key.clone(),
-                    value: v.to_string(),
-                })
+            value.as_str().filter(|s| !s.is_empty()).map(|v| Feature {
+                key: key.clone(),
+                value: v.to_string(),
+            })
         })
         .collect();
 
     // Optionally fetch lexicon entries by token and by lexeme in parallel
-    let (lexicon_entries_by_token, lexicon_entries_by_lexeme) =
-        if params.include.as_deref() == Some("lexicon") {
-            let by_token_fut = state.lexicon_service.get_entries_for_token(&slug, token_id);
-            let by_lexeme_fut = async {
-                match &lexeme {
-                    Some(lex) => state
-                        .lexicon_service
-                        .get_entries_for_lexeme(lex, &[])
-                        .await,
-                    None => Ok(vec![]),
-                }
-            };
-            let (by_token_rows, by_lexeme_rows) =
-                tokio::try_join!(by_token_fut, by_lexeme_fut)?;
-
-            let map_ref = |r: crate::db::models::LexiconEntryRefRow| LexiconEntryRef {
-                lexicon_slug: r.lexicon_slug,
-                entry_id: r.entry_id,
-                headword: r.headword,
-                part_of_speech: r.part_of_speech,
-                anchor_id: if r.anchor_id.is_empty() {
-                    None
-                } else {
-                    Some(r.anchor_id)
-                },
-            };
-
-            let by_token: Vec<LexiconEntryRef> =
-                by_token_rows.into_iter().map(&map_ref).collect();
-            let by_lexeme: Vec<LexiconEntryRef> =
-                by_lexeme_rows.into_iter().map(&map_ref).collect();
-
-            (
-                if by_token.is_empty() { None } else { Some(by_token) },
-                if by_lexeme.is_empty() { None } else { Some(by_lexeme) },
-            )
-        } else {
-            (None, None)
+    let (lexicon_entries_by_token, lexicon_entries_by_lexeme) = if params.include.as_deref()
+        == Some("lexicon")
+    {
+        let by_token_fut = state
+            .lexicon_service
+            .get_entries_for_token(&slug, token_id, &[]);
+        let by_lexeme_fut = async {
+            match &lexeme {
+                Some(lex) => state.lexicon_service.get_entries_for_lexeme(lex, &[]).await,
+                None => Ok(vec![]),
+            }
         };
+        let (by_token_rows, by_lexeme_rows) = tokio::try_join!(by_token_fut, by_lexeme_fut)?;
+
+        let map_ref = |r: crate::db::models::LexiconEntryRefRow| LexiconEntryRef {
+            lexicon_slug: r.lexicon_slug,
+            entry_id: r.entry_id,
+            headword: r.headword,
+            part_of_speech: r.part_of_speech,
+            anchor_id: if r.anchor_id.is_empty() {
+                None
+            } else {
+                Some(r.anchor_id)
+            },
+            short_def: if r.short_def.is_empty() {
+                None
+            } else {
+                Some(r.short_def)
+            },
+        };
+
+        let by_token: Vec<LexiconEntryRef> = by_token_rows.into_iter().map(&map_ref).collect();
+        let by_lexeme: Vec<LexiconEntryRef> = by_lexeme_rows.into_iter().map(&map_ref).collect();
+
+        (
+            if by_token.is_empty() {
+                None
+            } else {
+                Some(by_token)
+            },
+            if by_lexeme.is_empty() {
+                None
+            } else {
+                Some(by_lexeme)
+            },
+        )
+    } else {
+        (None, None)
+    };
 
     Ok(Json(TokenResponse {
         token_id,

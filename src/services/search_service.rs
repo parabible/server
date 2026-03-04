@@ -73,12 +73,14 @@ impl SearchService {
         let bytes = self.db.query_fetch_bytes(&sql, "JSON").await?;
 
         // Parse the JSON response
-        let response: ClickHouseJsonResponse = serde_json::from_slice(&bytes)
-            .map_err(|e| AppError::Internal(format!("Failed to parse ClickHouse JSON response: {}", e)))?;
+        let response: ClickHouseJsonResponse = serde_json::from_slice(&bytes).map_err(|e| {
+            AppError::Internal(format!("Failed to parse ClickHouse JSON response: {}", e))
+        })?;
 
         let total_count = response.rows_before_limit_at_least;
 
-        let results: Vec<SearchResult> = response.data
+        let results: Vec<SearchResult> = response
+            .data
             .into_iter()
             .map(|row| SearchResult {
                 scope_id: row.scope_id,

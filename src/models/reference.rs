@@ -23,11 +23,11 @@ pub enum ReferenceGranularity {
 /// Standard corpus definitions with book ID ranges
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Corpus {
-    OldTestament,      // IDs 1-39
-    NewTestament,      // IDs 40-66
-    Apocrypha,         // IDs 67-107
-    ApostolicFathers,  // IDs 1001-1015
-    Bible,             // OT + NT (1-66)
+    OldTestament,     // IDs 1-39
+    NewTestament,     // IDs 40-66
+    Apocrypha,        // IDs 67-107
+    ApostolicFathers, // IDs 1001-1015
+    Bible,            // OT + NT (1-66)
 }
 
 impl Corpus {
@@ -262,16 +262,12 @@ impl ParsedReference {
             // No verses specified = chapter level
             (None, None) => ReferenceGranularity::Chapter,
             // Same verse = single verse
-            (Some(sv), Some(ev))
-                if sv == ev && self.start_chapter == self.end_chapter =>
-            {
+            (Some(sv), Some(ev)) if sv == ev && self.start_chapter == self.end_chapter => {
                 ReferenceGranularity::SingleVerse
             }
             // Verse range (same chapter)
             (Some(sv), Some(ev)) if self.start_chapter == self.end_chapter => {
-                ReferenceGranularity::VerseRange {
-                    count: ev - sv + 1,
-                }
+                ReferenceGranularity::VerseRange { count: ev - sv + 1 }
             }
             // Cross-chapter range - count will need DB lookup, use 0 as marker
             (Some(_), Some(_)) => ReferenceGranularity::VerseRange { count: 0 },
@@ -359,11 +355,14 @@ static BOOK_ID_TO_ABBREV: Lazy<HashMap<u32, &'static str>> = Lazy::new(|| {
 });
 
 /// Format a reference string for navigation (e.g., "MAT 5" or "MAT 5:1-10")
-pub fn format_nav_reference(book_id: u32, start_ch: u32, start_v: Option<u32>, end_ch: u32, end_v: Option<u32>) -> String {
-    let abbrev = BOOK_ID_TO_ABBREV
-        .get(&book_id)
-        .copied()
-        .unwrap_or("???");
+pub fn format_nav_reference(
+    book_id: u32,
+    start_ch: u32,
+    start_v: Option<u32>,
+    end_ch: u32,
+    end_v: Option<u32>,
+) -> String {
+    let abbrev = BOOK_ID_TO_ABBREV.get(&book_id).copied().unwrap_or("???");
 
     match (start_v, end_v) {
         // Chapter only

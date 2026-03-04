@@ -23,7 +23,7 @@ pub enum SearchScope {
 
 impl SearchScope {
     /// Get the ClickHouse column name for this scope
-    pub fn to_column(&self) -> &'static str {
+    pub fn to_column(self) -> &'static str {
         match self {
             SearchScope::Clause => "clause_node_id",
             SearchScope::Sentence => "sentence_node_id",
@@ -33,7 +33,7 @@ impl SearchScope {
     }
 
     /// Get the column used for grouping (may differ from display column)
-    pub fn to_group_column(&self) -> &'static str {
+    pub fn to_group_column(self) -> &'static str {
         match self {
             SearchScope::Clause => "clause_node_id",
             SearchScope::Sentence => "sentence_node_id",
@@ -45,7 +45,7 @@ impl SearchScope {
     /// Get the HAVING clause condition to filter out null/empty groups
     /// For array columns (Verse), we check length > 0
     /// For numeric columns, we check != 0
-    pub fn to_group_filter(&self) -> &'static str {
+    pub fn to_group_filter(self) -> &'static str {
         match self {
             SearchScope::Clause => "clause_node_id != 0",
             SearchScope::Sentence => "sentence_node_id != 0",
@@ -109,7 +109,10 @@ mod tests {
 
         let terms = parse_search_terms(&params);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms[0].features.get("part_of_speech"), Some(&"noun".into()));
+        assert_eq!(
+            terms[0].features.get("part_of_speech"),
+            Some(&"noun".into())
+        );
         assert_eq!(terms[0].features.get("case"), Some(&"nom".into()));
         assert!(!terms[0].inverted);
     }

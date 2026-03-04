@@ -1,5 +1,7 @@
 use crate::db::client::DbClient;
-use crate::services::{EditionService, LexiconService, SearchService, TextService};
+use crate::services::{
+    EditionService, LexiconService, ResourceService, SearchService, TextService,
+};
 
 pub struct AppState {
     pub db: DbClient,
@@ -7,6 +9,7 @@ pub struct AppState {
     pub search_service: SearchService,
     pub edition_service: EditionService,
     pub lexicon_service: LexiconService,
+    pub resource_service: ResourceService,
 }
 
 impl AppState {
@@ -17,6 +20,7 @@ impl AppState {
             search_service: SearchService::new(db.clone()),
             lexicon_service: LexiconService::new(db.clone()),
             edition_service: EditionService::new(db.clone()),
+            resource_service: ResourceService::new(db.clone()),
             db,
         }
     }

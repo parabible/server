@@ -72,12 +72,12 @@ Stores word-level data with morphological features.
 | `master_ref_node_id` | Nullable(UInt32) | Cross-edition alignment |
 | *...morphological features...* | Various | case_, number, gender, tense, voice, mood, person, stem, state, etc. |
 
-#### `text_footnotes`
+#### `footnotes`
 Stores footnotes and apparatus entries.
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `edition_slug` | String | Edition identifier |
+| `source_slug` | String | Edition identifier |
 | `note_id` | String | Unique note identifier |
 | `note_type` | String | Type of note |
 | `content_html` | String | Note content |

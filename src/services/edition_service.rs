@@ -34,7 +34,9 @@ impl EditionService {
                     let c_lower = c.to_lowercase();
                     if c_lower == "bible" {
                         // Bible matches if it has both OT and NT
-                        if !e.corpora.iter().any(|cor| cor == "ot") || !e.corpora.iter().any(|cor| cor == "nt") {
+                        if !e.corpora.iter().any(|cor| cor == "ot")
+                            || !e.corpora.iter().any(|cor| cor == "nt")
+                        {
                             return false;
                         }
                     } else if !e.corpora.iter().any(|cor| cor == &c_lower) {

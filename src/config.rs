@@ -15,12 +15,9 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
     Config {
         clickhouse_url: std::env::var("CLICKHOUSE_URL")
             .unwrap_or_else(|_| "http://localhost:8123".into()),
-        clickhouse_user: std::env::var("CLICKHOUSE_USER")
-            .unwrap_or_else(|_| "default".into()),
-        clickhouse_password: std::env::var("CLICKHOUSE_PASSWORD")
-            .unwrap_or_else(|_| "".into()),
-        clickhouse_db: std::env::var("CLICKHOUSE_DB")
-            .unwrap_or_else(|_| "parabible".into()),
+        clickhouse_user: std::env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "default".into()),
+        clickhouse_password: std::env::var("CLICKHOUSE_PASSWORD").unwrap_or_else(|_| "".into()),
+        clickhouse_db: std::env::var("CLICKHOUSE_DB").unwrap_or_else(|_| "parabible".into()),
         server_host: std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into()),
         server_port: std::env::var("PORT")
             .ok()

@@ -5,7 +5,9 @@ use crate::db::client::DbClient;
 use crate::db::models::TextUnitRow;
 use crate::error::AppError;
 use crate::models::domain::{Book, NavigationInfo};
-use crate::models::reference::{format_nav_reference, get_book_info, ParsedReference, ReferenceGranularity};
+use crate::models::reference::{
+    format_nav_reference, get_book_info, ParsedReference, ReferenceGranularity,
+};
 use crate::validation::escape_sql_string;
 
 pub struct TextService {
@@ -417,16 +419,8 @@ ORDER BY r.ref_path, t.edition_slug
                 .await
             }
             ReferenceGranularity::VerseRange { count } => {
-                self.range_navigation(
-                    driver_edition,
-                    book_id,
-                    reference.start_chapter,
-                    reference.start_verse.unwrap(),
-                    reference.end_chapter,
-                    reference.end_verse.unwrap(),
-                    count,
-                )
-                .await
+                self.range_navigation(driver_edition, reference, count)
+                    .await
             }
         }
     }
@@ -487,9 +481,7 @@ ORDER BY r.ref_path, t.edition_slug
             ))
         } else if chapter > min_ch {
             // Go to last verse of previous chapter
-            let (_, prev_max_v) = self
-                .get_verse_bounds(edition, book_id, chapter - 1)
-                .await?;
+            let (_, prev_max_v) = self.get_verse_bounds(edition, book_id, chapter - 1).await?;
             Some(format_nav_reference(
                 book_id,
                 chapter - 1,
@@ -512,9 +504,7 @@ ORDER BY r.ref_path, t.edition_slug
             ))
         } else if chapter < max_ch {
             // Go to first verse of next chapter
-            let (next_min_v, _) = self
-                .get_verse_bounds(edition, book_id, chapter + 1)
-                .await?;
+            let (next_min_v, _) = self.get_verse_bounds(edition, book_id, chapter + 1).await?;
             Some(format_nav_reference(
                 book_id,
                 chapter + 1,
@@ -532,13 +522,18 @@ ORDER BY r.ref_path, t.edition_slug
     async fn range_navigation(
         &self,
         edition: &str,
-        book_id: u32,
-        start_ch: u32,
-        start_v: u32,
-        end_ch: u32,
-        end_v: u32,
+        reference: &ParsedReference,
         mut window_size: u32,
     ) -> Result<NavigationInfo, AppError> {
+        let book_id = reference.book_id;
+        let start_ch = reference.start_chapter;
+        let start_v = reference
+            .start_verse
+            .ok_or_else(|| AppError::BadRequest("Missing start verse".into()))?;
+        let end_ch = reference.end_chapter;
+        let end_v = reference
+            .end_verse
+            .ok_or_else(|| AppError::BadRequest("Missing end verse".into()))?;
         let (min_ch, max_ch) = self.get_chapter_bounds(edition, book_id).await?;
 
         // For cross-chapter ranges, calculate actual window size
@@ -666,9 +661,7 @@ ORDER BY r.ref_path, t.edition_slug
         let (next_start_ch, next_start_v) = if end_v < max_v {
             (end_ch, end_v + 1)
         } else if end_ch < max_ch {
-            let (next_min_v, _) = self
-                .get_verse_bounds(edition, book_id, end_ch + 1)
-                .await?;
+            let (next_min_v, _) = self.get_verse_bounds(edition, book_id, end_ch + 1).await?;
             (end_ch + 1, next_min_v)
         } else {
             return Ok(None);

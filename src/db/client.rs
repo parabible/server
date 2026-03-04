@@ -24,7 +24,10 @@ impl DbClient {
             .with_database(&CONFIG.clickhouse_db);
 
         let max_concurrent = CONFIG.max_db_concurrent_queries;
-        tracing::info!(max_concurrent, "Initializing DbClient with query concurrency limit");
+        tracing::info!(
+            max_concurrent,
+            "Initializing DbClient with query concurrency limit"
+        );
 
         Self {
             client,

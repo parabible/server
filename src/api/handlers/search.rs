@@ -97,10 +97,8 @@ pub async fn search(
     }
 
     // Serialize search terms for analytics logging before they're moved into the service call
-    let terms_json = serde_json::to_string(
-        &terms.iter().map(|t| &t.features).collect::<Vec<_>>(),
-    )
-    .unwrap_or_default();
+    let terms_json = serde_json::to_string(&terms.iter().map(|t| &t.features).collect::<Vec<_>>())
+        .unwrap_or_default();
     let term_count = terms.len();
 
     let (page, page_size) = validate_pagination(params.page, params.page_size)?;

@@ -34,7 +34,7 @@ pub struct TokenRow {
 
 #[derive(Debug, Clone, Row, Deserialize, Serialize)]
 pub struct NoteRow {
-    pub edition_slug: String,
+    pub source_slug: String,
     pub note_id: String,
     pub note_type: String,
     pub content_html: String,
@@ -65,6 +65,20 @@ pub struct TextualEditionRow {
     pub has_syntax_data: u8,
 }
 
+// === Resource Row Models ===
+
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct ResourceRow {
+    pub resource_slug: String,
+    pub resource_type: String,
+    pub title: String,
+    pub shortname: String,
+    pub description: String,
+    pub license: String,
+    pub copyright_holders: Vec<String>,
+    pub publication_year: u16,
+}
+
 // === Lexicon Row Models ===
 
 /// Full row from lexicon_entries
@@ -77,10 +91,8 @@ pub struct LexiconEntryRow {
     pub headword_normalized: String,
     pub part_of_speech: String,
     pub sort_key: String,
-    pub parent_entry_id: String,
     pub html_content: String,
     pub source_page_ref: String,
-    pub strongs_numbers: Vec<String>,
 }
 
 /// Slim join result from lexicon_token_lookup → lexicon_entries
@@ -91,13 +103,19 @@ pub struct LexiconEntryRefRow {
     pub headword: String,
     pub part_of_speech: String,
     pub anchor_id: String,
+    pub short_def: String,
+}
+
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct LexiconEntry {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
 }
 
 /// Slim row for headword prefix search results
 #[derive(Debug, Clone, Row, Deserialize)]
 pub struct LexiconHeadwordRow {
-    pub entry_id: u32,
-    pub headword: String,
-    pub headword_normalized: String,
-    pub part_of_speech: String,
+    pub lexeme_normalized: String,
+    pub lexeme: String,
+    pub lexicon_entries: Vec<LexiconEntry>,
 }

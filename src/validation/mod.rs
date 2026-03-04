@@ -5,8 +5,7 @@ use crate::error::AppError;
 
 /// Validate and parse comma-separated edition list
 pub fn validate_editions(input: &str) -> Result<Vec<String>, AppError> {
-    static EDITION_REGEX: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"^[a-zA-Z0-9._-]+$").unwrap());
+    static EDITION_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-zA-Z0-9._-]+$").unwrap());
 
     let editions: Vec<String> = input
         .split(',')
@@ -19,9 +18,7 @@ pub fn validate_editions(input: &str) -> Result<Vec<String>, AppError> {
     }
 
     if editions.len() > 10 {
-        return Err(AppError::BadRequest(
-            "Too many editions (max 10)".into(),
-        ));
+        return Err(AppError::BadRequest("Too many editions (max 10)".into()));
     }
 
     for edition in &editions {
@@ -88,7 +85,7 @@ pub fn validate_field_name(input: &str) -> Result<&str, AppError> {
 
 /// Validate pagination parameters
 pub fn validate_pagination(page: u32, page_size: u32) -> Result<(u32, u32), AppError> {
-    let page_size = page_size.min(100).max(1);
+    let page_size = page_size.clamp(1, 100);
     let page = page.min(10000);
     Ok((page, page_size))
 }

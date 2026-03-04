@@ -136,15 +136,9 @@ LIMIT {limit} OFFSET {offset}"#,
 
             // We still need to check term conditions in HAVING
             if term.inverted {
-                having_clauses.push(format!(
-                    "countIf({}) = 0",
-                    filter
-                ));
+                having_clauses.push(format!("countIf({}) = 0", filter));
             } else {
-                having_clauses.push(format!(
-                    "countIf({}) >= 1",
-                    filter
-                ));
+                having_clauses.push(format!("countIf({}) >= 1", filter));
                 positive_term_aliases.push((alias, filter));
             }
         }
@@ -186,7 +180,10 @@ LIMIT {limit} OFFSET {offset}"#,
         // We use a different alias to avoid "aggregate in GROUP BY" errors.
         let (ref_path_expr, edition_expr) = match self.scope {
             SearchScope::Verse => ("ref_path", "any(edition_slug)"),
-            _ => ("argMin(ref_path, edition_slug)", "argMin(edition_slug, edition_slug)"),
+            _ => (
+                "argMin(ref_path, edition_slug)",
+                "argMin(edition_slug, edition_slug)",
+            ),
         };
 
         format!(
@@ -219,7 +216,7 @@ LIMIT {limit} OFFSET {offset}"#,
 
         let mut having_clauses = vec![self.scope.to_group_filter().to_string()];
 
-        for (_i, term) in self.terms.iter().enumerate() {
+        for term in self.terms.iter() {
             let filter = self.build_term_filter(term);
 
             if term.inverted {
@@ -350,7 +347,7 @@ mod tests {
 
     #[test]
     fn test_with_range_filter() {
-        use crate::models::reference::{RefPathBound, RangeFilter};
+        use crate::models::reference::{RangeFilter, RefPathBound};
 
         let terms = vec![SearchTerm {
             id: "t0".into(),
@@ -381,7 +378,7 @@ mod tests {
 
     #[test]
     fn test_with_composite_range_filter() {
-        use crate::models::reference::{RefPathBound, RangeFilter};
+        use crate::models::reference::{RangeFilter, RefPathBound};
 
         let terms = vec![SearchTerm {
             id: "t0".into(),

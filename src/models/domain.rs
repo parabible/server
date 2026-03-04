@@ -128,6 +128,14 @@ pub struct LexiconEntryRef {
     pub part_of_speech: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_def: Option<String>,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct LexiconNavEntry {
+    pub entry_id: u32,
+    pub headword: String,
 }
 
 /// Full lexicon entry with HTML content
@@ -139,7 +147,10 @@ pub struct LexiconEntry {
     pub headword: String,
     pub part_of_speech: String,
     pub html_content: String,
-    pub strongs_numbers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<LexiconNavEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev: Option<LexiconNavEntry>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -153,18 +164,45 @@ pub struct LexiconEntriesResponse {
     pub entries: Vec<LexiconEntryRef>,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct LexiconLexemeLookup {
+    pub lexicon_slug: String,
+    pub entry_id: u32,
+}
+
 /// Slim headword item for prefix-search results
 #[derive(Serialize, ToSchema)]
 pub struct LexiconHeadword {
-    pub entry_id: u32,
-    pub headword: String,
-    pub headword_normalized: String,
-    pub part_of_speech: String,
+    pub lexeme: String,
+    pub lexicon_entries: Vec<LexiconLexemeLookup>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct LexiconHeadwordsResponse {
     pub headwords: Vec<LexiconHeadword>,
+}
+
+// === Resources Response ===
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct Resource {
+    pub resource_slug: String,
+    pub resource_type: String,
+    pub resource_title: String,
+    pub shortname: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copyright_holders: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication_year: Option<u16>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ResourcesResponse {
+    pub resources: Vec<Resource>,
 }
 
 // === Note Response ===
