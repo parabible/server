@@ -65,12 +65,11 @@ pub fn validate_field_name(input: &str) -> Result<&str, AppError> {
 
     // Blocklist internal columns that shouldn't be searchable
     const BLOCKED: &[&str] = &[
-        "edition_slug",
+        "textual_edition_slug",
+        "token_uuid",
         "token_id",
-        "ref_path",
-        "local_sequence",
-        "master_ref_start",
-        "master_ref_end",
+        "verse_id",
+        "text_unit_slug",
     ];
 
     if BLOCKED.contains(&input) {
@@ -134,7 +133,7 @@ mod tests {
 
     #[test]
     fn test_validate_field_name_blocked() {
-        assert!(validate_field_name("edition_slug").is_err());
+        assert!(validate_field_name("textual_edition_slug").is_err());
         assert!(validate_field_name("token_id").is_err());
     }
 

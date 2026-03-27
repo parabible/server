@@ -1,38 +1,26 @@
+use clickhouse::Row;
 use serde::Deserialize;
 
 use crate::db::client::DbClient;
 use crate::error::AppError;
-use crate::models::reference::RangeFilter;
 use crate::models::search::{SearchScope, SearchTerm};
 use crate::query::search::SearchQueryBuilder;
 
-/// Result from a search query
-#[derive(Debug)]
-pub struct SearchResult {
+#[derive(Debug, Clone)]
+pub struct SearchHit {
     pub scope_id: String,
-    pub ref_path: Vec<u32>,
-    pub source_edition: String,
-    pub all_tokens: Vec<u64>,
-    pub term_tokens: Vec<Vec<u64>>,
-    pub total_count: u64,
+    pub hit_slugs: Vec<String>,
 }
 
-/// ClickHouse JSON format response structure
-/// This allows us to get rows_before_limit_at_least for efficient pagination
-#[derive(Debug, Deserialize)]
-struct ClickHouseJsonResponse {
-    data: Vec<SearchRowJson>,
-    rows_before_limit_at_least: u64,
-}
-
-/// Row structure for JSON format results
-/// ClickHouse JSON format returns arrays as actual JSON arrays, not strings
-#[derive(Debug, Deserialize)]
-struct SearchRowJson {
+#[derive(Debug, Clone, Row, Deserialize)]
+struct SearchHitRow {
     scope_id: String,
-    ref_path: Vec<u32>,
-    source_edition: String,
-    all_tokens: Vec<u64>,
+    hit_slugs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Row, Deserialize)]
+struct CountRow {
+    total_count: u64,
 }
 
 pub struct SearchService {
@@ -44,54 +32,40 @@ impl SearchService {
         Self { db }
     }
 
-    /// Execute a multi-term search query across all tokens
-    /// The search runs against all editions; the editions parameter in the handler
-    /// is used only for fetching text content to display.
-    ///
-    /// Uses FORMAT JSON to get rows_before_limit_at_least for efficient pagination
-    /// without needing to materialize the entire result set for counting.
     pub async fn search(
         &self,
         scope: SearchScope,
         terms: Vec<SearchTerm>,
-        range_filter: Option<RangeFilter>,
+        range_text_unit_subquery: Option<String>,
+        order_position_expr: String,
         page: u32,
         page_size: u32,
-    ) -> Result<(Vec<SearchResult>, u64), AppError> {
+    ) -> Result<(Vec<SearchHit>, u64), AppError> {
         if terms.is_empty() {
             return Err(AppError::BadRequest("No search terms provided".into()));
         }
 
-        let builder = SearchQueryBuilder::new(scope, terms)
-            .with_range_filter(range_filter)
+        let builder = SearchQueryBuilder::new(scope, terms, order_position_expr)
+            .with_range_text_unit_subquery(range_text_unit_subquery)
             .with_pagination(page, page_size);
 
-        let sql = builder.build_basic();
-        tracing::debug!("Search query: {}", sql);
+        let page_sql = builder.build_page();
+        let count_sql = builder.build_count();
 
-        // Use fetch_bytes() with JSON format to get rows_before_limit_at_least
-        let bytes = self.db.query_fetch_bytes(&sql, "JSON").await?;
+        tracing::debug!("Search page query: {}", page_sql);
+        tracing::debug!("Search count query: {}", count_sql);
 
-        // Parse the JSON response
-        let response: ClickHouseJsonResponse = serde_json::from_slice(&bytes).map_err(|e| {
-            AppError::Internal(format!("Failed to parse ClickHouse JSON response: {}", e))
-        })?;
+        let rows: Vec<SearchHitRow> = self.db.query_fetch_all(&page_sql).await?;
+        let total: CountRow = self.db.query_fetch_one(&count_sql).await?;
 
-        let total_count = response.rows_before_limit_at_least;
-
-        let results: Vec<SearchResult> = response
-            .data
+        let hits = rows
             .into_iter()
-            .map(|row| SearchResult {
+            .map(|row| SearchHit {
                 scope_id: row.scope_id,
-                ref_path: row.ref_path,
-                source_edition: row.source_edition,
-                all_tokens: row.all_tokens,
-                term_tokens: vec![], // Not populated in basic query
-                total_count,
+                hit_slugs: row.hit_slugs,
             })
             .collect();
 
-        Ok((results, total_count))
+        Ok((hits, total.total_count))
     }
 }

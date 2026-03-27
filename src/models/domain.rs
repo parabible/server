@@ -20,7 +20,7 @@ pub struct Book {
     pub id: u32,
     pub name: String,
     pub abbreviation: String,
-    pub chapters: u32,
+    pub chapters: Vec<String>,
 }
 
 // === Editions Response ===

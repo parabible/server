@@ -22,7 +22,14 @@ fn is_excluded_field(key: &str) -> bool {
     key.ends_with("_node_id")
         || matches!(
             key,
-            "edition_slug" | "token_id" | "ref_path" | "surface_text" | "lexeme" | "gloss"
+            "textual_edition_slug"
+                | "token_uuid"
+                | "token_id"
+                | "verse_id"
+                | "text_unit_slug"
+                | "surface_text"
+                | "lexeme"
+                | "gloss"
         )
 }
 
@@ -48,7 +55,7 @@ pub async fn get_token(
     Query(params): Query<TokenParams>,
 ) -> Result<Json<TokenResponse>, AppError> {
     let sql = format!(
-        "SELECT * FROM tokens WHERE edition_slug = '{}' AND token_id = {} LIMIT 1",
+        "SELECT * FROM tokens WHERE textual_edition_slug = '{}' AND token_id = {} LIMIT 1",
         escape_sql_string(&slug),
         token_id
     );

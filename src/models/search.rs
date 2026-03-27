@@ -14,6 +14,7 @@ pub struct SearchTerm {
 #[derive(Debug, Clone, Copy, Deserialize, Default, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchScope {
+    Phrase,
     Clause,
     Sentence,
     Verse,
@@ -22,35 +23,30 @@ pub enum SearchScope {
 }
 
 impl SearchScope {
-    /// Get the ClickHouse column name for this scope
-    pub fn to_column(self) -> &'static str {
+    pub fn group_column(self) -> &'static str {
         match self {
+            SearchScope::Phrase => "phrase_node_id",
             SearchScope::Clause => "clause_node_id",
             SearchScope::Sentence => "sentence_node_id",
-            SearchScope::Verse => "toString(ref_path)",
-            SearchScope::Parallel => "master_ref_node_id",
+            SearchScope::Verse => "verse_id",
+            SearchScope::Parallel => "text_unit_slug",
         }
     }
 
-    /// Get the column used for grouping (may differ from display column)
-    pub fn to_group_column(self) -> &'static str {
+    pub fn scope_id_expr(self) -> &'static str {
         match self {
-            SearchScope::Clause => "clause_node_id",
-            SearchScope::Sentence => "sentence_node_id",
-            SearchScope::Verse => "ref_path",
-            SearchScope::Parallel => "master_ref_node_id",
+            SearchScope::Parallel => "text_unit_slug",
+            _ => self.group_column(),
         }
     }
 
-    /// Get the HAVING clause condition to filter out null/empty groups
-    /// For array columns (Verse), we check length > 0
-    /// For numeric columns, we check != 0
-    pub fn to_group_filter(self) -> &'static str {
+    pub fn group_filter(self) -> &'static str {
         match self {
+            SearchScope::Phrase => "phrase_node_id != 0",
             SearchScope::Clause => "clause_node_id != 0",
             SearchScope::Sentence => "sentence_node_id != 0",
-            SearchScope::Verse => "length(ref_path) > 0",
-            SearchScope::Parallel => "master_ref_node_id != 0",
+            SearchScope::Verse => "verse_id != 0",
+            SearchScope::Parallel => "length(text_unit_slug) > 0",
         }
     }
 }

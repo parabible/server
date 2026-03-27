@@ -1,38 +1,51 @@
 use clickhouse::Row;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Debug, Clone, Row, Deserialize, Serialize)]
-pub struct TextUnitRow {
-    pub edition_slug: String,
-    pub ref_display_label: String,
-    pub master_ref_start: Vec<u32>,
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct TextUnitContentRow {
+    pub textual_edition_slug: String,
+    pub text_unit_slug: String,
+    pub kind: String,
+    pub offset: i8,
     pub content_html: Option<String>,
     pub content_json: Option<String>,
-    pub segment_type: String,
-    pub local_sequence: u64,
-    /// Sort order from the driver/base edition (only set in get_text queries)
-    #[serde(default)]
-    pub sort_order: u64,
-    /// The ref_path used for lookup (only set in get_text_by_master_refs)
-    #[serde(default)]
-    pub ref_path: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Row, Deserialize, Serialize)]
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct RefLookupRow {
+    pub textual_edition_slug: String,
+    pub order_tradition_slug: String,
+    pub verse_id: u32,
+    pub verse_reference: Vec<String>,
+    pub text_unit_slugs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Row, Deserialize)]
 pub struct TokenRow {
-    pub edition_slug: String,
+    pub textual_edition_slug: String,
+    pub token_uuid: u32,
     pub token_id: u32,
+    pub text_unit_slug: String,
+    pub verse_id: u32,
     pub surface_text: String,
     pub lexeme: Option<String>,
     pub gloss: Option<String>,
     pub part_of_speech: Option<String>,
-    pub clause_node_id: Option<u32>,
-    pub sentence_node_id: Option<u32>,
-    pub phrase_node_id: Option<u32>,
-    pub master_ref_node_id: Option<u32>,
+    pub clause_node_id: Option<u64>,
+    pub sentence_node_id: Option<u64>,
+    pub phrase_node_id: Option<u64>,
 }
 
-#[derive(Debug, Clone, Row, Deserialize, Serialize)]
+#[derive(Debug, Clone, Row, Deserialize)]
+pub struct TraditionOrderingRow {
+    pub text_unit_slug: String,
+    pub corpus: String,
+    pub position_in_default: Option<u32>,
+    pub position_in_bhs: Option<u32>,
+    pub position_in_lxx: Option<u32>,
+}
+
+#[derive(Debug, Clone, Row, Deserialize)]
 pub struct NoteRow {
     pub source_slug: String,
     pub note_id: String,
