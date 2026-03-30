@@ -98,7 +98,7 @@ impl SearchQueryBuilder {
                 hot_tokens,\n    \
                 warm_tokens\n\
             FROM deduped\n\
-            ORDER BY min_sort_pos ASC\n\
+            ORDER BY min_corpus_rank ASC, min_sort_pos ASC\n\
             LIMIT {limit} OFFSET {offset}",
             ctes = ctes.join(",\n"),
             limit = self.page_size,
@@ -315,15 +315,15 @@ impl SearchQueryBuilder {
     /// look up ref_lookup directly via `hasAny`.
     fn build_hit_refs(&self) -> String {
         let order_dict_expr = &self.order_dict_expr;
+        // corpus_rank: ot=1, dc=2, nt=3, af=4, unknown=5
+        let corpus_rank_expr = "multiIf(\
+            dictGetOrDefault('tradition_ordering_index', 'corpus', s, '') = 'ot', 1,\
+            dictGetOrDefault('tradition_ordering_index', 'corpus', s, '') = 'dc', 2,\
+            dictGetOrDefault('tradition_ordering_index', 'corpus', s, '') = 'nt', 3,\
+            dictGetOrDefault('tradition_ordering_index', 'corpus', s, '') = 'af', 4,\
+            5)";
 
         if self.is_parallel() {
-            // Parallel scope: verse_hits has no edition column.
-            // scope_verse_ids came from groupUniqArray(verse_id) which may span editions.
-            // We'll join ref_lookup on verse_id and pick the first matching edition row.
-            // Actually — for parallel, scope_id IS the text_unit_slug. Let's use
-            // the matched_scopes' scope_id (text_unit_slug) directly. But verse_hits
-            // already collapsed to verse_id. We need to re-derive text_unit_slugs
-            // from ref_lookup. Let's just join on verse_id and keep any edition.
             format!(
                 "SELECT\n        \
                     rl.textual_edition_slug AS search_edition,\n        \
@@ -332,13 +332,14 @@ impl SearchQueryBuilder {
                     vh.warm_tokens,\n        \
                     rl.verse_reference,\n        \
                     rl.text_unit_slugs,\n        \
+                    ifNull(arrayMin(arrayMap(s -> {corpus_rank_expr}, rl.text_unit_slugs)), 5) AS corpus_rank,\n        \
                     ifNull(arrayMin(arrayMap(s -> {order_dict_expr}, rl.text_unit_slugs)), 0) AS sort_pos\n    \
                 FROM verse_hits vh\n    \
                 JOIN ref_lookup rl ON rl.verse_id = vh.verse_id",
+                corpus_rank_expr = corpus_rank_expr,
                 order_dict_expr = order_dict_expr,
             )
         } else {
-            // Non-Parallel: self-join on same edition — token IDs stay correct.
             format!(
                 "SELECT\n        \
                     vh.textual_edition_slug AS search_edition,\n        \
@@ -347,10 +348,12 @@ impl SearchQueryBuilder {
                     vh.warm_tokens,\n        \
                     rl.verse_reference,\n        \
                     rl.text_unit_slugs,\n        \
+                    ifNull(arrayMin(arrayMap(s -> {corpus_rank_expr}, rl.text_unit_slugs)), 5) AS corpus_rank,\n        \
                     ifNull(arrayMin(arrayMap(s -> {order_dict_expr}, rl.text_unit_slugs)), 0) AS sort_pos\n    \
                 FROM verse_hits vh\n    \
                 JOIN ref_lookup rl \
                     ON rl.textual_edition_slug = vh.textual_edition_slug AND rl.verse_id = vh.verse_id",
+                corpus_rank_expr = corpus_rank_expr,
                 order_dict_expr = order_dict_expr,
             )
         }
@@ -361,12 +364,13 @@ impl SearchQueryBuilder {
     /// the best (lowest) sort_pos.
     fn build_deduped(&self) -> String {
         "SELECT\n        \
-            argMin(search_edition, sort_pos) AS search_edition,\n        \
-            argMin(verse_reference, sort_pos) AS verse_reference,\n        \
+            argMin(search_edition, (corpus_rank, sort_pos)) AS search_edition,\n        \
+            argMin(verse_reference, (corpus_rank, sort_pos)) AS verse_reference,\n        \
             text_unit_slugs,\n        \
+            min(corpus_rank) AS min_corpus_rank,\n        \
             toUInt32(min(sort_pos)) AS min_sort_pos,\n        \
-            argMin(hot_tokens, sort_pos) AS hot_tokens,\n        \
-            argMin(warm_tokens, sort_pos) AS warm_tokens\n    \
+            argMin(hot_tokens, (corpus_rank, sort_pos)) AS hot_tokens,\n        \
+            argMin(warm_tokens, (corpus_rank, sort_pos)) AS warm_tokens\n    \
         FROM hit_refs\n    \
         GROUP BY text_unit_slugs"
             .to_string()
