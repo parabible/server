@@ -222,11 +222,6 @@ pub struct SearchResultRow {
     pub display_ref: Vec<String>,
     /// Which edition produced the matching token IDs
     pub search_edition: String,
-    /// Token IDs that matched positive search terms (for "hot" highlighting)
-    pub hot_tokens: Vec<u32>,
-    /// Token IDs in the same scope as matches (for "warm" highlighting, sub-verse scopes only)
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub warm_tokens: Vec<u32>,
     /// Text content from each requested edition
     pub editions: Vec<EditionContent>,
 }

@@ -406,8 +406,6 @@ impl TextService {
             rows.push(SearchResultRow {
                 display_ref,
                 search_edition: hit.search_edition.clone(),
-                hot_tokens: hit.hot_tokens.clone(),
-                warm_tokens: hit.warm_tokens.clone(),
                 editions: editions_content,
             });
         }
