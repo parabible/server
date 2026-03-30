@@ -12,7 +12,7 @@ use crate::error::AppError;
 use crate::models::domain::SearchResponse;
 use crate::models::reference::parse_range_filter;
 use crate::models::search::{parse_search_terms, SearchScope};
-use crate::services::TextService;
+use crate::query::search::SearchQueryBuilder;
 use crate::validation::{validate_editions, validate_pagination};
 
 #[derive(Deserialize, IntoParams)]
@@ -59,6 +59,9 @@ pub async fn search(
     let primary_edition = editions
         .first()
         .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
+
+
+
     let range_filter = match &params.range {
         Some(range) => Some(parse_range_filter(range)?),
         None => None,
@@ -83,15 +86,16 @@ pub async fn search(
         ),
         None => None,
     };
-    let order_position_expr = TextService::order_position_expr_for(primary_edition, "toi");
+    let order_dict_expr = SearchQueryBuilder::order_dict_expr_for(primary_edition);
 
     let (hits, total) = state
         .search_service
         .search(
             params.scope,
             terms,
+            primary_edition,
+            order_dict_expr,
             range_subquery,
-            order_position_expr,
             page,
             page_size,
         )
@@ -99,12 +103,13 @@ pub async fn search(
 
     let results = state
         .text_service
-        .build_search_result_rows(&editions, params.scope, &hits)
+        .build_search_result_rows(&editions, primary_edition, &hits)
         .await?;
 
     tracing::info!(
         event = "search",
         editions = ?editions,
+        primary_edition = %primary_edition,
         scope = ?params.scope,
         term_count = term_count,
         search_terms = %terms_json,

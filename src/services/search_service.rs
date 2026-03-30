@@ -8,14 +8,24 @@ use crate::query::search::SearchQueryBuilder;
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
-    pub scope_id: String,
-    pub hit_slugs: Vec<String>,
+    /// Edition-local verse reference, e.g. `["GEN","8","15"]`
+    pub display_ref: Vec<String>,
+    /// Canonical text_unit_slugs for cross-edition alignment
+    pub text_unit_slugs: Vec<String>,
+    /// Token IDs that matched positive search terms (for "hot" highlighting)
+    pub hot_tokens: Vec<u32>,
+    /// Token IDs in the same scope as matches (for "warm" highlighting, sub-verse scopes only)
+    pub warm_tokens: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Row, Deserialize)]
 struct SearchHitRow {
-    scope_id: String,
-    hit_slugs: Vec<String>,
+    display_ref: Vec<String>,
+    text_unit_slugs: Vec<String>,
+    #[serde(rename = "sort_pos")]
+    _sort_pos: Option<u32>,
+    hot_tokens: Vec<u32>,
+    warm_tokens: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Row, Deserialize)]
@@ -36,8 +46,9 @@ impl SearchService {
         &self,
         scope: SearchScope,
         terms: Vec<SearchTerm>,
+        primary_edition: &str,
+        order_dict_expr: String,
         range_text_unit_subquery: Option<String>,
-        order_position_expr: String,
         page: u32,
         page_size: u32,
     ) -> Result<(Vec<SearchHit>, u64), AppError> {
@@ -45,9 +56,10 @@ impl SearchService {
             return Err(AppError::BadRequest("No search terms provided".into()));
         }
 
-        let builder = SearchQueryBuilder::new(scope, terms, order_position_expr)
-            .with_range_text_unit_subquery(range_text_unit_subquery)
-            .with_pagination(page, page_size);
+        let builder =
+            SearchQueryBuilder::new(scope, terms, primary_edition.to_string(), order_dict_expr)
+                .with_range_text_unit_subquery(range_text_unit_subquery)
+                .with_pagination(page, page_size);
 
         let page_sql = builder.build_page();
         let count_sql = builder.build_count();
@@ -55,14 +67,18 @@ impl SearchService {
         tracing::debug!("Search page query: {}", page_sql);
         tracing::debug!("Search count query: {}", count_sql);
 
-        let rows: Vec<SearchHitRow> = self.db.query_fetch_all(&page_sql).await?;
-        let total: CountRow = self.db.query_fetch_one(&count_sql).await?;
+        let (rows, total) = tokio::try_join!(
+            self.db.query_fetch_all::<SearchHitRow>(&page_sql),
+            self.db.query_fetch_one::<CountRow>(&count_sql),
+        )?;
 
         let hits = rows
             .into_iter()
             .map(|row| SearchHit {
-                scope_id: row.scope_id,
-                hit_slugs: row.hit_slugs,
+                display_ref: row.display_ref,
+                text_unit_slugs: row.text_unit_slugs,
+                hot_tokens: row.hot_tokens,
+                warm_tokens: row.warm_tokens,
             })
             .collect();
 

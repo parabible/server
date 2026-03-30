@@ -49,6 +49,15 @@ impl SearchScope {
             SearchScope::Parallel => "length(text_unit_slug) > 0",
         }
     }
+
+    /// Sub-verse scopes emit warm tokens (all tokens sharing the scope).
+    /// Verse and Parallel scopes do not.
+    pub fn has_warm_tokens(self) -> bool {
+        matches!(
+            self,
+            SearchScope::Phrase | SearchScope::Clause | SearchScope::Sentence
+        )
+    }
 }
 
 /// Parse search terms from query parameters
