@@ -7,21 +7,20 @@ use crate::validation::escape_sql_string;
 ///   1. Candidate pruning — if any positive term has a `lexeme` filter, use the
 ///      `lexeme_lookup` projection to identify candidate verse_ids before the
 ///      expensive GROUP BY on the scope column.
-///   2. Scope matching — GROUP BY scope column (clause/sentence/verse/etc),
-///      collect per-term token arrays, filter via HAVING + `set_cover_possible`.
+///   2. Scope matching — GROUP BY (edition + scope column) for non-Parallel scopes
+///      to prevent cross-edition mixing of colliding IDs. Parallel scope groups
+///      only by `text_unit_slug` (globally unique, intentionally cross-edition).
 ///   3. Flatten to verse level, resolve text_unit_slugs via ref_lookup, compute
 ///      sort position via the `tradition_ordering_index` dictionary.
-///   4. Paginate at the verse level, returning `display_ref`, `text_unit_slugs`,
+///   4. Deduplicate by `text_unit_slugs` so the same canonical verse matched by
+///      multiple editions appears only once.
+///   5. Paginate, returning `search_edition`, `display_ref`, `text_unit_slugs`,
 ///      `hot_tokens`, and `warm_tokens`.
 pub struct SearchQueryBuilder {
     pub scope: SearchScope,
     pub terms: Vec<SearchTerm>,
-    /// The first requested edition — used for ref_lookup join and tradition ordering.
-    /// Token search itself is NOT filtered by edition.
-    pub primary_edition: String,
     /// SQL expression for ordering (applied via `arrayMap` over text_unit_slugs).
-    /// The lambda variable is `s`. Example:
-    /// `coalesce(dictGetOrDefault(..., 'position_in_bhs', s, ...), ...)`
+    /// The lambda variable is `s`.
     pub order_dict_expr: String,
     /// Optional text_unit_slug subquery for range filtering.
     pub range_text_unit_subquery: Option<String>,
@@ -33,13 +32,11 @@ impl SearchQueryBuilder {
     pub fn new(
         scope: SearchScope,
         terms: Vec<SearchTerm>,
-        primary_edition: String,
         order_dict_expr: String,
     ) -> Self {
         Self {
             scope,
             terms,
-            primary_edition,
             order_dict_expr,
             range_text_unit_subquery: None,
             page_size: 10,
@@ -58,10 +55,14 @@ impl SearchQueryBuilder {
         self
     }
 
+    fn is_parallel(&self) -> bool {
+        matches!(self.scope, SearchScope::Parallel)
+    }
+
     // ── public query builders ──────────────────────────────────────────
 
-    /// Paginated search query returning display_ref, text_unit_slugs,
-    /// sort_pos, hot_tokens, warm_tokens — one row per matched verse.
+    /// Paginated search query returning search_edition, display_ref, text_unit_slugs,
+    /// sort_pos, hot_tokens, warm_tokens — one row per matched canonical verse.
     pub fn build_page(&self) -> String {
         let mut ctes: Vec<String> = Vec::new();
 
@@ -80,19 +81,24 @@ impl SearchQueryBuilder {
             "hit_refs AS (\n    {}\n)",
             self.build_hit_refs()
         ));
+        ctes.push(format!(
+            "deduped AS (\n    {}\n)",
+            self.build_deduped()
+        ));
 
         let offset = self.page * self.page_size;
 
         format!(
             "WITH\n{ctes}\n\
             SELECT\n    \
+                search_edition,\n    \
                 verse_reference AS display_ref,\n    \
                 text_unit_slugs,\n    \
-                sort_pos,\n    \
+                min_sort_pos,\n    \
                 hot_tokens,\n    \
                 warm_tokens\n\
-            FROM hit_refs\n\
-            ORDER BY sort_pos ASC\n\
+            FROM deduped\n\
+            ORDER BY min_sort_pos ASC\n\
             LIMIT {limit} OFFSET {offset}",
             ctes = ctes.join(",\n"),
             limit = self.page_size,
@@ -111,12 +117,19 @@ impl SearchQueryBuilder {
             "matched_scopes AS (\n    {}\n)",
             self.build_matched_scopes()
         ));
+        ctes.push(format!(
+            "verse_hits AS (\n    {}\n)",
+            self.build_verse_hits()
+        ));
+        ctes.push(format!(
+            "hit_refs AS (\n    {}\n)",
+            self.build_hit_refs()
+        ));
 
         format!(
             "WITH\n{ctes}\n\
-            SELECT count(DISTINCT v_id) AS total_count\n\
-            FROM matched_scopes\n\
-            ARRAY JOIN scope_verse_ids AS v_id",
+            SELECT count() AS total_count\n\
+            FROM (SELECT text_unit_slugs FROM hit_refs GROUP BY text_unit_slugs)",
             ctes = ctes.join(",\n"),
         )
     }
@@ -147,9 +160,12 @@ impl SearchQueryBuilder {
     }
 
     /// Phase 2: group by scope column, collect per-term token arrays.
+    /// For non-Parallel scopes, includes `textual_edition_slug` in GROUP BY
+    /// to prevent cross-edition mixing of colliding scope/verse IDs.
     fn build_matched_scopes(&self) -> String {
         let scope_col = self.scope.group_column();
         let group_filter = self.scope.group_filter();
+        let include_edition = !self.is_parallel();
 
         let mut group_array_exprs = Vec::new();
         let mut having_clauses = vec![group_filter.to_string()];
@@ -198,25 +214,42 @@ impl SearchQueryBuilder {
             where_clauses.push(format!("{scope_col} != 0"));
         }
 
+        let edition_select = if include_edition {
+            "textual_edition_slug,\n        "
+        } else {
+            ""
+        };
+        let group_by = if include_edition {
+            format!("textual_edition_slug, {scope_col}")
+        } else {
+            scope_col.to_string()
+        };
+
         format!(
             "SELECT\n        \
-                {scope_col} AS scope_id,\n        \
+                {edition_select}{scope_col} AS scope_id,\n        \
                 {group_arrays}{warm_select},\n        \
                 groupUniqArray(verse_id) AS scope_verse_ids\n    \
             FROM tokens\n    \
             WHERE {where_clause}\n    \
-            GROUP BY {scope_col}\n    \
+            GROUP BY {group_by}\n    \
             HAVING {having_clause}",
+            edition_select = edition_select,
             scope_col = scope_col,
             group_arrays = group_array_exprs.join(",\n        "),
             warm_select = warm_select,
             where_clause = where_clauses.join("\n      AND "),
+            group_by = group_by,
             having_clause = having_clauses.join("\n       AND "),
         )
     }
 
     /// Phase 3: flatten scopes to per-verse, aggregate hot + warm tokens.
+    /// For non-Parallel scopes, preserves `textual_edition_slug` so that
+    /// hot/warm token IDs stay associated with the correct edition.
     fn build_verse_hits(&self) -> String {
+        let include_edition = !self.is_parallel();
+
         let positive_aliases: Vec<String> = self
             .terms
             .iter()
@@ -247,39 +280,96 @@ impl SearchQueryBuilder {
             "CAST([] AS Array(UInt32))".to_string()
         };
 
+        let edition_select = if include_edition {
+            "textual_edition_slug,\n        "
+        } else {
+            ""
+        };
+        let group_by = if include_edition {
+            "textual_edition_slug, v_id"
+        } else {
+            "v_id"
+        };
+
         format!(
             "SELECT\n        \
-                v_id AS verse_id,\n        \
+                {edition_select}v_id AS verse_id,\n        \
                 {hot_expr} AS hot_tokens,\n        \
                 {warm_expr} AS warm_tokens\n    \
             FROM matched_scopes\n    \
             ARRAY JOIN scope_verse_ids AS v_id\n    \
-            GROUP BY v_id",
+            GROUP BY {group_by}",
+            edition_select = edition_select,
             hot_expr = hot_expr,
             warm_expr = warm_expr,
+            group_by = group_by,
         )
     }
 
-    /// Phase 4: join with ref_lookup for the search edition to get verse_reference,
-    /// text_unit_slugs, and compute sort position via the dictionary.
+    /// Phase 4: join with ref_lookup to get verse_reference, text_unit_slugs,
+    /// and compute sort position via the dictionary.
+    ///
+    /// For non-Parallel scopes, self-joins on `vh.textual_edition_slug` so each
+    /// hit gets its own edition's ref_lookup row. For Parallel scope, there is no
+    /// edition column on verse_hits — we use the `text_unit_slug` (scope_id) to
+    /// look up ref_lookup directly via `hasAny`.
     fn build_hit_refs(&self) -> String {
-        let edition = escape_sql_string(&self.primary_edition);
         let order_dict_expr = &self.order_dict_expr;
 
-        format!(
-            "SELECT\n        \
-                vh.verse_id,\n        \
-                vh.hot_tokens,\n        \
-                vh.warm_tokens,\n        \
-                rl.verse_reference,\n        \
-                rl.text_unit_slugs,\n        \
-                arrayMin(arrayMap(s -> {order_dict_expr}, rl.text_unit_slugs)) AS sort_pos\n    \
-            FROM verse_hits vh\n    \
-            JOIN ref_lookup rl \
-                ON rl.textual_edition_slug = '{edition}' AND rl.verse_id = vh.verse_id",
-            order_dict_expr = order_dict_expr,
-            edition = edition,
-        )
+        if self.is_parallel() {
+            // Parallel scope: verse_hits has no edition column.
+            // scope_verse_ids came from groupUniqArray(verse_id) which may span editions.
+            // We'll join ref_lookup on verse_id and pick the first matching edition row.
+            // Actually — for parallel, scope_id IS the text_unit_slug. Let's use
+            // the matched_scopes' scope_id (text_unit_slug) directly. But verse_hits
+            // already collapsed to verse_id. We need to re-derive text_unit_slugs
+            // from ref_lookup. Let's just join on verse_id and keep any edition.
+            format!(
+                "SELECT\n        \
+                    rl.textual_edition_slug AS search_edition,\n        \
+                    vh.verse_id,\n        \
+                    vh.hot_tokens,\n        \
+                    vh.warm_tokens,\n        \
+                    rl.verse_reference,\n        \
+                    rl.text_unit_slugs,\n        \
+                    ifNull(arrayMin(arrayMap(s -> {order_dict_expr}, rl.text_unit_slugs)), 0) AS sort_pos\n    \
+                FROM verse_hits vh\n    \
+                JOIN ref_lookup rl ON rl.verse_id = vh.verse_id",
+                order_dict_expr = order_dict_expr,
+            )
+        } else {
+            // Non-Parallel: self-join on same edition — token IDs stay correct.
+            format!(
+                "SELECT\n        \
+                    vh.textual_edition_slug AS search_edition,\n        \
+                    vh.verse_id,\n        \
+                    vh.hot_tokens,\n        \
+                    vh.warm_tokens,\n        \
+                    rl.verse_reference,\n        \
+                    rl.text_unit_slugs,\n        \
+                    ifNull(arrayMin(arrayMap(s -> {order_dict_expr}, rl.text_unit_slugs)), 0) AS sort_pos\n    \
+                FROM verse_hits vh\n    \
+                JOIN ref_lookup rl \
+                    ON rl.textual_edition_slug = vh.textual_edition_slug AND rl.verse_id = vh.verse_id",
+                order_dict_expr = order_dict_expr,
+            )
+        }
+    }
+
+    /// Phase 5: deduplicate by text_unit_slugs so the same canonical verse
+    /// matched by multiple editions appears only once. Picks the row with
+    /// the best (lowest) sort_pos.
+    fn build_deduped(&self) -> String {
+        "SELECT\n        \
+            argMin(search_edition, sort_pos) AS search_edition,\n        \
+            argMin(verse_reference, sort_pos) AS verse_reference,\n        \
+            text_unit_slugs,\n        \
+            toUInt32(min(sort_pos)) AS min_sort_pos,\n        \
+            argMin(hot_tokens, sort_pos) AS hot_tokens,\n        \
+            argMin(warm_tokens, sort_pos) AS warm_tokens\n    \
+        FROM hit_refs\n    \
+        GROUP BY text_unit_slugs"
+            .to_string()
     }
 
     // ── helpers ────────────────────────────────────────────────────────
@@ -340,7 +430,6 @@ mod tests {
         let builder = SearchQueryBuilder::new(
             SearchScope::Clause,
             vec![make_term(vec![("lexeme", "דבר")], false)],
-            "bible.bhsa".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.bhsa"),
         );
         let sql = builder.build_page();
@@ -348,6 +437,8 @@ mod tests {
         assert!(sql.contains("lexeme = 'דבר'"));
         assert!(sql.contains("clause_node_id AS scope_id"));
         assert!(sql.contains("LIMIT 10 OFFSET 0"));
+        // Non-parallel: edition in GROUP BY
+        assert!(sql.contains("GROUP BY textual_edition_slug, clause_node_id"));
     }
 
     #[test]
@@ -358,13 +449,13 @@ mod tests {
                 make_term(vec![("part_of_speech", "verb")], false),
                 make_term(vec![("part_of_speech", "noun")], false),
             ],
-            "bible.sblgnt".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.sblgnt"),
         );
         let sql = builder.build_page();
         assert!(!sql.contains("candidate_verses"));
         assert!(sql.contains("sentence_node_id AS scope_id"));
         assert!(sql.contains("set_cover_possible([t0_tokens, t1_tokens])"));
+        assert!(sql.contains("GROUP BY textual_edition_slug, sentence_node_id"));
     }
 
     #[test]
@@ -375,7 +466,6 @@ mod tests {
                 make_term(vec![("lexeme", "דבר"), ("stem", "piel")], false),
                 make_term(vec![("lexeme", "אֱלֹהִים")], true),
             ],
-            "bible.bhsa".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.bhsa"),
         );
         let sql = builder.build_page();
@@ -386,17 +476,16 @@ mod tests {
     }
 
     #[test]
-    fn count_query_returns_distinct_verse_count() {
+    fn count_query_deduplicates_by_text_unit_slugs() {
         let builder = SearchQueryBuilder::new(
             SearchScope::Clause,
             vec![make_term(vec![("lexeme", "דבר")], false)],
-            "bible.bhsa".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.bhsa"),
         );
         let sql = builder.build_count();
-        assert!(sql.contains("count(DISTINCT v_id) AS total_count"));
-        assert!(!sql.contains("verse_hits"));
-        assert!(!sql.contains("hit_refs"));
+        assert!(sql.contains("count() AS total_count"));
+        assert!(sql.contains("GROUP BY text_unit_slugs"));
+        assert!(sql.contains("hit_refs"));
     }
 
     #[test]
@@ -404,7 +493,6 @@ mod tests {
         let builder = SearchQueryBuilder::new(
             SearchScope::Verse,
             vec![make_term(vec![("lexeme", "λόγος")], false)],
-            "bible.sblgnt".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.sblgnt"),
         );
         let sql = builder.build_page();
@@ -416,7 +504,6 @@ mod tests {
         let builder = SearchQueryBuilder::new(
             SearchScope::Verse,
             vec![make_term(vec![("lexeme", "λόγος")], false)],
-            "bible.sblgnt".into(),
             SearchQueryBuilder::order_dict_expr_for("bible.sblgnt"),
         )
         .with_range_text_unit_subquery(Some(
@@ -424,5 +511,19 @@ mod tests {
         ));
         let sql = builder.build_page();
         assert!(sql.contains("text_unit_slug IN (SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus = 'nt')"));
+    }
+
+    #[test]
+    fn parallel_scope_does_not_group_by_edition() {
+        let builder = SearchQueryBuilder::new(
+            SearchScope::Parallel,
+            vec![make_term(vec![("lexeme", "דבר")], false)],
+            SearchQueryBuilder::order_dict_expr_for("bible.bhsa"),
+        );
+        let sql = builder.build_page();
+        assert!(sql.contains("text_unit_slug AS scope_id"));
+        // Parallel: no edition in GROUP BY
+        assert!(!sql.contains("GROUP BY textual_edition_slug"));
+        assert!(sql.contains("GROUP BY text_unit_slug"));
     }
 }

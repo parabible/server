@@ -377,10 +377,18 @@ impl TextService {
                 })
                 .collect();
 
-            let editions_content = build_edition_content_from_display_refs(
+            let mut editions_content = build_edition_content_from_display_refs(
                 editions,
                 &hit_display_refs,
                 &units_by_key,
+            );
+
+            // Inject "temp" markers into content_json for the search edition
+            inject_temp_markers(
+                &mut editions_content,
+                &hit.search_edition,
+                &hit.hot_tokens,
+                &hit.warm_tokens,
             );
 
             // display_ref comes directly from the search query (search edition's verse_reference)
@@ -397,6 +405,9 @@ impl TextService {
 
             rows.push(SearchResultRow {
                 display_ref,
+                search_edition: hit.search_edition.clone(),
+                hot_tokens: hit.hot_tokens.clone(),
+                warm_tokens: hit.warm_tokens.clone(),
                 editions: editions_content,
             });
         }
@@ -1369,6 +1380,52 @@ fn index_text_units(
         .push(unit.clone());
     }
     map
+}
+
+/// Inject `"temp": "hot"` or `"temp": "warm"` into `content_json` token objects
+/// for the edition that produced the search match. Token objects have `"id"` fields
+/// that correspond to `token_id` in the tokens table.
+fn inject_temp_markers(
+    editions_content: &mut [EditionContent],
+    search_edition: &str,
+    hot_tokens: &[u32],
+    warm_tokens: &[u32],
+) {
+    if hot_tokens.is_empty() && warm_tokens.is_empty() {
+        return;
+    }
+    let hot_set: HashSet<u32> = hot_tokens.iter().copied().collect();
+    let warm_set: HashSet<u32> = warm_tokens.iter().copied().collect();
+
+    for ec in editions_content.iter_mut() {
+        if ec.edition != search_edition {
+            continue;
+        }
+        if let Some(ref mut json) = ec.content_json {
+            if let Some(arr) = json.as_array_mut() {
+                for token in arr {
+                    if let Some(id) = token.get("id").and_then(|v| v.as_u64()) {
+                        let id = id as u32;
+                        if hot_set.contains(&id) {
+                            token.as_object_mut().map(|obj| {
+                                obj.insert(
+                                    "temp".into(),
+                                    serde_json::Value::String("hot".into()),
+                                )
+                            });
+                        } else if warm_set.contains(&id) {
+                            token.as_object_mut().map(|obj| {
+                                obj.insert(
+                                    "temp".into(),
+                                    serde_json::Value::String("warm".into()),
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn expand_edition_content_from_map(

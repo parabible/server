@@ -93,7 +93,6 @@ pub async fn search(
         .search(
             params.scope,
             terms,
-            primary_edition,
             order_dict_expr,
             range_subquery,
             page,
