@@ -82,6 +82,8 @@ pub struct EditionContent {
     pub display_ref: Vec<String>,
     #[serde(rename = "type")]
     pub content_type: String,
+    /// Position within the text_unit (e.g. 0 = main content, negative = before).
+    pub offset: i8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

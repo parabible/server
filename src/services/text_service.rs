@@ -1325,6 +1325,7 @@ fn build_edition_content_from_display_refs(
                             edition: dr.textual_edition_slug.clone(),
                             display_ref: dr.verse_reference.clone(),
                             content_type: text_unit.kind.clone(),
+                            offset: text_unit.offset,
                             content_html: text_unit.content_html.clone(),
                             content_json: text_unit
                                 .content_json
@@ -1458,6 +1459,7 @@ fn expand_edition_content_from_map(
                             edition: verse.textual_edition_slug.clone(),
                             display_ref: verse.verse_reference.clone(),
                             content_type: text_unit.kind.clone(),
+                            offset: text_unit.offset,
                             content_html: text_unit.content_html.clone(),
                             content_json: text_unit
                                 .content_json

@@ -89,6 +89,23 @@ impl SearchQueryBuilder {
             let order_dict_expr = &self.order_dict_expr;
             let corpus_rank_expr = Self::corpus_rank_lambda();
 
+            // Build hot_tokens from the edition-filtered t{i}_hot columns
+            let hot_aliases: Vec<String> = self
+                .terms
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.inverted)
+                .map(|(i, _)| format!("t{i}_hot"))
+                .collect();
+            let hot_expr = if hot_aliases.is_empty() {
+                "CAST([] AS Array(UInt32))".to_string()
+            } else if hot_aliases.len() == 1 {
+                hot_aliases[0].clone()
+            } else {
+                let inner = hot_aliases.join(", ");
+                format!("arrayDistinct(arrayConcat({inner}))")
+            };
+
             format!(
                 "WITH\n{ctes}\n\
                 SELECT\n    \
@@ -96,7 +113,7 @@ impl SearchQueryBuilder {
                     CAST([] AS Array(String)) AS display_ref,\n    \
                     text_unit_slugs,\n    \
                     toUInt32(ifNull(arrayMin(arrayMap(s -> {order_dict_expr}, text_unit_slugs)), 0)) AS min_sort_pos,\n    \
-                    CAST([] AS Array(UInt32)) AS hot_tokens,\n    \
+                    {hot_expr} AS hot_tokens,\n    \
                     CAST([] AS Array(UInt32)) AS warm_tokens\n\
                 FROM matched_scopes\n\
                 ORDER BY ifNull(arrayMin(arrayMap(s -> {corpus_rank_expr}, text_unit_slugs)), 5) ASC, min_sort_pos ASC\n\
@@ -105,6 +122,7 @@ impl SearchQueryBuilder {
                 edition = edition,
                 order_dict_expr = order_dict_expr,
                 corpus_rank_expr = corpus_rank_expr,
+                hot_expr = hot_expr,
                 limit = self.page_size,
                 offset = offset,
             )
@@ -204,6 +222,8 @@ impl SearchQueryBuilder {
         let mut group_array_exprs = Vec::new();
         let mut having_clauses = vec![group_filter.to_string()];
         let mut positive_term_ids = Vec::new();
+        // For parallel scope: edition-filtered hot arrays keyed to primary_edition
+        let mut parallel_hot_aliases = Vec::new();
 
         for (i, term) in self.terms.iter().enumerate() {
             let filter = self.build_term_filter(term);
@@ -216,6 +236,16 @@ impl SearchQueryBuilder {
             } else {
                 having_clauses.push(format!("length({alias}) > 0"));
                 positive_term_ids.push(alias);
+
+                // Parallel: also collect tokens filtered to primary edition for hot marking
+                if self.is_parallel() {
+                    let hot_alias = format!("t{i}_hot");
+                    let pe = escape_sql_string(&self.primary_edition);
+                    group_array_exprs.push(format!(
+                        "groupArrayIf(token_id, ({filter}) AND textual_edition_slug = '{pe}') AS {hot_alias}"
+                    ));
+                    parallel_hot_aliases.push(hot_alias);
+                }
             }
         }
 
@@ -499,5 +529,10 @@ mod tests {
         // Parallel: no edition in GROUP BY
         assert!(!sql.contains("GROUP BY textual_edition_slug"));
         assert!(sql.contains("GROUP BY text_unit_slug"));
+        // Hot tokens filtered to primary edition
+        assert!(sql.contains("t0_hot AS hot_tokens"));
+        assert!(sql.contains("textual_edition_slug = 'bible.bhsa'"));
+        // Warm tokens empty for parallel
+        assert!(sql.contains("CAST([] AS Array(UInt32)) AS warm_tokens"));
     }
 }
