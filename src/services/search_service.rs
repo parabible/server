@@ -49,6 +49,7 @@ impl SearchService {
         &self,
         scope: SearchScope,
         terms: Vec<SearchTerm>,
+        primary_edition: &str,
         order_dict_expr: String,
         range_text_unit_subquery: Option<String>,
         page: u32,
@@ -59,7 +60,7 @@ impl SearchService {
         }
 
         let builder =
-            SearchQueryBuilder::new(scope, terms, order_dict_expr)
+            SearchQueryBuilder::new(scope, terms, primary_edition.to_string(), order_dict_expr)
                 .with_range_text_unit_subquery(range_text_unit_subquery)
                 .with_pagination(page, page_size);
 
