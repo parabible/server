@@ -55,6 +55,18 @@ impl Corpus {
         }
     }
 
+    /// Database-level corpus identifiers used in `tradition_ordering_index`.
+    /// Compound corpora like Bible expand to their constituents.
+    pub fn corpus_ids(self) -> Vec<&'static str> {
+        match self {
+            Corpus::OldTestament => vec!["ot"],
+            Corpus::NewTestament => vec!["nt"],
+            Corpus::Apocrypha => vec!["dc"],
+            Corpus::ApostolicFathers => vec!["af"],
+            Corpus::Bible => vec!["ot", "nt"],
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Corpus::OldTestament => "Old Testament",
@@ -624,6 +636,18 @@ mod tests {
     fn parses_range_filter() {
         let filter = parse_range_filter("ot,Matt 5-7,Didache prologue 1").unwrap();
         assert_eq!(filter.clauses.len(), 3);
+    }
+
+    #[test]
+    fn parses_bible_range_filter() {
+        let filter = parse_range_filter("bible").unwrap();
+        assert_eq!(filter.clauses.len(), 1);
+        match &filter.clauses[0] {
+            RangeClause::Corpus(corpus) => {
+                assert_eq!(corpus.corpus_ids(), vec!["ot", "nt"]);
+            }
+            other => panic!("expected Corpus, got {:?}", other),
+        }
     }
 
     #[test]

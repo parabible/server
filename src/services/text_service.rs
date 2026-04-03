@@ -1116,10 +1116,21 @@ impl TextService {
         let primary_edition = escape_sql_string(primary_edition);
 
         let subquery = match clause {
-            RangeClause::Corpus(corpus) => format!(
-                "SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus = '{}'",
-                corpus.id()
-            ),
+            RangeClause::Corpus(corpus) => {
+                let ids = corpus.corpus_ids();
+                if ids.len() == 1 {
+                    format!(
+                        "SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus = '{}'",
+                        ids[0]
+                    )
+                } else {
+                    let in_list = ids.iter().map(|id| format!("'{}'", id)).collect::<Vec<_>>().join(", ");
+                    format!(
+                        "SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus IN ({})",
+                        in_list
+                    )
+                }
+            }
             RangeClause::Book { book } => format!(
                 "SELECT DISTINCT arrayJoin(text_unit_slugs) AS text_unit_slug FROM ref_lookup WHERE textual_edition_slug = '{}' AND verse_reference[1] IN ({})",
                 primary_edition,
