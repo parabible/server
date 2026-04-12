@@ -60,8 +60,6 @@ pub async fn search(
         .first()
         .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
 
-
-
     let range_filter = match &params.range {
         Some(range) => Some(parse_range_filter(range)?),
         None => None,

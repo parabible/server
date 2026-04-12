@@ -132,10 +132,7 @@ impl SearchQueryBuilder {
                 "scope_hits AS (\n    {}\n)",
                 self.build_scope_hits()
             ));
-            ctes.push(format!(
-                "deduped AS (\n    {}\n)",
-                self.build_deduped()
-            ));
+            ctes.push(format!("deduped AS (\n    {}\n)", self.build_deduped()));
 
             format!(
                 "WITH\n{ctes}\n\
@@ -198,9 +195,7 @@ impl SearchQueryBuilder {
         let lexeme_term = lexeme_term?;
         let lexeme_value = escape_sql_string(lexeme_term.features.get("lexeme").unwrap());
 
-        let mut where_clauses = vec![
-            format!("lexeme = '{lexeme_value}'"),
-        ];
+        let mut where_clauses = vec![format!("lexeme = '{lexeme_value}'")];
         if let Some(ref subquery) = self.range_text_unit_subquery {
             where_clauses.push(format!("text_unit_slug IN ({subquery})"));
         }
@@ -263,8 +258,7 @@ impl SearchQueryBuilder {
         let mut where_clauses: Vec<String> = Vec::new();
 
         if self.build_candidate_sieve().is_some() {
-            where_clauses
-                .push("verse_id IN (SELECT verse_id FROM candidate_verses)".into());
+            where_clauses.push("verse_id IN (SELECT verse_id FROM candidate_verses)".into());
         }
 
         // Range filter applied directly when there is no lexeme sieve

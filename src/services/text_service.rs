@@ -96,6 +96,27 @@ struct DriverContext {
     verses: Vec<OrderedVerse>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct OrderSlot {
+    corpus_rank: u8,
+    order_in_tradition: u32,
+}
+
+#[derive(Debug, Clone)]
+struct DriverSlotGroup {
+    slot: OrderSlot,
+    text_unit_slugs: Vec<String>,
+}
+
+impl OrderedVerse {
+    fn slot(&self) -> OrderSlot {
+        OrderSlot {
+            corpus_rank: self.corpus_rank,
+            order_in_tradition: self.order_in_tradition,
+        }
+    }
+}
+
 impl TextService {
     pub fn new(db: DbClient) -> Self {
         Self {
@@ -244,27 +265,61 @@ impl TextService {
             verses: driver_verses,
         } = driver_context;
 
+        let driver_slot_groups = collect_driver_slot_groups(&driver_verses);
+        let first_driver_slot = driver_slot_groups
+            .first()
+            .map(|group| group.slot)
+            .ok_or_else(|| {
+                AppError::Internal("Resolved reference without ordered verses".into())
+            })?;
+        let last_driver_slot = driver_slot_groups
+            .last()
+            .map(|group| group.slot)
+            .ok_or_else(|| {
+                AppError::Internal("Resolved reference without ordered verses".into())
+            })?;
         let driver_slug_set = unique_slugs(
-            driver_verses
+            driver_slot_groups
                 .iter()
-                .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
+                .flat_map(|group| group.text_unit_slugs.iter().cloned()),
         );
+        let upper_bound = self
+            .fetch_next_ordered_slot(&primary_edition, last_driver_slot)
+            .await?;
 
-        let display_verses = self
+        let mut display_verses = self
             .fetch_display_verses(
+                editions,
+                order_tradition,
+                &primary_edition,
+                first_driver_slot,
+                upper_bound,
+            )
+            .await?;
+        display_verses.extend(
+            self.fetch_ordered_verses_for_slug_overlap(
                 editions,
                 order_tradition,
                 &primary_edition,
                 &driver_slug_set,
             )
-            .await?;
+            .await?,
+        );
+        display_verses = dedupe_verses_by_tradition(display_verses, order_tradition);
+        display_verses.sort_by(|left, right| {
+            left.slot()
+                .cmp(&right.slot())
+                .then_with(|| left.textual_edition_slug.cmp(&right.textual_edition_slug))
+                .then_with(|| left.verse_id.cmp(&right.verse_id))
+        });
         let content_slugs = unique_slugs(
             display_verses
                 .iter()
                 .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
         );
         let text_units = self.fetch_text_units(editions, &content_slugs).await?;
-        let rows = self.assemble_text_rows(editions, &driver_verses, &display_verses, &text_units);
+        let rows =
+            self.assemble_text_rows(editions, &driver_slot_groups, &display_verses, &text_units);
 
         let navigation = self
             .calculate_navigation(
@@ -361,8 +416,6 @@ impl TextService {
         let text_units = self.fetch_text_units(editions, &all_display_slugs).await?;
         let units_by_key = index_text_units(&text_units);
 
-        let delimiters = self.get_ref_delimiters(primary_edition).await?;
-
         let mut rows = Vec::with_capacity(hits.len());
         for hit in hits {
             let hit_slug_set: HashSet<&String> = hit.text_unit_slugs.iter().collect();
@@ -377,11 +430,8 @@ impl TextService {
                 })
                 .collect();
 
-            let mut editions_content = build_edition_content_from_display_refs(
-                editions,
-                &hit_display_refs,
-                &units_by_key,
-            );
+            let mut editions_content =
+                build_edition_content_from_display_refs(editions, &hit_display_refs, &units_by_key);
 
             // Inject "temp" markers into content_json for the search edition
             inject_temp_markers(
@@ -590,24 +640,126 @@ impl TextService {
         editions: &[String],
         order_tradition: &str,
         ordering_edition: &str,
-        slugs: &[String],
+        start_slot: OrderSlot,
+        end_slot: Option<OrderSlot>,
     ) -> Result<Vec<OrderedVerse>, AppError> {
-        if editions.is_empty() || slugs.is_empty() {
+        if editions.is_empty() {
             return Ok(vec![]);
         }
 
         let edition_list = sql_string_list(editions);
-        let slug_array = sql_string_array(slugs);
-        let sql = self.ordered_verses_query(
-            ordering_edition,
-            &format!("rl.textual_edition_slug IN ({})", edition_list),
-            &format!("hasAny(rl.text_unit_slugs, {})", slug_array),
+        let lower_bound = format!(
+            "(corpus_rank > {corpus_rank} OR (corpus_rank = {corpus_rank} AND order_in_tradition >= {order_in_tradition}))",
+            corpus_rank = start_slot.corpus_rank,
+            order_in_tradition = start_slot.order_in_tradition,
+        );
+        let upper_bound = end_slot
+            .map(|slot| {
+                format!(
+                    " AND (corpus_rank < {corpus_rank} OR (corpus_rank = {corpus_rank} AND order_in_tradition < {order_in_tradition}))",
+                    corpus_rank = slot.corpus_rank,
+                    order_in_tradition = slot.order_in_tradition,
+                )
+            })
+            .unwrap_or_default();
+        let sql = format!(
+            r#"
+            WITH ordered AS (
+                SELECT
+                    rl.textual_edition_slug,
+                    {tradition_slug_expr} AS order_tradition_slug,
+                    rl.verse_id,
+                    rl.verse_reference,
+                    rl.text_unit_slugs,
+                    any(toi.corpus) AS corpus,
+                    min({corpus_rank_expr}) AS corpus_rank,
+                    min(ifNull({order_position_expr}, toUInt32(4294967295))) AS order_in_tradition
+                FROM ref_lookup rl
+                ARRAY JOIN rl.text_unit_slugs AS joined_text_unit_slug
+                LEFT JOIN tradition_ordering_index toi ON toi.text_unit_slug = joined_text_unit_slug
+                WHERE rl.textual_edition_slug IN ({edition_list})
+                GROUP BY
+                    rl.textual_edition_slug,
+                    rl.verse_id,
+                    rl.verse_reference,
+                    rl.text_unit_slugs
+            )
+            SELECT
+                textual_edition_slug,
+                order_tradition_slug,
+                verse_id,
+                verse_reference,
+                text_unit_slugs,
+                corpus,
+                corpus_rank,
+                order_in_tradition
+            FROM ordered
+            WHERE {lower_bound}{upper_bound}
+            ORDER BY corpus_rank, order_in_tradition, textual_edition_slug, verse_id
+            "#,
+            tradition_slug_expr = tradition_slug_sql("rl"),
+            corpus_rank_expr = corpus_rank_sql("toi.corpus"),
+            order_position_expr = Self::order_position_expr_for(ordering_edition, "toi"),
+            edition_list = edition_list,
+            lower_bound = lower_bound,
+            upper_bound = upper_bound,
         );
         let rows: Vec<OrderedVerseRow> = self.db.query_fetch_all(&sql).await?;
         Ok(dedupe_verses_by_tradition(
             rows.into_iter().map(OrderedVerse::from),
             order_tradition,
         ))
+    }
+
+    async fn fetch_next_ordered_slot(
+        &self,
+        edition: &str,
+        anchor: OrderSlot,
+    ) -> Result<Option<OrderSlot>, AppError> {
+        #[derive(Row, Deserialize)]
+        struct SlotRow {
+            corpus_rank: u8,
+            order_in_tradition: u32,
+        }
+
+        let sql = format!(
+            r#"
+            WITH ordered AS (
+                SELECT
+                    min({corpus_rank_expr}) AS corpus_rank,
+                    min(ifNull({order_position_expr}, toUInt32(4294967295))) AS order_in_tradition
+                FROM ref_lookup rl
+                ARRAY JOIN rl.text_unit_slugs AS joined_text_unit_slug
+                LEFT JOIN tradition_ordering_index toi ON toi.text_unit_slug = joined_text_unit_slug
+                WHERE rl.textual_edition_slug = '{edition}'
+                GROUP BY rl.verse_id, rl.verse_reference
+            )
+            SELECT
+                corpus_rank,
+                order_in_tradition
+            FROM ordered
+            WHERE
+                corpus_rank > {anchor_corpus_rank}
+                OR (
+                    corpus_rank = {anchor_corpus_rank}
+                    AND order_in_tradition > {anchor_order}
+                )
+            GROUP BY corpus_rank, order_in_tradition
+            ORDER BY corpus_rank, order_in_tradition
+            LIMIT 1
+            "#,
+            corpus_rank_expr = corpus_rank_sql("toi.corpus"),
+            order_position_expr = Self::order_position_expr_for(edition, "toi"),
+            edition = escape_sql_string(edition),
+            anchor_corpus_rank = anchor.corpus_rank,
+            anchor_order = anchor.order_in_tradition,
+        );
+
+        let row: Option<SlotRow> = self.db.query_fetch_optional(&sql).await?;
+        Ok(row.map(|row| OrderSlot {
+            corpus_rank: row.corpus_rank,
+            order_in_tradition: row.order_in_tradition,
+        }))
     }
 
     async fn fetch_search_scope_refs(
@@ -822,33 +974,15 @@ impl TextService {
     fn assemble_text_rows(
         &self,
         editions: &[String],
-        driver_verses: &[OrderedVerse],
+        driver_slot_groups: &[DriverSlotGroup],
         display_verses: &[OrderedVerse],
         text_units: &[TextUnitContentRow],
     ) -> Vec<Vec<EditionContent>> {
         let units_by_key = index_text_units(text_units);
-        let mut rows = Vec::with_capacity(driver_verses.len());
-
-        for driver in driver_verses {
-            let driver_slug_set = driver.text_unit_slugs.iter().collect::<HashSet<_>>();
-            let row_verses = display_verses
-                .iter()
-                .filter(|verse| {
-                    verse
-                        .text_unit_slugs
-                        .iter()
-                        .any(|slug| driver_slug_set.contains(slug))
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            rows.push(expand_edition_content_from_map(
-                editions,
-                &row_verses,
-                &units_by_key,
-            ));
-        }
-
-        rows
+        partition_display_verses_by_driver_groups(driver_slot_groups, display_verses)
+            .into_iter()
+            .map(|row_verses| expand_edition_content_from_map(editions, &row_verses, &units_by_key))
+            .collect()
     }
 
     fn expand_edition_content(
@@ -1299,6 +1433,97 @@ where
     set.into_iter().collect()
 }
 
+fn collect_driver_slot_groups(driver_verses: &[OrderedVerse]) -> Vec<DriverSlotGroup> {
+    let mut groups: Vec<DriverSlotGroup> = Vec::new();
+
+    for verse in driver_verses {
+        let slot = verse.slot();
+        match groups.last_mut() {
+            Some(group) if group.slot == slot => {
+                group.text_unit_slugs = unique_slugs(
+                    group
+                        .text_unit_slugs
+                        .iter()
+                        .cloned()
+                        .chain(verse.text_unit_slugs.iter().cloned()),
+                );
+            }
+            _ => groups.push(DriverSlotGroup {
+                slot,
+                text_unit_slugs: unique_slugs(verse.text_unit_slugs.iter().cloned()),
+            }),
+        }
+    }
+
+    groups
+}
+
+fn collect_driver_slots(driver_verses: &[OrderedVerse]) -> Vec<OrderSlot> {
+    collect_driver_slot_groups(driver_verses)
+        .into_iter()
+        .map(|group| group.slot)
+        .collect()
+}
+
+fn filter_slugs_for_group(verse: &OrderedVerse, group: &DriverSlotGroup) -> Vec<String> {
+    let group_slugs: HashSet<&str> = group.text_unit_slugs.iter().map(String::as_str).collect();
+    verse
+        .text_unit_slugs
+        .iter()
+        .filter(|slug| group_slugs.contains(slug.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn partition_display_verses_by_driver_groups(
+    driver_slot_groups: &[DriverSlotGroup],
+    display_verses: &[OrderedVerse],
+) -> Vec<Vec<OrderedVerse>> {
+    if driver_slot_groups.is_empty() {
+        return vec![];
+    }
+
+    let mut rows = vec![Vec::new(); driver_slot_groups.len()];
+
+    for verse in display_verses {
+        let matching_rows: Vec<(usize, Vec<String>)> = driver_slot_groups
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                let slugs = filter_slugs_for_group(verse, group);
+                (!slugs.is_empty()).then_some((index, slugs))
+            })
+            .collect();
+
+        if !matching_rows.is_empty() {
+            for (index, slugs) in matching_rows {
+                let mut split_verse = verse.clone();
+                split_verse.text_unit_slugs = slugs;
+                rows[index].push(split_verse);
+            }
+            continue;
+        }
+
+        let target_row = driver_slot_groups.iter().enumerate().find_map(|(index, group)| {
+            let next_slot = driver_slot_groups.get(index + 1).map(|next| next.slot);
+            let verse_slot = verse.slot();
+            if verse_slot < group.slot {
+                return None;
+            }
+            match next_slot {
+                Some(next_slot) if verse_slot >= next_slot => None,
+                _ => Some(index),
+            }
+        });
+
+        if let Some(index) = target_row {
+            rows[index].push(verse.clone());
+        }
+    }
+
+    rows
+}
+
 /// Build EditionContent entries from DisplayRefRow + text_unit lookup.
 /// Groups by edition in the requested order, emits one EditionContent per text_unit.
 fn build_edition_content_from_display_refs(
@@ -1418,17 +1643,11 @@ fn inject_temp_markers(
                         let id = id as u32;
                         if hot_set.contains(&id) {
                             token.as_object_mut().map(|obj| {
-                                obj.insert(
-                                    "temp".into(),
-                                    serde_json::Value::String("hot".into()),
-                                )
+                                obj.insert("temp".into(), serde_json::Value::String("hot".into()))
                             });
                         } else if warm_set.contains(&id) {
                             token.as_object_mut().map(|obj| {
-                                obj.insert(
-                                    "temp".into(),
-                                    serde_json::Value::String("warm".into()),
-                                )
+                                obj.insert("temp".into(), serde_json::Value::String("warm".into()))
                             });
                         }
                     }
@@ -1460,12 +1679,37 @@ fn expand_edition_content_from_map(
         edition_verses
             .sort_by_key(|verse| (verse.corpus_rank, verse.order_in_tradition, verse.verse_id));
 
+        // Count how many verses reference each slug so we can divide
+        // text_units evenly. E.g. LXX 1KI 2:46 has 12 sub-verses all
+        // pointing to the same slug with 12 text_unit rows.
+        let mut slug_verse_count: HashMap<&str, usize> = HashMap::new();
+        for verse in edition_verses.iter() {
+            for slug in &verse.text_unit_slugs {
+                *slug_verse_count.entry(slug.as_str()).or_insert(0) += 1;
+            }
+        }
+
+        // Cursor per slug: tracks how many text_units have been consumed.
+        let mut slug_cursor: HashMap<&str, usize> = HashMap::new();
+
         for verse in edition_verses.iter() {
             for slug in &verse.text_unit_slugs {
                 if let Some(text_units) =
                     units_by_key.get(&(verse.textual_edition_slug.clone(), slug.clone()))
                 {
-                    for text_unit in text_units {
+                    let total = text_units.len();
+                    let num_verses = *slug_verse_count.get(slug.as_str()).unwrap_or(&1);
+                    let per_verse = if num_verses > 0 {
+                        (total + num_verses - 1) / num_verses // ceiling division
+                    } else {
+                        total
+                    };
+
+                    let cursor = slug_cursor.entry(slug.as_str()).or_insert(0);
+                    let start = *cursor;
+                    let end = (start + per_verse).min(total);
+
+                    for text_unit in &text_units[start..end] {
                         contents.push(EditionContent {
                             edition: verse.textual_edition_slug.clone(),
                             display_ref: verse.verse_reference.clone(),
@@ -1478,6 +1722,8 @@ fn expand_edition_content_from_map(
                                 .and_then(|value| serde_json::from_str(value).ok()),
                         });
                     }
+
+                    *cursor = end;
                 }
             }
         }
@@ -1580,6 +1826,38 @@ mod tests {
     use super::*;
     use crate::error::AppError;
 
+    fn ordered_verse(
+        edition: &str,
+        verse_id: u32,
+        reference: &[&str],
+        corpus_rank: u8,
+        order_in_tradition: u32,
+    ) -> OrderedVerse {
+        OrderedVerse {
+            textual_edition_slug: edition.into(),
+            order_tradition_slug: "default".into(),
+            verse_id,
+            verse_reference: reference.iter().map(|part| (*part).into()).collect(),
+            text_unit_slugs: vec![format!("slug.{verse_id}")],
+            corpus: if corpus_rank == 2 { "nt" } else { "ot" }.into(),
+            corpus_rank,
+            order_in_tradition,
+        }
+    }
+
+    fn verse_refs(rows: &[OrderedVerse]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|verse| verse.verse_reference.clone())
+            .collect()
+    }
+
+    fn refs(values: &[&[&str]]) -> Vec<Vec<String>> {
+        values
+            .iter()
+            .map(|parts| parts.iter().map(|part| (*part).into()).collect())
+            .collect()
+    }
+
     #[test]
     fn order_tradition_mapping_matches_plan() {
         assert_eq!(TextService::order_tradition_slug_for("bible.bhsa"), "bhs");
@@ -1600,10 +1878,7 @@ mod tests {
             TextService::order_tradition_slug_for("bible.rahlfs_lxx.jos_a"),
             "lxx"
         );
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.en_lxx"),
-            "lxx"
-        );
+        assert_eq!(TextService::order_tradition_slug_for("bible.en_lxx"), "lxx");
         assert_eq!(
             TextService::order_tradition_slug_for("bible.net"),
             "default"
@@ -1615,6 +1890,202 @@ mod tests {
         let expr = TextService::order_position_expr_for("bible.en_lxx", "toi");
         assert!(expr.contains("position_in_lxx"));
         assert!(expr.contains("position_in_default"));
+    }
+
+    #[test]
+    fn collect_driver_slots_collapses_shared_order_positions() {
+        let slots = collect_driver_slots(&[
+            ordered_verse("bible.rahlfs_lxx", 1, &["PSA", "144", "13"], 1, 100),
+            ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 100),
+            ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 101),
+        ]);
+
+        assert_eq!(
+            slots,
+            vec![
+                OrderSlot {
+                    corpus_rank: 1,
+                    order_in_tradition: 100,
+                },
+                OrderSlot {
+                    corpus_rank: 1,
+                    order_in_tradition: 101,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn partition_display_verses_attaches_intermediate_slots_to_previous_driver_row() {
+        let driver_verses = vec![
+            ordered_verse("bible.net", 1, &["1KI", "2", "45"], 1, 8853),
+            ordered_verse("bible.net", 2, &["1KI", "2", "46"], 1, 8854),
+        ];
+        let display_verses = vec![
+            ordered_verse("bible.net", 1, &["1KI", "2", "45"], 1, 8853),
+            ordered_verse("bible.net", 2, &["1KI", "2", "46"], 1, 8854),
+            ordered_verse("bible.rahlfs_lxx", 3, &["1KI", "2", "46"], 1, 8854),
+            ordered_verse("bible.rahlfs_lxx", 4, &["1KI", "2", "46", "a"], 1, 8855),
+            ordered_verse("bible.rahlfs_lxx", 5, &["1KI", "2", "46", "l"], 1, 8865),
+        ];
+
+        let rows = partition_display_verses_by_driver_groups(
+            &collect_driver_slot_groups(&driver_verses),
+            &display_verses,
+        );
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(verse_refs(&rows[0]), refs(&[&["1KI", "2", "45"]]));
+        assert_eq!(
+            verse_refs(&rows[1]),
+            refs(&[
+                &["1KI", "2", "46"],
+                &["1KI", "2", "46"],
+                &["1KI", "2", "46", "a"],
+                &["1KI", "2", "46", "l"],
+            ])
+        );
+    }
+
+    #[test]
+    fn partition_display_verses_merges_shared_driver_slot_into_one_row() {
+        let driver_verses = vec![
+            ordered_verse("bible.rahlfs_lxx", 1, &["PSA", "144", "13"], 1, 200),
+            ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 200),
+            ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 201),
+        ];
+        let display_verses = vec![
+            ordered_verse("bible.rahlfs_lxx", 1, &["PSA", "144", "13"], 1, 200),
+            ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 200),
+            ordered_verse("bible.jps", 4, &["PSA", "145", "13"], 1, 200),
+            ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 201),
+            ordered_verse("bible.jps", 5, &["PSA", "145", "14"], 1, 201),
+        ];
+
+        let rows = partition_display_verses_by_driver_groups(
+            &collect_driver_slot_groups(&driver_verses),
+            &display_verses,
+        );
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            verse_refs(&rows[0]),
+            refs(&[
+                &["PSA", "144", "13"],
+                &["PSA", "144", "13", "a"],
+                &["PSA", "145", "13"],
+            ])
+        );
+        assert_eq!(
+            verse_refs(&rows[1]),
+            refs(&[&["PSA", "144", "14"], &["PSA", "145", "14"]])
+        );
+    }
+
+    #[test]
+    fn partition_display_verses_prefers_shared_slug_alignment_before_slot_alignment() {
+        let mut driver = ordered_verse("bible.net", 1, &["1KI", "2", "1"], 1, 100);
+        driver.text_unit_slugs = vec!["shared.1".into()];
+
+        let mut shifted_parallel = ordered_verse("bible.rahlfs_lxx", 2, &["1KI", "2", "1"], 1, 90);
+        shifted_parallel.text_unit_slugs = vec!["shared.1".into()];
+
+        let rows = partition_display_verses_by_driver_groups(
+            &collect_driver_slot_groups(&[driver.clone()]),
+            &[shifted_parallel, driver],
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            verse_refs(&rows[0]),
+            refs(&[&["1KI", "2", "1"], &["1KI", "2", "1"]])
+        );
+    }
+
+    #[test]
+    fn partition_display_verses_splits_multislug_parallel_verses_across_driver_rows() {
+        let mut first_driver = ordered_verse("bible.bhsa", 1, &["PSA", "51", "1"], 1, 100);
+        first_driver.text_unit_slugs = vec!["org.psa.51.1".into()];
+
+        let mut second_driver = ordered_verse("bible.bhsa", 2, &["PSA", "51", "2"], 1, 101);
+        second_driver.text_unit_slugs = vec!["org.psa.51.2".into()];
+
+        let mut spanning_parallel = ordered_verse("bible.net", 3, &["PSA", "51"], 1, 100);
+        spanning_parallel.text_unit_slugs =
+            vec!["org.psa.51.1".into(), "org.psa.51.2".into()];
+
+        let rows = partition_display_verses_by_driver_groups(
+            &collect_driver_slot_groups(&[first_driver.clone(), second_driver.clone()]),
+            &[first_driver, second_driver, spanning_parallel],
+        );
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]
+                .iter()
+                .map(|verse| verse.text_unit_slugs.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                vec![String::from("org.psa.51.1")],
+                vec![String::from("org.psa.51.1")],
+            ]
+        );
+        assert_eq!(
+            rows[1]
+                .iter()
+                .map(|verse| verse.text_unit_slugs.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                vec![String::from("org.psa.51.2")],
+                vec![String::from("org.psa.51.2")],
+            ]
+        );
+        assert_eq!(
+            verse_refs(&rows[0]),
+            refs(&[&["PSA", "51", "1"], &["PSA", "51"]])
+        );
+        assert_eq!(
+            verse_refs(&rows[1]),
+            refs(&[&["PSA", "51", "2"], &["PSA", "51"]])
+        );
+    }
+
+    #[test]
+    fn expand_edition_content_uses_split_parallel_slugs_per_row() {
+        let verse = OrderedVerse {
+            textual_edition_slug: "bible.net".into(),
+            order_tradition_slug: "default".into(),
+            verse_id: 1,
+            verse_reference: vec!["PSA".into(), "51".into()],
+            text_unit_slugs: vec!["org.psa.51.1".into()],
+            corpus: "ot".into(),
+            corpus_rank: 1,
+            order_in_tradition: 100,
+        };
+        let units = index_text_units(&[
+            TextUnitContentRow {
+                textual_edition_slug: "bible.net".into(),
+                text_unit_slug: "org.psa.51.1".into(),
+                kind: "superscription".into(),
+                offset: 0,
+                content_html: Some("first".into()),
+                content_json: None,
+            },
+            TextUnitContentRow {
+                textual_edition_slug: "bible.net".into(),
+                text_unit_slug: "org.psa.51.2".into(),
+                kind: "superscription".into(),
+                offset: 0,
+                content_html: Some("second".into()),
+                content_json: None,
+            },
+        ]);
+
+        let first_row = expand_edition_content_from_map(&["bible.net".into()], &[verse], &units);
+
+        assert_eq!(first_row.len(), 1);
+        assert_eq!(first_row[0].content_html.as_deref(), Some("first"));
+        assert_eq!(first_row[0].display_ref, vec!["PSA", "51"]);
     }
 
     #[test]
