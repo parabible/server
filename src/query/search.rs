@@ -261,11 +261,11 @@ impl SearchQueryBuilder {
             where_clauses.push("verse_id IN (SELECT verse_id FROM candidate_verses)".into());
         }
 
-        // Range filter applied directly when there is no lexeme sieve
-        if self.build_candidate_sieve().is_none() {
-            if let Some(ref subquery) = self.range_text_unit_subquery {
-                where_clauses.push(format!("text_unit_slug IN ({subquery})"));
-            }
+        // Apply the text-unit range even when a lexeme sieve is present.
+        // The sieve only narrows candidate verse_ids; the final grouped rows
+        // still need the slug-level range restriction to avoid cross-corpus leakage.
+        if let Some(ref subquery) = self.range_text_unit_subquery {
+            where_clauses.push(format!("text_unit_slug IN ({subquery})"));
         }
 
         if scope_col != "verse_id" && scope_col != "text_unit_slug" {
@@ -403,7 +403,6 @@ impl SearchQueryBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     fn make_term(features: Vec<(&str, &str)>, inverted: bool) -> SearchTerm {
         SearchTerm {
@@ -431,6 +430,7 @@ mod tests {
         assert!(sql.contains("LIMIT 10 OFFSET 0"));
         // Non-parallel: edition in GROUP BY
         assert!(sql.contains("GROUP BY textual_edition_slug, clause_node_id"));
+        assert!(sql.contains("verse_id IN (SELECT verse_id FROM candidate_verses)"));
     }
 
     #[test]
@@ -508,6 +508,7 @@ mod tests {
         ));
         let sql = builder.build_page();
         assert!(sql.contains("text_unit_slug IN (SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus = 'nt')"));
+        assert!(sql.matches("text_unit_slug IN (SELECT text_unit_slug FROM tradition_ordering_index WHERE corpus = 'nt')").count() >= 2);
     }
 
     #[test]
