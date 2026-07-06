@@ -56,6 +56,10 @@ pub async fn search(
     Query(params): Query<SearchParams>,
 ) -> Result<Json<SearchResponse>, AppError> {
     let editions = validate_editions(&params.editions)?;
+    state
+        .edition_service
+        .validate_existing_editions(&editions)
+        .await?;
     let primary_edition = editions
         .first()
         .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
@@ -91,6 +95,7 @@ pub async fn search(
         .search(
             params.scope,
             terms,
+            &editions,
             primary_edition,
             order_dict_expr,
             range_subquery,

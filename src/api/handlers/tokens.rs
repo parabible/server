@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{Feature, LexiconEntryRef, TokenResponse};
-use crate::validation::escape_sql_string;
+use crate::validation::{escape_sql_string, validate_editions};
 
 #[derive(Deserialize)]
 pub struct TokenParams {
@@ -54,6 +54,21 @@ pub async fn get_token(
     Path((slug, token_id)): Path<(String, u64)>,
     Query(params): Query<TokenParams>,
 ) -> Result<Json<TokenResponse>, AppError> {
+    let editions = validate_editions(&slug)?;
+    if editions.len() != 1 {
+        return Err(AppError::BadRequest(
+            "Expected exactly one edition slug".into(),
+        ));
+    }
+    let slug = editions
+        .first()
+        .ok_or_else(|| AppError::BadRequest("No edition specified".into()))?
+        .clone();
+    state
+        .edition_service
+        .validate_existing_editions(&editions)
+        .await?;
+
     let sql = format!(
         "SELECT * FROM tokens WHERE textual_edition_slug = '{}' AND token_id = {} LIMIT 1",
         escape_sql_string(&slug),

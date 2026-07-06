@@ -1,0 +1,48 @@
+# Expected search benchmark results for scripts/benchmark_search.sh.
+#
+# Purpose: these values are semantic regression guards, not performance targets.
+# The benchmark still reports timings separately; this fixture catches accidental
+# changes to result cardinality, returned-page shape, response size/content,
+# textual-edition hydration, content-type hydration, and hot/warm temp
+# marker hydration.
+#
+# response_sha256 is a canonical JSON SHA-256, so it ignores object key order
+# and whitespace while still catching semantic payload drift.
+#
+# Columns: case_key<TAB>expected_status<TAB>expected_total_results<TAB>expected_returned_results<TAB>expected_response_bytes<TAB>expected_response_sha256<TAB>expected_edition_counts<TAB>expected_content_type_counts<TAB>expected_temp_counts<TAB>note
+baseline/hebrew_parallel_inverted	200	865	10	15382	645a7288265465fdc6a7de45de24fe67671018aed81d62039f0c1ed4bdcd17dd	bible.bhsa=10,bible.jps=10	verse=20	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+baseline/hebrew_clause_lexeme	200	1050	10	11814	a5c04a82abfcd1b1c6ffa319137fb07de2cf25ddaf471159d97fa8148eb94273	bible.bhsa=10	verse=10	hot=10,warm=29	generated from http://localhost:3001 page=0 pageSize=10
+baseline/greek_sentence_pos	200	6206	10	33494	af95aa68e9c1e9e261932d5c78ef521c6d74e5c932821d3af38e94c21e4eda0d	bible.sblgnt=28	verse=28	hot=163,warm=285	generated from http://localhost:3001 page=0 pageSize=10
+baseline/greek_verse_lexeme_nt	200	318	10	13193	9962f568923066356115a3028250bfa2e666dec088e5f7dab29c286c3e284dfb	bible.sblgnt=10	verse=10	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+baseline/number_sg_multiples_parallel	200	7749	10	15734	b52e52af317851d93325ca37b1fb6ae5ada65e9f00cf0e19794fcbdb84ebd060	bible.bhsa=10	verse=10	hot=133	generated from http://localhost:3001 page=0 pageSize=10
+baseline/number_sg_multiples_verse	200	7749	10	15734	b52e52af317851d93325ca37b1fb6ae5ada65e9f00cf0e19794fcbdb84ebd060	bible.bhsa=10	verse=10	hot=133	generated from http://localhost:3001 page=0 pageSize=10
+baseline/pathological_parallel	200	318	10	18710	b469bd269f3ed3101b9ced24b62468aed4a8422fd450e661a07c29c6e46a8bf6	bible.sblgnt=10	verse=10	hot=231	generated from http://localhost:3001 page=0 pageSize=10
+scope/phrase_hebrew_lexeme_stem	200	1005	10	11612	d7a737c2ff2bb483017898bf82eb40330e69a3adfe49f023b2f1f90e63eef829	bible.bhsa=10	verse=10	hot=10,warm=3	generated from http://localhost:3001 page=0 pageSize=10
+scope/clause_greek_pos_case	200	4402	10	11385	5eb4f6bc8ef0cd8a81081a5812872e78525820a9a0f70669eadad9cdf641af9d	bible.sblgnt=10	verse=10	hot=11,warm=68	generated from http://localhost:3001 page=0 pageSize=10
+scope/sentence_hebrew_gender_number	200	19890	10	12133	b5006b1b0b992a62639d84db693b35ff8793bcc4222803068c605a240a04ada7	bible.bhsa=10	verse=10	hot=41,warm=53	generated from http://localhost:3001 page=0 pageSize=10
+scope/verse_greek_case_number	200	5470	10	9915	d195c82e505fe4fb02ecb20e2c5ca32aa2d54a9c5db6a04f7af16e8502c923dd	bible.sblgnt=10	verse=10	hot=20	generated from http://localhost:3001 page=0 pageSize=10
+scope/parallel_greek_lexeme_wide	200	318	10	20526	2dd0f465d15fb1e9271e0ca2461381005ba8f548b5029bda7702a4f3dbbd5947	bible.bsb=12,bible.net=11,bible.sblgnt=10,bible.ult=10	heading=3,verse=40	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+range/nt_greek_lexeme	200	318	10	13193	9962f568923066356115a3028250bfa2e666dec088e5f7dab29c286c3e284dfb	bible.sblgnt=10	verse=10	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+range/ot_hebrew_lexeme	200	1050	10	13771	e5d73b9261c12a37bcf5b889c6ec8558e64ddc1f033f7acbc6da98869de99ee0	bible.bhsa=10,bible.jps=10	verse=20	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+range/matt_5_7_sentence	200	93	10	11509	7b7aa03ab2cb0a48690bbdbb70be20734c8ec0053d947255cb5522e6c7d10745	bible.net=11,bible.sblgnt=10	heading=1,verse=20	hot=36,warm=57	generated from http://localhost:3001 page=0 pageSize=10
+range/gen_1_2_clause	200	55	10	12190	51a7282e2d7c42dbb679569c6b254cc3594ccd61e34213517a9add195e8272a7	bible.bhsa=10,bible.jps=10	verse=20	hot=33,warm=24	generated from http://localhost:3001 page=0 pageSize=10
+range/psa_51_parallel_wide	200	21	10	28735	f96565ac7b0b1e8df40c26d99c260edf069f8d4e4a1251bdfd827d73ef3063fe	bible.bhsa=10,bible.brenton=9,bible.bsb=14,bible.jps=12,bible.net=12,bible.rahlfs_lxx=10,bible.ult=12,bible.ust=12	heading=2,superscription=21,verse=68	hot=52	generated from http://localhost:3001 page=0 pageSize=10
+range/union_ot_and_matt	200	21903	10	33992	463d75a953b5262ffe9986fb9f00206db46f88dee196c9b9cf936e1518519c9b	bible.bhsa=10,bible.brenton=10,bible.bsb=14,bible.jps=10,bible.net=11,bible.rahlfs_lxx=10,bible.ult=11,bible.ust=11	heading=7,verse=80	hot=31	generated from http://localhost:3001 page=0 pageSize=10
+range/dc_lxx_parallel_lexeme	200	231	10	16752	d5f7fb94fa360250e459c6c49286efa5b3030c9b0d61a1d668ed8c5b8a4b1cfe	bible.brenton=10,bible.rahlfs_lxx=10	verse=20	hot=11	generated from http://localhost:3001 page=0 pageSize=10
+range/af_expected_empty_word_data	200	0	0	56	ec24db9590330b4e489232a81054686577a65f24d20332889ebfa4541f30a328	-	-	-	generated from http://localhost:3001 page=0 pageSize=10
+features/hebrew_lexeme_stem_clause	200	1005	10	11962	842212b4bd2d43515e68e7f4041e186afde5ff08009a01108b33652264888400	bible.bhsa=10	verse=10	hot=10,warm=28	generated from http://localhost:3001 page=0 pageSize=10
+features/hebrew_gender_number_person_parallel	200	17296	10	10707	d13d5260dc8ed7dbd33e743e107114f343714fa3504e5d8b9e00028a247ada83	bible.bhsa=10	verse=10	hot=101	generated from http://localhost:3001 page=0 pageSize=10
+features/greek_pos_case_number_phrase	200	3757	10	10023	ebbedfb9c76bdf3c68ef997e64093bcb4b00a453ed70808a31e10aa19eda8062	bible.sblgnt=10	verse=10	hot=10,warm=17	generated from http://localhost:3001 page=0 pageSize=10
+features/greek_case_mix_sentence	200	4726	10	33580	8a7c42555ca205fe171a6290205bfd324bd0f469b201c3c497102358509d0e3a	bible.sblgnt=28	verse=28	hot=217,warm=241	generated from http://localhost:3001 page=0 pageSize=10
+features/lxx_greek_lexeme_pos_parallel	200	851	10	16308	575ede02a18bdd3aeb5022d2a46e9f2c6a5214de7d0fb1da388710f8976dcba0	bible.brenton=10,bible.rahlfs_lxx=10	verse=20	hot=60	generated from http://localhost:3001 page=0 pageSize=10
+inversion/greek_sentence_verb_noun_without_ptcl	200	4140	10	33483	b5bed466df65f2151e981da5594d8fa24a4401a178568ec83130953cb6acd29b	bible.sblgnt=28	verse=28	hot=161,warm=287	generated from http://localhost:3001 page=0 pageSize=10
+inversion/hebrew_verse_davar_without_elohim	200	908	10	12140	ac917e5bb0f4e6d8a3e668e40db59cf7f6bdf41401a78b4b44ee80b7fd4beb58	bible.bhsa=10	verse=10	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+inversion/parallel_davar_piel_without_elohim	200	865	10	15382	645a7288265465fdc6a7de45de24fe67671018aed81d62039f0c1ed4bdcd17dd	bible.bhsa=10,bible.jps=10	verse=20	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+inversion/greek_parallel_logos_without_article	200	14	10	15061	0f27d930c98c532b0e2d1e8ebed8ed85becc7648c8e195261ec22b841feb17ce	bible.bsb=10,bible.net=10,bible.sblgnt=10,bible.ult=10	verse=40	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+wide/wide_hebrew_parallel_all_bible_editions	200	1050	10	37378	96c436d18fdf5051c69efb2118875ce194fc30561e00942e1a50241a4286ed0c	bible.bhsa=10,bible.brenton=10,bible.bsb=10,bible.jps=10,bible.net=10,bible.rahlfs_lxx=10,bible.ult=10,bible.ust=10	verse=80	hot=10	generated from http://localhost:3001 page=0 pageSize=10
+wide/wide_greek_sentence_all_greek_editions	200	6206	10	51493	3eccf49830059a69716a43bbed1b55a466ea6bb3ecea4e66858e7eacc472545f	bible.bsb=30,bible.net=29,bible.sblgnt=28,bible.ult=28	heading=3,verse=112	hot=163,warm=285	generated from http://localhost:3001 page=0 pageSize=10
+wide/wide_lxx_dc_with_english_display	200	231	10	16752	d5f7fb94fa360250e459c6c49286efa5b3030c9b0d61a1d668ed8c5b8a4b1cfe	bible.brenton=10,bible.rahlfs_lxx=10	verse=20	hot=11	generated from http://localhost:3001 page=0 pageSize=10
+expected_empty/greek_lexeme_in_hebrew_editions	200	0	0	56	ec24db9590330b4e489232a81054686577a65f24d20332889ebfa4541f30a328	-	-	-	generated from http://localhost:3001 page=0 pageSize=10
+expected_empty/hebrew_lexeme_in_nt_editions	200	0	0	56	ec24db9590330b4e489232a81054686577a65f24d20332889ebfa4541f30a328	-	-	-	generated from http://localhost:3001 page=0 pageSize=10
+expected_empty/nt_range_with_ot_primary	200	0	0	56	ec24db9590330b4e489232a81054686577a65f24d20332889ebfa4541f30a328	-	-	-	generated from http://localhost:3001 page=0 pageSize=10
+expected_empty/dc_range_with_nt_primary	200	0	0	56	ec24db9590330b4e489232a81054686577a65f24d20332889ebfa4541f30a328	-	-	-	generated from http://localhost:3001 page=0 pageSize=10

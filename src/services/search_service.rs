@@ -8,16 +8,16 @@ use crate::query::search::SearchQueryBuilder;
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
-    /// Which edition produced the matching tokens (for token ID context)
+    /// Which edition produced the row that ordered/deduplicated the match.
     pub search_edition: String,
     /// Edition-local verse reference, e.g. `["GEN","8","15"]`
     pub display_ref: Vec<String>,
     /// Canonical text_unit_slugs for cross-edition alignment
     pub text_unit_slugs: Vec<String>,
-    /// Token IDs that matched positive search terms (for "hot" highlighting)
-    pub hot_tokens: Vec<u32>,
-    /// Token IDs in the same scope as matches (for "warm" highlighting, sub-verse scopes only)
-    pub warm_tokens: Vec<u32>,
+    /// Edition-qualified token IDs that matched positive search terms.
+    pub hot_token_keys: Vec<String>,
+    /// Edition-qualified token IDs in the same scope as matches.
+    pub warm_token_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Row, Deserialize)]
@@ -27,8 +27,8 @@ struct SearchHitRow {
     text_unit_slugs: Vec<String>,
     #[serde(rename = "min_sort_pos")]
     _sort_pos: u32,
-    hot_tokens: Vec<u32>,
-    warm_tokens: Vec<u32>,
+    hot_token_keys: Vec<String>,
+    warm_token_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Row, Deserialize)]
@@ -49,6 +49,7 @@ impl SearchService {
         &self,
         scope: SearchScope,
         terms: Vec<SearchTerm>,
+        editions: &[String],
         primary_edition: &str,
         order_dict_expr: String,
         range_text_unit_subquery: Option<String>,
@@ -59,10 +60,15 @@ impl SearchService {
             return Err(AppError::BadRequest("No search terms provided".into()));
         }
 
-        let builder =
-            SearchQueryBuilder::new(scope, terms, primary_edition.to_string(), order_dict_expr)
-                .with_range_text_unit_subquery(range_text_unit_subquery)
-                .with_pagination(page, page_size);
+        let builder = SearchQueryBuilder::new(
+            scope,
+            terms,
+            editions.to_vec(),
+            primary_edition.to_string(),
+            order_dict_expr,
+        )
+        .with_range_text_unit_subquery(range_text_unit_subquery)
+        .with_pagination(page, page_size);
 
         let page_sql = builder.build_page();
         let count_sql = builder.build_count();
@@ -81,8 +87,8 @@ impl SearchService {
                 search_edition: row.search_edition,
                 display_ref: row.display_ref,
                 text_unit_slugs: row.text_unit_slugs,
-                hot_tokens: row.hot_tokens,
-                warm_tokens: row.warm_tokens,
+                hot_token_keys: row.hot_token_keys,
+                warm_token_keys: row.warm_token_keys,
             })
             .collect();
 

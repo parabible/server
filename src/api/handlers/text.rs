@@ -38,6 +38,10 @@ pub async fn get_text(
     Query(params): Query<TextParams>,
 ) -> Result<Json<TextResponse>, AppError> {
     let editions = validate_editions(&params.editions)?;
+    state
+        .edition_service
+        .validate_existing_editions(&editions)
+        .await?;
     let reference = parse_reference(&params.reference)?;
     let response = state
         .text_service

@@ -430,10 +430,7 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
     }
 
     let book = lookup_book(tokens[0])?;
-    let tail = tokens[1..]
-        .iter()
-        .map(|token| token.to_string())
-        .collect::<Vec<_>>();
+    let tail = split_fallback_tail(&book, &tokens[1..]);
 
     Ok(ParsedReference {
         input: input.to_string(),
@@ -559,6 +556,22 @@ fn split_verse_token(token: &str) -> Vec<String> {
     vec![token.to_string()]
 }
 
+fn split_fallback_tail(book: &BookSpec, tokens: &[&str]) -> Vec<String> {
+    if !is_apostolic_fathers_book(book) {
+        return tokens.iter().map(|token| token.to_string()).collect();
+    }
+
+    tokens
+        .iter()
+        .flat_map(|token| token.split('.').filter(|part| !part.is_empty()))
+        .map(|part| part.to_string())
+        .collect()
+}
+
+fn is_apostolic_fathers_book(book: &BookSpec) -> bool {
+    (1001..2000).contains(&book.id)
+}
+
 fn lookup_book_optional(input: &str) -> Option<BookSpec> {
     BOOK_MAP.get(&input.to_lowercase()).cloned()
 }
@@ -627,6 +640,36 @@ mod tests {
             ReferenceSelector::Exact { book, tail } => {
                 assert_eq!(book.display_name, "Didache");
                 assert_eq!(tail, vec!["prologue", "1"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_dotted_af_references() {
+        let hermas = parse_reference("Hermas 1.1.1").unwrap();
+        match hermas.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "Herm");
+                assert_eq!(tail, vec!["1", "1", "1"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+
+        let herm = parse_reference("Herm 1.1.1").unwrap();
+        match herm.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "Herm");
+                assert_eq!(tail, vec!["1", "1", "1"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+
+        let barn = parse_reference("Barn 1.1").unwrap();
+        match barn.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "Barn");
+                assert_eq!(tail, vec!["1", "1"]);
             }
             other => panic!("unexpected selector: {:?}", other),
         }

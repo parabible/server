@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use tokio::sync::RwLock;
 
 use crate::db::client::DbClient;
@@ -7,7 +9,13 @@ use crate::models::domain::{Edition, EditionUrl};
 
 pub struct EditionService {
     db: DbClient,
-    cache: RwLock<Option<Vec<Edition>>>,
+    cache: RwLock<Option<EditionCache>>,
+}
+
+#[derive(Clone)]
+struct EditionCache {
+    editions: Vec<Edition>,
+    valid_slugs: HashSet<String>,
 }
 
 impl EditionService {
@@ -55,12 +63,34 @@ impl EditionService {
         Ok(filtered)
     }
 
+    pub async fn validate_existing_editions(&self, editions: &[String]) -> Result<(), AppError> {
+        let cache = self.get_cache().await?;
+        let unknown = editions
+            .iter()
+            .filter(|edition| !cache.valid_slugs.contains(edition.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+
+        if unknown.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::BadRequest(format!(
+                "Unknown edition slug(s): {}",
+                unknown.join(", ")
+            )))
+        }
+    }
+
     async fn get_all_editions(&self) -> Result<Vec<Edition>, AppError> {
+        Ok(self.get_cache().await?.editions)
+    }
+
+    async fn get_cache(&self) -> Result<EditionCache, AppError> {
         // Check cache
         {
             let cache = self.cache.read().await;
-            if let Some(ref editions) = *cache {
-                return Ok(editions.clone());
+            if let Some(ref cache) = *cache {
+                return Ok(cache.clone());
             }
         }
 
@@ -73,14 +103,22 @@ impl EditionService {
 
         let rows: Vec<TextualEditionRow> = self.db.query_fetch_all(query).await?;
         let editions: Vec<Edition> = rows.into_iter().map(|row| row.into()).collect();
+        let valid_slugs = editions
+            .iter()
+            .map(|edition| edition.slug.clone())
+            .collect::<HashSet<_>>();
+        let edition_cache = EditionCache {
+            editions,
+            valid_slugs,
+        };
 
         // Populate cache
         {
             let mut cache = self.cache.write().await;
-            *cache = Some(editions.clone());
+            *cache = Some(edition_cache.clone());
         }
 
-        Ok(editions)
+        Ok(edition_cache)
     }
 }
 

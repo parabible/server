@@ -1,12 +1,10 @@
+use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{
     LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
-    LexiconHeadwordsResponse, LexiconsResponse,
+    LexiconHeadwordsResponse, LexiconLexemeLookup, LexiconsResponse,
 };
-use crate::{
-    api::{handlers::lexicon, state::AppState},
-    models::domain::LexiconLexemeLookup,
-};
+use crate::validation::validate_editions;
 use axum::{
     extract::{Path, Query, State},
     Json,
@@ -120,9 +118,22 @@ pub async fn get_lexicon_entries(
             .get_entries_for_lexeme(&lexeme, &lexicons)
             .await?
     } else if let (Some(token_id), Some(edition_slug)) = (params.token_id, params.edition_slug) {
+        let editions = validate_editions(&edition_slug)?;
+        if editions.len() != 1 {
+            return Err(AppError::BadRequest(
+                "Expected exactly one edition_slug".into(),
+            ));
+        }
+        let edition_slug = editions
+            .first()
+            .ok_or_else(|| AppError::BadRequest("No edition_slug specified".into()))?;
+        state
+            .edition_service
+            .validate_existing_editions(&editions)
+            .await?;
         state
             .lexicon_service
-            .get_entries_for_token(&edition_slug, token_id, &lexicons)
+            .get_entries_for_token(edition_slug, token_id, &lexicons)
             .await?
     } else {
         return Err(AppError::BadRequest(

@@ -36,6 +36,10 @@ pub async fn get_corpora(
 ) -> Result<Json<CorporaResponse>, AppError> {
     let books = if let Some(ref editions_str) = params.editions {
         let editions = validate_editions(editions_str)?;
+        state
+            .edition_service
+            .validate_existing_editions(&editions)
+            .await?;
         state.text_service.get_books_for_editions(&editions).await?
     } else {
         state.text_service.get_all_books_with_max_chapters().await?
