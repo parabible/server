@@ -12,10 +12,8 @@ use crate::models::domain::{
 };
 use crate::models::reference::{
     corpus_rank, format_reference, format_reference_range, lookup_book_by_reference_token,
-    ParsedReference, RangeClause, RangeFilter, ReferenceGranularity, ReferenceSelector,
-    VerseReference,
+    ParsedReference, ReferenceGranularity, ReferenceSelector, VerseReference,
 };
-use crate::models::search::SearchScope;
 use crate::services::search_service::SearchHit;
 use crate::validation::escape_sql_string;
 
@@ -33,19 +31,6 @@ struct OrderedVerse {
 
 #[derive(Debug, Clone, Row, Deserialize)]
 struct OrderedVerseRow {
-    textual_edition_slug: String,
-    order_tradition_slug: String,
-    verse_id: u32,
-    verse_reference: Vec<String>,
-    text_unit_slugs: Vec<String>,
-    corpus: String,
-    corpus_rank: u8,
-    order_in_tradition: u32,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-struct ScopedOrderedVerseRow {
-    scope_id: String,
     textual_edition_slug: String,
     order_tradition_slug: String,
     verse_id: u32,
@@ -436,25 +421,6 @@ impl TextService {
         Ok(rows)
     }
 
-    pub async fn range_filter_subquery(
-        &self,
-        primary_edition: &str,
-        range_filter: &RangeFilter,
-    ) -> Result<String, AppError> {
-        let order_tradition = Self::order_tradition_slug_for(primary_edition);
-        let mut subqueries = Vec::new();
-
-        for clause in &range_filter.clauses {
-            subqueries.push(self.range_clause_subquery(
-                primary_edition,
-                order_tradition,
-                clause,
-            )?);
-        }
-
-        Ok(subqueries.join(" UNION DISTINCT "))
-    }
-
     async fn get_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
         let sql = format!(
             "SELECT ref_delimiters FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
@@ -702,129 +668,6 @@ impl TextService {
         }))
     }
 
-    async fn fetch_search_scope_refs(
-        &self,
-        editions: &[String],
-        order_tradition: &str,
-        _ordering_edition: &str,
-        scope: SearchScope,
-        scope_ids: &[String],
-    ) -> Result<HashMap<String, Vec<OrderedVerse>>, AppError> {
-        if editions.is_empty() || scope_ids.is_empty() {
-            return Ok(HashMap::new());
-        }
-
-        let edition_list = sql_string_list(editions);
-        let scope_id_list = sql_string_list(scope_ids);
-
-        let sql = match scope {
-            SearchScope::Verse => format!(
-                r#"
-                SELECT
-                    toString(verse_id) AS scope_id,
-                    textual_edition_slug,
-                    order_tradition_slug,
-                    verse_id,
-                    verse_reference,
-                    text_unit_slugs,
-                    corpus,
-                    corpus_rank,
-                    order_in_tradition
-                FROM ref_ordering
-                WHERE textual_edition_slug IN ({edition_list})
-                  AND order_tradition_slug = '{order_tradition}'
-                  AND toString(verse_id) IN ({scope_id_list})
-                ORDER BY scope_id, corpus_rank, order_in_tradition, verse_id
-                "#,
-                edition_list = edition_list,
-                order_tradition = escape_sql_string(order_tradition),
-                scope_id_list = scope_id_list,
-            ),
-            SearchScope::Parallel => format!(
-                r#"
-                SELECT
-                    text_unit_slug AS scope_id,
-                    textual_edition_slug,
-                    order_tradition_slug,
-                    verse_id,
-                    verse_reference,
-                    any(text_unit_slugs) AS text_unit_slugs,
-                    any(corpus) AS corpus,
-                    min(corpus_rank) AS corpus_rank,
-                    min(order_in_tradition) AS order_in_tradition
-                FROM ref_text_unit_lookup
-                WHERE textual_edition_slug IN ({edition_list})
-                  AND order_tradition_slug = '{order_tradition}'
-                  AND text_unit_slug IN ({scope_id_list})
-                GROUP BY
-                    scope_id,
-                    textual_edition_slug,
-                    order_tradition_slug,
-                    verse_id,
-                    verse_reference
-                ORDER BY scope_id, corpus_rank, order_in_tradition, verse_id
-                "#,
-                edition_list = edition_list,
-                order_tradition = escape_sql_string(order_tradition),
-                scope_id_list = scope_id_list,
-            ),
-            SearchScope::Phrase | SearchScope::Clause | SearchScope::Sentence => {
-                let scope_column = scope.group_column();
-                format!(
-                    r#"
-                    WITH scoped AS (
-                        SELECT
-                            toString({scope_column}) AS scope_id,
-                            textual_edition_slug,
-                            verse_id
-                        FROM tokens
-                        WHERE textual_edition_slug IN ({edition_list})
-                          AND toString({scope_column}) IN ({scope_id_list})
-                          AND {scope_column} != 0
-                        GROUP BY scope_id, textual_edition_slug, verse_id
-                    )
-                    SELECT
-                        scoped.scope_id,
-                        ro.textual_edition_slug,
-                        ro.order_tradition_slug,
-                        ro.verse_id,
-                        ro.verse_reference,
-                        ro.text_unit_slugs,
-                        ro.corpus,
-                        ro.corpus_rank,
-                        ro.order_in_tradition
-                    FROM scoped
-                    INNER JOIN ref_ordering ro
-                      ON ro.textual_edition_slug = scoped.textual_edition_slug
-                     AND ro.verse_id = scoped.verse_id
-                     AND ro.order_tradition_slug = '{order_tradition}'
-                    ORDER BY scoped.scope_id, ro.corpus_rank, ro.order_in_tradition, ro.verse_id
-                    "#,
-                    scope_column = scope_column,
-                    edition_list = edition_list,
-                    scope_id_list = scope_id_list,
-                    order_tradition = escape_sql_string(order_tradition),
-                )
-            }
-        };
-
-        let rows: Vec<ScopedOrderedVerseRow> = self.db.query_fetch_all(&sql).await?;
-        let mut refs_by_scope = HashMap::new();
-
-        for row in rows {
-            refs_by_scope
-                .entry(row.scope_id.clone())
-                .or_insert_with(Vec::new)
-                .push(OrderedVerse::from(row));
-        }
-
-        for verses in refs_by_scope.values_mut() {
-            *verses = dedupe_verses_by_tradition(std::mem::take(verses), order_tradition);
-        }
-
-        Ok(refs_by_scope)
-    }
-
     async fn fetch_text_units(
         &self,
         editions: &[String],
@@ -907,16 +750,6 @@ impl TextService {
             .into_iter()
             .map(|row_verses| expand_edition_content_from_map(editions, &row_verses, &units_by_key))
             .collect()
-    }
-
-    fn expand_edition_content(
-        &self,
-        editions: &[String],
-        display_verses: &[OrderedVerse],
-        text_units: &[TextUnitContentRow],
-    ) -> Vec<EditionContent> {
-        let units_by_key = index_text_units(text_units);
-        expand_edition_content_from_map(editions, display_verses, &units_by_key)
     }
 
     async fn calculate_navigation(
@@ -1147,136 +980,10 @@ impl TextService {
             extra_condition = extra_condition,
         )
     }
-
-    fn range_clause_subquery(
-        &self,
-        primary_edition: &str,
-        order_tradition: &str,
-        clause: &RangeClause,
-    ) -> Result<String, AppError> {
-        let primary_edition = escape_sql_string(primary_edition);
-        let order_tradition = escape_sql_string(order_tradition);
-
-        let subquery = match clause {
-            RangeClause::Corpus(corpus) => {
-                let ids = corpus.corpus_ids();
-                if ids.len() == 1 {
-                    format!(
-                        "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND corpus = '{}'",
-                        primary_edition,
-                        order_tradition,
-                        ids[0],
-                    )
-                } else {
-                    let in_list = ids
-                        .iter()
-                        .map(|id| format!("'{}'", id))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!(
-                        "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND corpus IN ({})",
-                        primary_edition,
-                        order_tradition,
-                        in_list
-                    )
-                }
-            }
-            RangeClause::Book { book } => format!(
-                "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND verse_reference[1] IN ({})",
-                primary_edition,
-                order_tradition,
-                sql_string_list(&book.reference_tokens)
-            ),
-            RangeClause::BookRange { books, .. } => {
-                let tokens = books
-                    .iter()
-                    .flat_map(|book| book.reference_tokens.clone())
-                    .collect::<Vec<_>>();
-                format!(
-                    "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND verse_reference[1] IN ({})",
-                    primary_edition,
-                    order_tradition,
-                    sql_string_list(&tokens)
-                )
-            }
-            RangeClause::ChapterRange {
-                book,
-                start_chapter,
-                end_chapter,
-            } => format!(
-                "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND verse_reference[1] IN ({}) AND length(verse_reference) >= 2 AND toUInt32OrZero(verse_reference[2]) BETWEEN {} AND {}",
-                primary_edition,
-                order_tradition,
-                sql_string_list(&book.reference_tokens),
-                start_chapter,
-                end_chapter
-            ),
-            RangeClause::Reference(reference) => match &reference.selector {
-                ReferenceSelector::Chapter { book, chapter } => format!(
-                    "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND verse_reference[1] IN ({}) AND length(verse_reference) >= 2 AND toUInt32OrZero(verse_reference[2]) = {}",
-                    primary_edition,
-                    order_tradition,
-                    sql_string_list(&book.reference_tokens),
-                    chapter
-                ),
-                ReferenceSelector::Exact { book, tail } if tail.len() == 1 => format!(
-                    "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND length(verse_reference) >= 2 AND verse_reference[1] IN ({}) AND verse_reference[2] = '{}'",
-                    primary_edition,
-                    order_tradition,
-                    sql_string_list(&book.reference_tokens),
-                    escape_sql_string(&tail[0])
-                ),
-                ReferenceSelector::Exact { .. } => format!(
-                    "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND {}",
-                    primary_edition,
-                    order_tradition,
-                    exact_reference_condition("verse_reference", &reference.exact_references())
-                ),
-                ReferenceSelector::Range { .. } => {
-                    let (start_candidates, end_candidates) = reference
-                        .range_reference_candidates()
-                        .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
-                    let start_condition =
-                        exact_reference_condition("ro.verse_reference", &start_candidates);
-                    let end_condition =
-                        exact_reference_condition("ro.verse_reference", &end_candidates);
-
-                    format!(
-                        "SELECT DISTINCT text_unit_slug FROM ref_text_unit_lookup WHERE textual_edition_slug = '{}' AND order_tradition_slug = '{}' AND verse_id BETWEEN (SELECT min(ro.verse_id) FROM ref_ordering ro WHERE ro.textual_edition_slug = '{}' AND ro.order_tradition_slug = '{}' AND {}) AND (SELECT min(ro.verse_id) FROM ref_ordering ro WHERE ro.textual_edition_slug = '{}' AND ro.order_tradition_slug = '{}' AND {})",
-                        primary_edition,
-                        order_tradition,
-                        primary_edition,
-                        order_tradition,
-                        start_condition,
-                        primary_edition,
-                        order_tradition,
-                        end_condition
-                    )
-                }
-            },
-        };
-
-        Ok(subquery)
-    }
 }
 
 impl From<OrderedVerseRow> for OrderedVerse {
     fn from(row: OrderedVerseRow) -> Self {
-        Self {
-            textual_edition_slug: row.textual_edition_slug,
-            order_tradition_slug: row.order_tradition_slug,
-            verse_id: row.verse_id,
-            verse_reference: row.verse_reference,
-            text_unit_slugs: row.text_unit_slugs,
-            corpus: row.corpus.clone(),
-            corpus_rank: row.corpus_rank.min(corpus_rank(&row.corpus)),
-            order_in_tradition: row.order_in_tradition,
-        }
-    }
-}
-
-impl From<ScopedOrderedVerseRow> for OrderedVerse {
-    fn from(row: ScopedOrderedVerseRow) -> Self {
         Self {
             textual_edition_slug: row.textual_edition_slug,
             order_tradition_slug: row.order_tradition_slug,
@@ -1366,13 +1073,6 @@ fn collect_driver_slot_groups(driver_verses: &[OrderedVerse]) -> Vec<DriverSlotG
     }
 
     groups
-}
-
-fn collect_driver_slots(driver_verses: &[OrderedVerse]) -> Vec<OrderSlot> {
-    collect_driver_slot_groups(driver_verses)
-        .into_iter()
-        .map(|group| group.slot)
-        .collect()
 }
 
 fn filter_slugs_for_group(verse: &OrderedVerse, group: &DriverSlotGroup) -> Vec<String> {
@@ -1666,63 +1366,6 @@ fn dedupe_verses_by_tradition(
     deduped.into_values().collect()
 }
 
-fn build_search_display_ref(
-    editions: &[String],
-    driver_verses: &[OrderedVerse],
-    fallback_verses: &[OrderedVerse],
-    resolved_scope_verses: &[OrderedVerse],
-    delimiters: &[String],
-) -> Vec<String> {
-    let verses = if !driver_verses.is_empty() {
-        driver_verses.to_vec()
-    } else if let Some(verses) = select_preferred_edition_verses(editions, fallback_verses) {
-        verses
-    } else if let Some(verses) = select_preferred_edition_verses(editions, resolved_scope_verses) {
-        verses
-    } else {
-        vec![]
-    };
-
-    if let (Some(first), Some(last)) = (verses.first(), verses.last()) {
-        if first.verse_reference == last.verse_reference {
-            first.verse_reference.clone()
-        } else {
-            vec![format_reference_range(
-                &first.verse_reference,
-                &last.verse_reference,
-                &delimiters,
-            )]
-        }
-    } else {
-        vec![]
-    }
-}
-
-fn select_preferred_edition_verses(
-    editions: &[String],
-    verses: &[OrderedVerse],
-) -> Option<Vec<OrderedVerse>> {
-    let mut grouped: HashMap<&str, Vec<OrderedVerse>> = HashMap::new();
-    for verse in verses {
-        grouped
-            .entry(verse.textual_edition_slug.as_str())
-            .or_default()
-            .push(verse.clone());
-    }
-
-    for edition in editions {
-        if let Some(mut edition_verses) = grouped.remove(edition.as_str()) {
-            edition_verses
-                .sort_by_key(|verse| (verse.corpus_rank, verse.order_in_tradition, verse.verse_id));
-            return Some(edition_verses);
-        }
-    }
-
-    let mut remaining = grouped.into_values().next()?;
-    remaining.sort_by_key(|verse| (verse.corpus_rank, verse.order_in_tradition, verse.verse_id));
-    Some(remaining)
-}
-
 fn format_reference_window(window: &[VerseReference], delimiters: &[String]) -> String {
     match (window.first(), window.last()) {
         (Some(first), Some(last)) => format_reference_range(first, last, delimiters),
@@ -1841,29 +1484,6 @@ mod tests {
         assert_eq!(
             TextService::order_tradition_slug_for("bible.net"),
             "default"
-        );
-    }
-
-    #[test]
-    fn collect_driver_slots_collapses_shared_order_positions() {
-        let slots = collect_driver_slots(&[
-            ordered_verse("bible.rahlfs_lxx", 1, &["PSA", "144", "13"], 1, 100),
-            ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 100),
-            ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 101),
-        ]);
-
-        assert_eq!(
-            slots,
-            vec![
-                OrderSlot {
-                    corpus_rank: 1,
-                    order_in_tradition: 100,
-                },
-                OrderSlot {
-                    corpus_rank: 1,
-                    order_in_tradition: 101,
-                },
-            ]
         );
     }
 
@@ -2129,121 +1749,6 @@ mod tests {
                 .map(String::from)
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn build_search_display_ref_prefers_driver_reference() {
-        let display_ref = build_search_display_ref(
-            &["bible.jps".into(), "bible.net".into()],
-            &[OrderedVerse {
-                textual_edition_slug: "bible.jps".into(),
-                order_tradition_slug: "bhs".into(),
-                verse_id: 1,
-                verse_reference: vec!["Genesis".into(), "1".into(), "1".into()],
-                text_unit_slugs: vec!["gen.1.1".into()],
-                corpus: "ot".into(),
-                corpus_rank: 1,
-                order_in_tradition: 1,
-            }],
-            &[OrderedVerse {
-                textual_edition_slug: "bible.net".into(),
-                order_tradition_slug: "default".into(),
-                verse_id: 1,
-                verse_reference: vec!["Gen".into(), "1".into(), "1".into()],
-                text_unit_slugs: vec!["gen.1.1".into()],
-                corpus: "ot".into(),
-                corpus_rank: 1,
-                order_in_tradition: 1,
-            }],
-            &[],
-            &[" ".into(), ":".into(), "-".into()],
-        );
-
-        assert_eq!(
-            display_ref,
-            vec!["Genesis", "1", "1"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn build_search_display_ref_uses_reference_fallback_before_scope_lookup() {
-        let display_ref = build_search_display_ref(
-            &["bible.net".into()],
-            &[],
-            &[OrderedVerse {
-                textual_edition_slug: "bible.net".into(),
-                order_tradition_slug: "default".into(),
-                verse_id: 1,
-                verse_reference: vec!["Gen".into(), "1".into(), "1".into()],
-                text_unit_slugs: vec!["gen.1.1".into()],
-                corpus: "ot".into(),
-                corpus_rank: 1,
-                order_in_tradition: 1,
-            }],
-            &[OrderedVerse {
-                textual_edition_slug: "bible.sblgnt".into(),
-                order_tradition_slug: "default".into(),
-                verse_id: 1,
-                verse_reference: vec!["Matt".into(), "1".into(), "1".into()],
-                text_unit_slugs: vec!["mat.1.1".into()],
-                corpus: "nt".into(),
-                corpus_rank: 2,
-                order_in_tradition: 1,
-            }],
-            &[" ".into(), ":".into(), "-".into()],
-        );
-
-        assert_eq!(
-            display_ref,
-            vec!["Gen", "1", "1"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn build_search_display_ref_uses_scope_lookup_when_other_sources_are_empty() {
-        let display_ref = build_search_display_ref(
-            &["bible.net".into(), "bible.sblgnt".into()],
-            &[],
-            &[],
-            &[OrderedVerse {
-                textual_edition_slug: "bible.sblgnt".into(),
-                order_tradition_slug: "default".into(),
-                verse_id: 1,
-                verse_reference: vec!["Matt".into(), "1".into(), "1".into()],
-                text_unit_slugs: vec!["mat.1.1".into()],
-                corpus: "nt".into(),
-                corpus_rank: 2,
-                order_in_tradition: 1,
-            }],
-            &[" ".into(), ":".into(), "-".into()],
-        );
-
-        assert_eq!(
-            display_ref,
-            vec!["Matt", "1", "1"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn build_search_display_ref_returns_empty_when_unresolved() {
-        let display_ref = build_search_display_ref(
-            &["bible.net".into()],
-            &[],
-            &[],
-            &[],
-            &[" ".into(), ":".into(), "-".into()],
-        );
-
-        assert!(display_ref.is_empty());
     }
 
     #[test]

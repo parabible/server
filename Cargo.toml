@@ -3,7 +3,13 @@ name = "parabible-server"
 version = "0.1.0"
 edition = "2021"
 
+[workspace]
+members = ["crates/search-index"]
+resolver = "2"
+
 [dependencies]
+parabible-search-index = { path = "crates/search-index" }
+
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tokio = { version = "1", features = ["full"] }
 

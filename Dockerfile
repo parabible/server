@@ -13,18 +13,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Cache dependencies by copying only Cargo files first
 COPY Cargo.toml Cargo.lock ./
+COPY crates/search-index/Cargo.toml ./crates/search-index/Cargo.toml
 
 # Create dummy src to build dependencies
-RUN mkdir src && \
+RUN mkdir -p src crates/search-index/src && \
     echo 'fn main() { println!("dummy"); }' > src/main.rs && \
-    cargo build --release && \
-    rm -rf src
+    echo '' > crates/search-index/src/lib.rs && \
+    cargo build --release --locked && \
+    rm -rf src crates/search-index/src
 
 # Copy actual source code
 COPY src ./src
+COPY crates ./crates
 
 # Touch main.rs to invalidate cache for actual build
-RUN touch src/main.rs
+RUN touch src/main.rs crates/search-index/src/lib.rs
 
 # Build the application
 RUN cargo build --release --locked

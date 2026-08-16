@@ -12,7 +12,7 @@ use crate::error::AppError;
 use crate::models::domain::SearchResponse;
 use crate::models::reference::parse_range_filter;
 use crate::models::search::{parse_search_terms, SearchScope};
-use crate::query::search::SearchQueryBuilder;
+use crate::services::TextService;
 use crate::validation::{validate_editions, validate_pagination};
 
 #[derive(Deserialize, IntoParams)]
@@ -79,16 +79,18 @@ pub async fn search(
     let term_count = terms.len();
     let (page, page_size) = validate_pagination(params.page, params.page_size)?;
 
-    let range_subquery = match &range_filter {
-        Some(filter) => Some(
-            state
-                .text_service
-                .range_filter_subquery(primary_edition, filter)
-                .await?,
-        ),
+    let range = match &range_filter {
+        Some(filter) => {
+            let order_tradition = TextService::order_tradition_slug_for(primary_edition);
+            Some(
+                state
+                    .search_service
+                    .range_text_unit_mask(primary_edition, order_tradition, filter)
+                    .await?,
+            )
+        }
         None => None,
     };
-    let order_dict_expr = SearchQueryBuilder::order_dict_expr_for(primary_edition);
 
     let (hits, total) = state
         .search_service
@@ -97,8 +99,7 @@ pub async fn search(
             terms,
             &editions,
             primary_edition,
-            order_dict_expr,
-            range_subquery,
+            range,
             page,
             page_size,
         )

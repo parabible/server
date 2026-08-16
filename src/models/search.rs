@@ -22,44 +22,6 @@ pub enum SearchScope {
     Parallel,
 }
 
-impl SearchScope {
-    pub fn group_column(self) -> &'static str {
-        match self {
-            SearchScope::Phrase => "phrase_node_id",
-            SearchScope::Clause => "clause_node_id",
-            SearchScope::Sentence => "sentence_node_id",
-            SearchScope::Verse => "verse_id",
-            SearchScope::Parallel => "text_unit_slug",
-        }
-    }
-
-    pub fn scope_id_expr(self) -> &'static str {
-        match self {
-            SearchScope::Parallel => "text_unit_slug",
-            _ => self.group_column(),
-        }
-    }
-
-    pub fn group_filter(self) -> &'static str {
-        match self {
-            SearchScope::Phrase => "phrase_node_id != 0",
-            SearchScope::Clause => "clause_node_id != 0",
-            SearchScope::Sentence => "sentence_node_id != 0",
-            SearchScope::Verse => "verse_id != 0",
-            SearchScope::Parallel => "length(text_unit_slug) > 0",
-        }
-    }
-
-    /// Sub-verse scopes emit warm tokens (all tokens sharing the scope).
-    /// Verse and Parallel scopes do not.
-    pub fn has_warm_tokens(self) -> bool {
-        matches!(
-            self,
-            SearchScope::Phrase | SearchScope::Clause | SearchScope::Sentence
-        )
-    }
-}
-
 /// Parse search terms from query parameters
 /// Format: t.0.id=t1&t.0.features.part_of_speech=noun&t.0.inverted=false
 pub fn parse_search_terms(params: &HashMap<String, String>) -> Vec<SearchTerm> {
