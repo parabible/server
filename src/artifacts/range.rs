@@ -1,0 +1,256 @@
+//! Positional spine index.
+//!
+//! Replaces the `ref_ordering` queries that dominate `/v1/text`. Those filter on
+//! `verse_reference[1] = ... AND verse_reference[2] = ...`, which is not the sort
+//! key, so each one scans a granule; a three-verse request issued nine of them.
+//!
+//! Here a reference is a *position* in the resolving edition's spine under its
+//! tradition, which is also what makes verse-level divergence correct: the LXX
+//! permutes the commandments, so `EXO 20:13-14` is {20.13, 20.14} in BHS but
+//! {20.14, 20.15} in the LXX. A chapter-keyed mask cannot express that.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use memmap2::Mmap;
+
+use crate::error::AppError;
+
+/// Fixed-width per-position record written by the compiler:
+/// `ref_id u32 | verse_id u32 | order_in_tradition u32 | corpus_rank u8 | corpus_id u8 | pad u16`
+const ROW_BYTES: usize = 16;
+
+#[derive(Debug, Clone)]
+pub struct SpineVerse {
+    pub verse_id: u32,
+    pub verse_reference: Vec<String>,
+    pub text_unit_slugs: Vec<String>,
+    pub corpus: String,
+    pub corpus_rank: u8,
+    pub order_in_tradition: u32,
+}
+
+struct SpineMeta {
+    off_base: usize,
+    len: usize,
+    csr_base: usize,
+    row_base: usize,
+}
+
+pub struct RangeIndex {
+    rows: Mmap,
+    csr: Mmap,
+    off: Mmap,
+    meta: HashMap<(String, String), SpineMeta>,
+    refpos: HashMap<(String, String, String), u32>,
+    prefix: HashMap<(String, String, String), (u32, u32)>,
+    refs: Vec<Vec<String>>,
+    corpora: Vec<String>,
+    slugs: Vec<String>,
+}
+
+fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
+    let path = dir.join(name);
+    let file = File::open(&path)
+        .map_err(|err| AppError::Internal(format!("artifact {} unreadable: {err}", path.display())))?;
+    // Safety: artifacts are immutable once published; the compiler writes them to a
+    // fresh directory and the deploy swaps the directory atomically.
+    unsafe { Mmap::map(&file) }
+        .map_err(|err| AppError::Internal(format!("mmap {} failed: {err}", path.display())))
+}
+
+fn read_lines(dir: &Path, name: &str) -> Result<Vec<String>, AppError> {
+    let path = dir.join(name);
+    let file = File::open(&path)
+        .map_err(|err| AppError::Internal(format!("artifact {} unreadable: {err}", path.display())))?;
+    BufReader::new(file)
+        .lines()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| AppError::Internal(format!("reading {}: {err}", path.display())))
+}
+
+impl RangeIndex {
+    pub fn open(dir: &Path) -> Result<Self, AppError> {
+        let mut meta = HashMap::new();
+        for line in read_lines(dir, "spine.meta")? {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 6 {
+                continue;
+            }
+            meta.insert(
+                (parts[0].to_string(), parts[1].to_string()),
+                SpineMeta {
+                    off_base: parts[2].parse().unwrap_or(0),
+                    len: parts[3].parse().unwrap_or(0),
+                    csr_base: parts[4].parse().unwrap_or(0),
+                    row_base: parts[5].parse().unwrap_or(0),
+                },
+            );
+        }
+
+        let mut refpos = HashMap::new();
+        for line in read_lines(dir, "refpos.idx")? {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() == 4 {
+                refpos.insert(
+                    (
+                        parts[0].to_string(),
+                        parts[1].to_string(),
+                        parts[2].to_string(),
+                    ),
+                    parts[3].parse().unwrap_or(0),
+                );
+            }
+        }
+
+        let mut prefix = HashMap::new();
+        for line in read_lines(dir, "prefix.idx")? {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() == 5 {
+                prefix.insert(
+                    (
+                        parts[0].to_string(),
+                        parts[1].to_string(),
+                        parts[2].to_string(),
+                    ),
+                    (parts[3].parse().unwrap_or(0), parts[4].parse().unwrap_or(0)),
+                );
+            }
+        }
+
+        // Line N is id N; the compiler reserves id 0 as the empty slot.
+        let refs = read_lines(dir, "refs.txt")?
+            .into_iter()
+            .map(|line| {
+                if line.is_empty() {
+                    Vec::new()
+                } else {
+                    line.split('|').map(str::to_string).collect()
+                }
+            })
+            .collect();
+
+        Ok(Self {
+            rows: mmap(dir, "spine.rows")?,
+            csr: mmap(dir, "spine.csr")?,
+            off: mmap(dir, "spine.off")?,
+            meta,
+            refpos,
+            prefix,
+            refs,
+            corpora: read_lines(dir, "corpora.txt")?,
+            slugs: read_lines(dir, "slugs.txt")?,
+        })
+    }
+
+    fn u32s(map: &Mmap) -> &[u32] {
+        // Safety: the compiler writes native-endian u32 arrays with no padding.
+        unsafe { std::slice::from_raw_parts(map.as_ptr() as *const u32, map.len() / 4) }
+    }
+
+    pub fn has_spine(&self, edition: &str, tradition: &str) -> bool {
+        self.meta
+            .contains_key(&(edition.to_string(), tradition.to_string()))
+    }
+
+    /// Position of an exact reference, e.g. `["EXO","20","13"]`.
+    pub fn position_of(&self, edition: &str, tradition: &str, reference: &[String]) -> Option<u32> {
+        self.refpos
+            .get(&(
+                edition.to_string(),
+                tradition.to_string(),
+                reference.join("|"),
+            ))
+            .copied()
+    }
+
+    /// First and last position covered by a book- or chapter-level key. These have
+    /// no exact row of their own, so without this the lookup would need a scan.
+    pub fn prefix_span(
+        &self,
+        edition: &str,
+        tradition: &str,
+        reference: &[String],
+    ) -> Option<(u32, u32)> {
+        self.prefix
+            .get(&(
+                edition.to_string(),
+                tradition.to_string(),
+                reference.join("|"),
+            ))
+            .copied()
+    }
+
+    pub fn spine_len(&self, edition: &str, tradition: &str) -> Option<usize> {
+        self.meta
+            .get(&(edition.to_string(), tradition.to_string()))
+            .map(|m| m.len)
+    }
+
+    /// Materialise one spine position.
+    pub fn verse_at(&self, edition: &str, tradition: &str, pos: u32) -> Option<SpineVerse> {
+        let meta = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))?;
+        let pos = pos as usize;
+        if pos >= meta.len {
+            return None;
+        }
+
+        let base = (meta.row_base + pos) * ROW_BYTES;
+        let rec = self.rows.get(base..base + ROW_BYTES)?;
+        let ref_id = u32::from_le_bytes(rec[0..4].try_into().ok()?);
+        let verse_id = u32::from_le_bytes(rec[4..8].try_into().ok()?);
+        let order_in_tradition = u32::from_le_bytes(rec[8..12].try_into().ok()?);
+        let corpus_rank = rec[12];
+        let corpus_id = rec[13] as usize;
+
+        let off = Self::u32s(&self.off);
+        let csr = Self::u32s(&self.csr);
+        let start = *off.get(meta.off_base + pos)? as usize;
+        let end = *off.get(meta.off_base + pos + 1)? as usize;
+        let text_unit_slugs = csr
+            .get(meta.csr_base + start..meta.csr_base + end)?
+            .iter()
+            .filter_map(|id| self.slugs.get(*id as usize).cloned())
+            .collect();
+
+        Some(SpineVerse {
+            verse_id,
+            verse_reference: self.refs.get(ref_id as usize).cloned().unwrap_or_default(),
+            text_unit_slugs,
+            corpus: self.corpora.get(corpus_id).cloned().unwrap_or_default(),
+            corpus_rank,
+            order_in_tradition,
+        })
+    }
+
+    /// Inclusive slice of the spine. This is what makes a range a positional
+    /// operation rather than a label comparison.
+    pub fn slice(&self, edition: &str, tradition: &str, lo: u32, hi: u32) -> Vec<SpineVerse> {
+        let Some(len) = self.spine_len(edition, tradition) else {
+            return Vec::new();
+        };
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let hi = (hi as usize).min(len.saturating_sub(1));
+        (lo as usize..=hi)
+            .filter_map(|pos| self.verse_at(edition, tradition, pos as u32))
+            .collect()
+    }
+
+    /// Resolve any of a set of candidate references to the earliest matching
+    /// position. Callers pass several spellings of the same verse.
+    pub fn first_position_of_any(
+        &self,
+        edition: &str,
+        tradition: &str,
+        candidates: &[Vec<String>],
+    ) -> Option<u32> {
+        candidates
+            .iter()
+            .filter_map(|reference| self.position_of(edition, tradition, reference))
+            .min()
+    }
+}

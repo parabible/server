@@ -1,4 +1,5 @@
 mod api;
+mod artifacts;
 mod config;
 mod db;
 mod error;

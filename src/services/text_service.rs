@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::RwLock;
 
+use crate::artifacts::{Artifacts, RangeIndex};
 use crate::db::client::DbClient;
 use crate::db::models::TextUnitContentRow;
 use crate::error::AppError;
@@ -72,6 +74,9 @@ pub struct TextService {
     db: DbClient,
     global_books_cache: RwLock<Option<Vec<Book>>>,
     edition_books_cache: RwLock<HashMap<String, Vec<Book>>>,
+    /// When present, reference resolution reads the spine instead of issuing
+    /// ref_ordering queries. Absent keeps the ClickHouse path.
+    artifacts: Option<Arc<Artifacts>>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,11 +109,104 @@ impl OrderedVerse {
 
 impl TextService {
     pub fn new(db: DbClient) -> Self {
+        Self::with_artifacts(db, None)
+    }
+
+    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
         Self {
             db,
             global_books_cache: RwLock::new(None),
             edition_books_cache: RwLock::new(HashMap::new()),
+            artifacts,
         }
+    }
+
+    /// The spine covers this (edition, tradition) pair, so resolution can skip
+    /// ClickHouse entirely.
+    fn spine_for(&self, edition: &str, tradition: &str) -> Option<&RangeIndex> {
+        let index = &self.artifacts.as_ref()?.range;
+        index.has_spine(edition, tradition).then_some(index)
+    }
+
+    /// Reference resolution from the positional spine.
+    ///
+    /// Mirrors the SQL branches exactly: a chapter or partial reference resolves
+    /// to a prefix span, an exact reference to a single position, and a range to
+    /// the inclusive slice between its endpoints.
+    fn resolve_reference_from_spine(
+        index: &RangeIndex,
+        edition: &str,
+        tradition: &str,
+        reference: &ParsedReference,
+    ) -> Result<Option<Vec<OrderedVerse>>, AppError> {
+        let span = match &reference.selector {
+            ReferenceSelector::Chapter { book, chapter } => book
+                .reference_tokens
+                .iter()
+                .filter_map(|token| {
+                    index.prefix_span(
+                        edition,
+                        tradition,
+                        &[token.clone(), chapter.to_string()],
+                    )
+                })
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
+            ReferenceSelector::Exact { book, tail } if tail.len() == 1 => book
+                .reference_tokens
+                .iter()
+                .filter_map(|token| {
+                    index.prefix_span(edition, tradition, &[token.clone(), tail[0].clone()])
+                })
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
+            ReferenceSelector::Exact { .. } => reference
+                .exact_references()
+                .iter()
+                .filter_map(|candidate| index.position_of(edition, tradition, candidate))
+                .min()
+                .map(|pos| (pos, pos)),
+            ReferenceSelector::Range { .. } => {
+                let (start_candidates, end_candidates) = reference
+                    .range_reference_candidates()
+                    .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
+                let start = index.first_position_of_any(edition, tradition, &start_candidates);
+                let end = index.first_position_of_any(edition, tradition, &end_candidates);
+                match (start, end) {
+                    (Some(start), Some(end)) => {
+                        if start > end {
+                            return Err(AppError::InvalidReference(format!(
+                                "Invalid range: {}",
+                                reference.input
+                            )));
+                        }
+                        Some((start, end))
+                    }
+                    // A missing endpoint means this edition does not carry the
+                    // reference; the caller tries the next candidate edition and
+                    // reports NotFound only if every one comes up empty.
+                    _ => None,
+                }
+            }
+        };
+
+        let Some((lo, hi)) = span else {
+            return Ok(Some(Vec::new()));
+        };
+        Ok(Some(
+            index
+                .slice(edition, tradition, lo, hi)
+                .into_iter()
+                .map(|verse| OrderedVerse {
+                    textual_edition_slug: edition.to_string(),
+                    order_tradition_slug: tradition.to_string(),
+                    verse_id: verse.verse_id,
+                    verse_reference: verse.verse_reference,
+                    text_unit_slugs: verse.text_unit_slugs,
+                    corpus: verse.corpus,
+                    corpus_rank: verse.corpus_rank,
+                    order_in_tradition: verse.order_in_tradition,
+                })
+                .collect(),
+        ))
     }
 
     // TODO: push tradition mapping into the data layer instead of hardcoding.
@@ -441,6 +539,14 @@ impl TextService {
         order_tradition: &str,
         reference: &ParsedReference,
     ) -> Result<Vec<OrderedVerse>, AppError> {
+        if let Some(index) = self.spine_for(primary_edition, order_tradition) {
+            if let Some(verses) =
+                Self::resolve_reference_from_spine(index, primary_edition, order_tradition, reference)?
+            {
+                return Ok(verses);
+            }
+        }
+
         match &reference.selector {
             ReferenceSelector::Chapter { book, chapter } => {
                 let book_tokens = sql_string_list(&book.reference_tokens);

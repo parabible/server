@@ -1,3 +1,8 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::artifacts::Artifacts;
+use crate::config::CONFIG;
 use crate::db::client::DbClient;
 use crate::services::{
     EditionService, LexiconService, ResourceService, SearchService, TextService,
@@ -5,6 +10,7 @@ use crate::services::{
 
 pub struct AppState {
     pub db: DbClient,
+    pub artifacts: Option<Arc<Artifacts>>,
     pub text_service: TextService,
     pub search_service: SearchService,
     pub edition_service: EditionService,
@@ -15,12 +21,32 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let db = DbClient::new();
+
+        // Opt-in: without ARTIFACT_DIR the server behaves exactly as before.
+        // A present-but-unreadable directory is fatal rather than silently
+        // falling back, so a bad mount cannot masquerade as a slow deploy.
+        let artifacts = match CONFIG.artifact_dir.as_deref() {
+            None => None,
+            Some(dir) => match Artifacts::open(Path::new(dir)) {
+                Ok(loaded) => {
+                    tracing::info!(
+                        artifact_dir = dir,
+                        schema_version = loaded.schema_version,
+                        "Loaded serving artifacts"
+                    );
+                    Some(Arc::new(loaded))
+                }
+                Err(err) => panic!("ARTIFACT_DIR is set but the artifacts could not be loaded: {err}"),
+            },
+        };
+
         Self {
-            text_service: TextService::new(db.clone()),
+            text_service: TextService::with_artifacts(db.clone(), artifacts.clone()),
             search_service: SearchService::new(db.clone()),
             lexicon_service: LexiconService::new(db.clone()),
             edition_service: EditionService::new(db.clone()),
             resource_service: ResourceService::new(db.clone()),
+            artifacts,
             db,
         }
     }
