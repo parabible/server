@@ -240,6 +240,120 @@ impl RangeIndex {
             .collect()
     }
 
+    /// Raw record at a position, without materialising strings.
+    fn raw_row(&self, meta: &SpineMeta, pos: usize) -> Option<(u32, u32, u8)> {
+        let base = (meta.row_base + pos) * ROW_BYTES;
+        let rec = self.rows.get(base..base + ROW_BYTES)?;
+        let verse_id = u32::from_le_bytes(rec[4..8].try_into().ok()?);
+        let order_in_tradition = u32::from_le_bytes(rec[8..12].try_into().ok()?);
+        Some((verse_id, order_in_tradition, rec[12]))
+    }
+
+    /// The spine is stored in (corpus_rank, order_in_tradition, verse_id) order --
+    /// the same ordering the SQL these replace used -- so position lookups are a
+    /// binary search rather than a scan.
+    fn partition_point(&self, meta: &SpineMeta, pred: impl Fn((u8, u32, u32)) -> bool) -> usize {
+        let (mut lo, mut hi) = (0usize, meta.len);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let key = match self.raw_row(meta, mid) {
+                Some((verse_id, order, rank)) => (rank, order, verse_id),
+                None => break,
+            };
+            if pred(key) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// First slot strictly after the anchor, used to bound a display window.
+    pub fn next_slot_after(
+        &self,
+        edition: &str,
+        tradition: &str,
+        corpus_rank: u8,
+        order_in_tradition: u32,
+    ) -> Option<(u8, u32)> {
+        let meta = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))?;
+        let anchor = (corpus_rank, order_in_tradition);
+        let pos = self.partition_point(meta, |(rank, order, _)| (rank, order) <= anchor);
+        if pos >= meta.len {
+            return None;
+        }
+        let (_, order, rank) = self.raw_row(meta, pos)?;
+        Some((rank, order))
+    }
+
+    /// Positions whose slot falls in [from, until), where `until` is exclusive and
+    /// `None` means "to the end of the spine".
+    pub fn positions_in_slot_range(
+        &self,
+        edition: &str,
+        tradition: &str,
+        from: (u8, u32),
+        until: Option<(u8, u32)>,
+    ) -> Option<(u32, u32)> {
+        let meta = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))?;
+        let start = self.partition_point(meta, |(rank, order, _)| (rank, order) < from);
+        let end = match until {
+            Some(until) => self.partition_point(meta, |(rank, order, _)| (rank, order) < until),
+            None => meta.len,
+        };
+        if start >= end {
+            return None;
+        }
+        Some((start as u32, (end - 1) as u32))
+    }
+
+    /// The `window_size` references immediately before or after an anchor, in
+    /// reading order. Returns None when the anchor is at the corresponding edge.
+    pub fn adjacent_window(
+        &self,
+        edition: &str,
+        tradition: &str,
+        corpus_rank: u8,
+        order_in_tradition: u32,
+        verse_id: u32,
+        window_size: usize,
+        backwards: bool,
+    ) -> Option<Vec<Vec<String>>> {
+        let meta = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))?;
+        let anchor = (corpus_rank, order_in_tradition, verse_id);
+        let refs_at = |lo: usize, hi: usize| -> Vec<Vec<String>> {
+            (lo..hi)
+                .filter_map(|pos| {
+                    let base = (meta.row_base + pos) * ROW_BYTES;
+                    let rec = self.rows.get(base..base + ROW_BYTES)?;
+                    let ref_id = u32::from_le_bytes(rec[0..4].try_into().ok()?);
+                    self.refs.get(ref_id as usize).cloned()
+                })
+                .collect()
+        };
+        let window = if backwards {
+            let before = self.partition_point(meta, |key| key < anchor);
+            if before == 0 {
+                return None;
+            }
+            refs_at(before.saturating_sub(window_size), before)
+        } else {
+            let after = self.partition_point(meta, |key| key <= anchor);
+            if after >= meta.len {
+                return None;
+            }
+            refs_at(after, (after + window_size).min(meta.len))
+        };
+        (!window.is_empty()).then_some(window)
+    }
+
     /// Resolve any of a set of candidate references to the earliest matching
     /// position. Callers pass several spellings of the same verse.
     pub fn first_position_of_any(

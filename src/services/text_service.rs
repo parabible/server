@@ -738,6 +738,20 @@ impl TextService {
         order_tradition: &str,
         anchor: OrderSlot,
     ) -> Result<Option<OrderSlot>, AppError> {
+        if let Some(index) = self.spine_for(edition, order_tradition) {
+            return Ok(index
+                .next_slot_after(
+                    edition,
+                    order_tradition,
+                    anchor.corpus_rank,
+                    anchor.order_in_tradition,
+                )
+                .map(|(corpus_rank, order_in_tradition)| OrderSlot {
+                    corpus_rank,
+                    order_in_tradition,
+                }));
+        }
+
         #[derive(Row, Deserialize)]
         struct SlotRow {
             corpus_rank: u8,
@@ -1006,6 +1020,18 @@ impl TextService {
         window_size: usize,
         backwards: bool,
     ) -> Result<Option<Vec<VerseReference>>, AppError> {
+        if let Some(index) = self.spine_for(edition, order_tradition) {
+            return Ok(index.adjacent_window(
+                edition,
+                order_tradition,
+                anchor.corpus_rank,
+                anchor.order_in_tradition,
+                anchor.verse_id,
+                window_size,
+                backwards,
+            ));
+        }
+
         let comparator = if backwards { "<" } else { ">" };
         let sort_dir = if backwards { "DESC" } else { "ASC" };
         let sql = format!(
