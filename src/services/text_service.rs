@@ -226,7 +226,6 @@ impl TextService {
         let driver_context = self
             .resolve_reference_for_editions(editions, reference)
             .await?;
-        let delimiters = self.get_ref_delimiters(&driver_context.edition).await?;
         let DriverContext {
             edition: primary_edition,
             order_tradition,
@@ -251,17 +250,19 @@ impl TextService {
                 .iter()
                 .flat_map(|group| group.text_unit_slugs.iter().cloned()),
         );
-        let upper_bound = self
-            .fetch_next_ordered_slot(&primary_edition, order_tradition, last_driver_slot)
-            .await?;
+        // These three do not depend on each other: the delimiters are a property of the
+        // driver edition, the upper bound of the last driver slot, and the slug-overlap
+        // verses of the driver slug set. Previously they ran as three serial round trips.
+        let (delimiters, upper_bound, overlap_verses) = tokio::try_join!(
+            self.get_ref_delimiters(&primary_edition),
+            self.fetch_next_ordered_slot(&primary_edition, order_tradition, last_driver_slot),
+            self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &driver_slug_set),
+        )?;
 
         let mut display_verses = self
             .fetch_display_verses(editions, order_tradition, first_driver_slot, upper_bound)
             .await?;
-        display_verses.extend(
-            self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &driver_slug_set)
-                .await?,
-        );
+        display_verses.extend(overlap_verses);
         display_verses = dedupe_verses_by_tradition(display_verses, order_tradition);
         display_verses.sort_by(|left, right| {
             left.slot()
@@ -274,19 +275,19 @@ impl TextService {
                 .iter()
                 .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
         );
-        let text_units = self.fetch_text_units(editions, &content_slugs).await?;
-        let rows =
-            self.assemble_text_rows(editions, &driver_slot_groups, &display_verses, &text_units);
-
-        let navigation = self
-            .calculate_navigation(
+        // Content fetch and navigation are independent of each other.
+        let (text_units, navigation) = tokio::try_join!(
+            self.fetch_text_units(editions, &content_slugs),
+            self.calculate_navigation(
                 &primary_edition,
                 order_tradition,
                 reference,
                 &driver_verses,
                 &delimiters,
-            )
-            .await?;
+            ),
+        )?;
+        let rows =
+            self.assemble_text_rows(editions, &driver_slot_groups, &display_verses, &text_units);
 
         let first_ref = driver_verses.first().unwrap().verse_reference.clone();
         let last_ref = driver_verses.last().unwrap().verse_reference.clone();
@@ -306,17 +307,21 @@ impl TextService {
         editions: &[String],
         reference: &ParsedReference,
     ) -> Result<DriverContext, AppError> {
-        let mut candidates = Vec::with_capacity(editions.len());
-
-        for edition in editions {
+        // Resolve every candidate edition concurrently. `choose_driver_context` still
+        // picks the first edition with content in the caller's order, so the outcome is
+        // unchanged; only the round trips overlap.
+        let resolutions = futures::future::join_all(editions.iter().map(|edition| {
             let order_tradition = Self::order_tradition_slug_for(edition);
-            let resolution = self
-                .resolve_reference(edition, order_tradition, reference)
-                .await;
-            candidates.push((edition.clone(), order_tradition, resolution));
-        }
+            async move {
+                let resolution = self
+                    .resolve_reference(edition, order_tradition, reference)
+                    .await;
+                (edition.clone(), order_tradition, resolution)
+            }
+        }))
+        .await;
 
-        Self::choose_driver_context(candidates, &reference.input)
+        Self::choose_driver_context(resolutions, &reference.input)
     }
 
     fn choose_driver_context(
@@ -1179,7 +1184,7 @@ fn build_edition_content_from_display_refs(
                             content_json: text_unit
                                 .content_json
                                 .as_ref()
-                                .and_then(|value| serde_json::from_str(value).ok()),
+                                .and_then(|value| raw_json(value)),
                         });
                     }
                 }
@@ -1245,25 +1250,45 @@ fn inject_temp_markers(
     let warm_set: HashSet<&str> = warm_token_keys.iter().map(String::as_str).collect();
 
     for ec in editions_content.iter_mut() {
-        if let Some(ref mut json) = ec.content_json {
-            if let Some(arr) = json.as_array_mut() {
-                for token in arr {
-                    if let Some(id) = token.get("id").and_then(|v| v.as_u64()) {
-                        let key = format!("{}:{id}", ec.edition);
-                        if hot_set.contains(key.as_str()) {
-                            token.as_object_mut().map(|obj| {
-                                obj.insert("temp".into(), serde_json::Value::String("hot".into()))
-                            });
-                        } else if warm_set.contains(key.as_str()) {
-                            token.as_object_mut().map(|obj| {
-                                obj.insert("temp".into(), serde_json::Value::String("warm".into()))
-                            });
-                        }
-                    }
-                }
+        let Some(raw) = ec.content_json.as_ref() else {
+            continue;
+        };
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+            continue;
+        };
+        let Some(arr) = json.as_array_mut() else {
+            continue;
+        };
+        let mut touched = false;
+        for token in arr {
+            let Some(id) = token.get("id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let key = format!("{}:{id}", ec.edition);
+            let marker = if hot_set.contains(key.as_str()) {
+                "hot"
+            } else if warm_set.contains(key.as_str()) {
+                "warm"
+            } else {
+                continue;
+            };
+            if let Some(obj) = token.as_object_mut() {
+                obj.insert("temp".into(), serde_json::Value::String(marker.into()));
+                touched = true;
+            }
+        }
+        if touched {
+            if let Ok(rendered) = serde_json::to_string(&json) {
+                ec.content_json = raw_json(&rendered);
             }
         }
     }
+}
+
+/// Wrap an already-serialized JSON fragment without building a `Value` DOM.
+/// Returns `None` if the fragment is not valid JSON.
+fn raw_json(value: &str) -> Option<Box<serde_json::value::RawValue>> {
+    serde_json::value::RawValue::from_string(value.to_string()).ok()
 }
 
 fn expand_edition_content_from_map(
@@ -1328,7 +1353,7 @@ fn expand_edition_content_from_map(
                             content_json: text_unit
                                 .content_json
                                 .as_ref()
-                                .and_then(|value| serde_json::from_str(value).ok()),
+                                .and_then(|value| raw_json(value)),
                         });
                     }
 
@@ -1420,7 +1445,7 @@ mod tests {
                 content_type: "main".into(),
                 offset: 0,
                 content_html: None,
-                content_json: Some(json!([{ "id": 1 }, { "id": 2 }])),
+                content_json: raw_json(&json!([{ "id": 1 }, { "id": 2 }]).to_string()),
             },
             EditionContent {
                 edition: "bible.rahlfs_lxx".into(),
@@ -1428,7 +1453,7 @@ mod tests {
                 content_type: "main".into(),
                 offset: 0,
                 content_html: None,
-                content_json: Some(json!([{ "id": 1 }, { "id": 2 }])),
+                content_json: raw_json(&json!([{ "id": 1 }, { "id": 2 }]).to_string()),
             },
         ];
 
@@ -1441,18 +1466,15 @@ mod tests {
             &["bible.rahlfs_lxx:1".to_string()],
         );
 
-        let sblgnt = content[0]
-            .content_json
-            .as_ref()
-            .unwrap()
-            .as_array()
-            .unwrap();
-        let lxx = content[1]
-            .content_json
-            .as_ref()
-            .unwrap()
-            .as_array()
-            .unwrap();
+        let parse = |ec: &EditionContent| -> Vec<serde_json::Value> {
+            serde_json::from_str::<serde_json::Value>(ec.content_json.as_ref().unwrap().get())
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let sblgnt = parse(&content[0]);
+        let lxx = parse(&content[1]);
 
         assert_eq!(sblgnt[0].get("temp"), Some(&json!("hot")));
         assert_eq!(sblgnt[1].get("temp"), None);

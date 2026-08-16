@@ -86,9 +86,12 @@ pub struct EditionContent {
     pub offset: i8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_html: Option<String>,
+    /// Stored as a pre-serialized fragment: `/v1/text` copies it through verbatim
+    /// instead of building a `serde_json::Value` DOM it never inspects. Only the
+    /// search path, which injects hot/warm markers, pays to parse it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
-    pub content_json: Option<serde_json::Value>,
+    pub content_json: Option<Box<serde_json::value::RawValue>>,
 }
 
 // === Token Response ===
