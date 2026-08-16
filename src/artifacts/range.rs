@@ -51,6 +51,8 @@ pub struct RangeIndex {
     /// map entries cost ~368 MB of heap for 1.47M references; interned and mmap'd
     /// they are 17.6 MB of file-backed pages.
     refpos: Mmap,
+    slug2pos: Mmap,
+    slug_ids: HashMap<String, u32>,
     refpos_editions: HashMap<String, u16>,
     refpos_traditions: HashMap<String, u8>,
     ref_ids: HashMap<String, u32>,
@@ -152,19 +154,28 @@ impl RangeIndex {
             })
             .collect();
 
+        let slug_lines = read_lines(dir, "slugs.txt")?;
+
         Ok(Self {
             rows: mmap(dir, "spine.rows")?,
             csr: mmap(dir, "spine.csr")?,
             off: mmap(dir, "spine.off")?,
             meta,
             refpos: mmap(dir, "refpos.bin")?,
+            slug2pos: mmap(dir, "slug2pos.bin")?,
             refpos_editions,
             refpos_traditions,
             ref_ids,
             prefix,
             refs,
             corpora: read_lines(dir, "corpora.txt")?,
-            slugs: read_lines(dir, "slugs.txt")?,
+            slug_ids: slug_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| !line.is_empty())
+                .map(|(id, line)| (line.clone(), id as u32))
+                .collect(),
+            slugs: slug_lines,
         })
     }
 
@@ -176,6 +187,74 @@ impl RangeIndex {
     pub fn has_spine(&self, edition: &str, tradition: &str) -> bool {
         self.meta
             .contains_key(&(edition.to_string(), tradition.to_string()))
+    }
+
+    /// Lowest index whose (a, b, c) key is >= the given key, over a sorted table
+    /// of `u16 | u8 | pad | u32 | u32` records.
+    fn seek(table: &Mmap, key: (u16, u8, u32)) -> (usize, usize) {
+        let n = table.len() / REFPOS_BYTES;
+        let at = |i: usize| -> (u16, u8, u32) {
+            let base = i * REFPOS_BYTES;
+            let rec = &table[base..base + REFPOS_BYTES];
+            (
+                u16::from_le_bytes([rec[0], rec[1]]),
+                rec[2],
+                u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]),
+            )
+        };
+        let (mut lo, mut hi) = (0usize, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if at(mid) < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo, n)
+    }
+
+    fn record_value(table: &Mmap, i: usize) -> (u16, u8, u32, u32) {
+        let base = i * REFPOS_BYTES;
+        let rec = &table[base..base + REFPOS_BYTES];
+        (
+            u16::from_le_bytes([rec[0], rec[1]]),
+            rec[2],
+            u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]),
+            u32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]),
+        )
+    }
+
+    /// Positions in this (edition, tradition) whose row mentions any of `slugs`.
+    pub fn positions_for_slugs(
+        &self,
+        edition: &str,
+        tradition: &str,
+        slugs: &[String],
+    ) -> Vec<u32> {
+        let (Some(&ed), Some(&tr)) = (
+            self.refpos_editions.get(edition),
+            self.refpos_traditions.get(tradition),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for slug in slugs {
+            let Some(&slug_id) = self.slug_ids.get(slug) else {
+                continue;
+            };
+            let (start, n) = Self::seek(&self.slug2pos, (ed, tr, slug_id));
+            for i in start..n {
+                let (e, t, s, pos) = Self::record_value(&self.slug2pos, i);
+                if (e, t, s) != (ed, tr, slug_id) {
+                    break;
+                }
+                out.push(pos);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Position of an exact reference, e.g. `["EXO","20","13"]`.
