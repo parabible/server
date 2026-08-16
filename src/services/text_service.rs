@@ -688,6 +688,47 @@ impl TextService {
             return Ok(vec![]);
         }
 
+        // Every requested edition is read under the driver's tradition, and each
+        // spine is stored in slot order, so the window is a slice per edition.
+        if let Some(artifacts) = &self.artifacts {
+            let index = &artifacts.range;
+            if editions
+                .iter()
+                .all(|edition| index.has_spine(edition, order_tradition))
+            {
+                let mut verses = Vec::new();
+                for edition in editions {
+                    let Some((lo, hi)) = index.positions_in_slot_range(
+                        edition,
+                        order_tradition,
+                        (start_slot.corpus_rank, start_slot.order_in_tradition),
+                        end_slot.map(|slot| (slot.corpus_rank, slot.order_in_tradition)),
+                    ) else {
+                        continue;
+                    };
+                    verses.extend(index.slice(edition, order_tradition, lo, hi).into_iter().map(
+                        |verse| OrderedVerse {
+                            textual_edition_slug: edition.clone(),
+                            order_tradition_slug: order_tradition.to_string(),
+                            verse_id: verse.verse_id,
+                            verse_reference: verse.verse_reference,
+                            text_unit_slugs: verse.text_unit_slugs,
+                            corpus: verse.corpus,
+                            corpus_rank: verse.corpus_rank,
+                            order_in_tradition: verse.order_in_tradition,
+                        },
+                    ));
+                }
+                // Match the SQL's ORDER BY so downstream grouping sees the same order.
+                verses.sort_by(|a, b| {
+                    (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
+                        &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
+                    )
+                });
+                return Ok(dedupe_verses_by_tradition(verses, order_tradition));
+            }
+        }
+
         let edition_list = sql_string_list(editions);
         let lower_bound = format!(
             "(corpus_rank > {corpus_rank} OR (corpus_rank = {corpus_rank} AND order_in_tradition >= {order_in_tradition}))",
