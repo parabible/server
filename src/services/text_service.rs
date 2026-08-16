@@ -170,21 +170,44 @@ impl TextService {
                     .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
                 let start = index.first_position_of_any(edition, tradition, &start_candidates);
                 let end = index.first_position_of_any(edition, tradition, &end_candidates);
-                match (start, end) {
-                    (Some(start), Some(end)) => {
-                        if start > end {
-                            return Err(AppError::InvalidReference(format!(
-                                "Invalid range: {}",
-                                reference.input
-                            )));
-                        }
-                        Some((start, end))
-                    }
+                let (Some(start), Some(end)) = (start, end) else {
                     // A missing endpoint means this edition does not carry the
                     // reference; the caller tries the next candidate edition and
                     // reports NotFound only if every one comes up empty.
-                    _ => None,
+                    return Ok(Some(Vec::new()));
+                };
+                // Bound by verse_id, not by position: an edition's label order and
+                // its reading order can disagree (bible.brenton carries LXX labels
+                // under the `default` tradition), and the caller asked for a span of
+                // labels.
+                let (Some(start_id), Some(end_id)) = (
+                    index.verse_id_at(edition, tradition, start),
+                    index.verse_id_at(edition, tradition, end),
+                ) else {
+                    return Ok(Some(Vec::new()));
+                };
+                if start_id > end_id {
+                    return Err(AppError::InvalidReference(format!(
+                        "Invalid range: {}",
+                        reference.input
+                    )));
                 }
+                let verses = index
+                    .positions_with_verse_id_between(edition, tradition, start_id, end_id)
+                    .into_iter()
+                    .filter_map(|pos| index.verse_at(edition, tradition, pos))
+                    .map(|verse| OrderedVerse {
+                        textual_edition_slug: edition.to_string(),
+                        order_tradition_slug: tradition.to_string(),
+                        verse_id: verse.verse_id,
+                        verse_reference: verse.verse_reference,
+                        text_unit_slugs: verse.text_unit_slugs,
+                        corpus: verse.corpus,
+                        corpus_rank: verse.corpus_rank,
+                        order_in_tradition: verse.order_in_tradition,
+                    })
+                    .collect();
+                return Ok(Some(verses));
             }
         };
 
@@ -351,11 +374,21 @@ impl TextService {
         // These three do not depend on each other: the delimiters are a property of the
         // driver edition, the upper bound of the last driver slot, and the slug-overlap
         // verses of the driver slug set. Previously they ran as three serial round trips.
-        let (delimiters, upper_bound, overlap_verses) = tokio::try_join!(
+        let (delimiters, next_slot, overlap_verses) = tokio::try_join!(
             self.get_ref_delimiters(&primary_edition),
             self.fetch_next_ordered_slot(&primary_edition, order_tradition, last_driver_slot),
             self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &driver_slug_set),
         )?;
+
+        // When the driver has nothing after the requested range -- the last chapter
+        // of its last book -- the window must still stop at the driver's last slot.
+        // Leaving it unbounded swept in every later slot from the other display
+        // editions: MAL 3:24 with bhsa+net returned 1.8 MB containing the entire
+        // New Testament, and REV 22 with an LXX edition alongside returned 7 MB.
+        let upper_bound = next_slot.or(Some(OrderSlot {
+            corpus_rank: last_driver_slot.corpus_rank,
+            order_in_tradition: last_driver_slot.order_in_tradition.saturating_add(1),
+        }));
 
         let mut display_verses = self
             .fetch_display_verses(editions, order_tradition, first_driver_slot, upper_bound)

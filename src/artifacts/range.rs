@@ -354,6 +354,43 @@ impl RangeIndex {
         (!window.is_empty()).then_some(window)
     }
 
+    /// verse_id at a position, used to bound a range the way the SQL does.
+    pub fn verse_id_at(&self, edition: &str, tradition: &str, pos: u32) -> Option<u32> {
+        let meta = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))?;
+        self.raw_row(meta, pos as usize).map(|(verse_id, _, _)| verse_id)
+    }
+
+    /// Positions whose verse_id falls in [lo, hi], in spine order.
+    ///
+    /// A range is bounded by verse_id rather than by position because an edition's
+    /// label order and its reading order can disagree: bible.brenton carries LXX
+    /// labels but is read under the `default` tradition, so `EXO 20:13` sits at a
+    /// later position than `EXO 20:15`. Selecting by position would reject that
+    /// range; selecting by verse_id returns the three verses the caller asked for.
+    ///
+    /// verse_id is therefore not monotonic in position for every spine, so this
+    /// scans. Spines average ~21k fixed-width rows, which is microseconds.
+    pub fn positions_with_verse_id_between(
+        &self,
+        edition: &str,
+        tradition: &str,
+        lo: u32,
+        hi: u32,
+    ) -> Vec<u32> {
+        let Some(meta) = self.meta.get(&(edition.to_string(), tradition.to_string())) else {
+            return Vec::new();
+        };
+        (0..meta.len)
+            .filter(|pos| {
+                self.raw_row(meta, *pos)
+                    .is_some_and(|(verse_id, _, _)| verse_id >= lo && verse_id <= hi)
+            })
+            .map(|pos| pos as u32)
+            .collect()
+    }
+
     /// Resolve any of a set of candidate references to the earliest matching
     /// position. Callers pass several spellings of the same verse.
     pub fn first_position_of_any(
