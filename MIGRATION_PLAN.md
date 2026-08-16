@@ -10,7 +10,9 @@ the artifact designs. This document covers **how to get there** across four plac
 | `../docker-compose*.yml` | drop the `clickhouse` service; mount an artifact volume |
 | `../deploy.sh` | ship a small image + a versioned data artifact instead of two large images |
 
-Status: proposal. Nothing here has been applied.
+Status: **in progress**. Phases 0, 1 and 2a are implemented and committed; see
+§8 for what is done and §9b for measured outcomes. Phases 2b onward are still
+proposals.
 
 ---
 
@@ -304,8 +306,9 @@ Each phase is independently shippable and independently revertable.
 | phase | scope | risk | outcome |
 |---|---|---|---|
 | **0** | Fix the `data/` vs `data3/` deploy bug. Drop the 3 dead `tokens` projections (~108 MiB). Pass `content_json` through as `RawValue`. Overlap `/v1/text` round trips. | low | **done** — `/v1/text` ~2× faster, no semantic change |
-| **1** | `master_ingest.py` also writes `build/parabible.db`. ClickHouse still loaded from it. | low | derived tables become inspectable; no behaviour change |
-| **2** | `pb3-compile` builds search + range artifacts. Server reads them behind a feature flag; ClickHouse still serves hydration. | medium | search off ClickHouse; 798 MB heap → ~15 MB mmap; both semantic changes land here |
+| **1** | `master_ingest.py` also writes `build/parabible.db`. ClickHouse still loaded from it. | low | **done** — derived tables inspectable; `PB3_SKIP_CLICKHOUSE=1` builds the mirror alone |
+| **2a** | `pb3-compile` builds search + range artifacts from the mirror. | medium | **done** — 196.7 MB in 23.7 s, verified against ClickHouse |
+| **2b** | Server reads those artifacts behind a feature flag; ClickHouse still serves hydration. | medium | search off ClickHouse; 798 MB heap → ~15 MB mmap; **both semantic changes land here** |
 | **3** | Compile hydration, lexicon, tokens, notes. Server fully off ClickHouse. | medium | no DB in the request path |
 | **4** | Remove `clickhouse` from compose; rework `deploy.sh` to ship artifacts; delete the ClickHouse client from the server. | low | 736 MB image → ~150 MB artifact tarball; ~1.5 G RAM freed |
 | **5** | Optional: replace ClickHouse with DuckDB in `data3` for QA/exploration. | low | one fewer service to run locally |
@@ -361,6 +364,42 @@ Two honest consequences:
 
 > Byte-for-byte response compatibility is therefore **not** preserved, though JSON
 > semantics are. Any client depending on key order or exact bytes would notice.
+
+## 9c. Implementation status
+
+| phase | state | evidence |
+|---|---|---|
+| 0 | **done** | `/v1/text` ~2× faster; 9 probe responses semantically identical; 31 tests pass |
+| 1 | **done** | mirror is 920.9 MB; `text_units` 509,594, `tokens` 1,252,957, `ref_ordering` 1,466,550 and `ref_text_unit_lookup` 1,466,706 all match ClickHouse exactly |
+| 2a | **done** | 196.7 MB of artifacts in 23.7 s; five single-term scope counts and eight range resolutions match ClickHouse |
+| 2b onward | not started | — |
+
+### Building the artifacts today
+
+```bash
+cd data3
+PB3_SKIP_CLICKHOUSE=1 python3 master_ingest.py        # -> build/parabible.db (920.9 MB)
+./compile/target/release/pb3-compile \
+    --input build/parabible.db --output build/artifacts
+./compile/target/release/verify --artifacts build/artifacts
+```
+
+`PB3_SKIP_CLICKHOUSE=1` writes nothing to ClickHouse, so the mirror and artifacts
+can be produced without a running server and without disturbing an existing
+database.
+
+### Notes from implementing 2a
+
+- The compiler discovers feature columns from the mirror's `tokens` schema — **30
+  features**, not the 8 the prototypes indexed. That is why the artifacts are
+  196.7 MB rather than the ~80 MB estimated in §7: the estimate was based on the
+  prototype's feature subset, and every feature is now searchable.
+- Scope counts match the prototypes exactly (phrase 327,993 / clause 122,559 /
+  sentence 71,727 / verse 63,734 / parallel 39,376).
+- `lexicon_entries` in the mirror (59,670) exceeds the running ClickHouse
+  instance (57,071), as do `lexicon_lexeme_lookup` and `lexicon_anchors`. The
+  mirror reflects the **current** builder outputs; the deployed image is from an
+  older ingest. Worth confirming before treating the deployed lexicon as current.
 
 ## 10. What this buys
 
