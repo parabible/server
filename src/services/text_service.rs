@@ -74,6 +74,9 @@ pub struct TextService {
     db: DbClient,
     global_books_cache: RwLock<Option<Vec<Book>>>,
     edition_books_cache: RwLock<HashMap<String, Vec<Book>>>,
+    /// textual_editions holds 23 rows and never changes at runtime, so the
+    /// per-request delimiter lookup is pure overhead.
+    ref_delimiters_cache: RwLock<HashMap<String, Vec<String>>>,
     /// When present, reference resolution reads the spine instead of issuing
     /// ref_ordering queries. Absent keeps the ClickHouse path.
     artifacts: Option<Arc<Artifacts>>,
@@ -117,6 +120,7 @@ impl TextService {
             db,
             global_books_cache: RwLock::new(None),
             edition_books_cache: RwLock::new(HashMap::new()),
+            ref_delimiters_cache: RwLock::new(HashMap::new()),
             artifacts,
         }
     }
@@ -558,6 +562,21 @@ impl TextService {
     }
 
     async fn get_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
+        {
+            let cache = self.ref_delimiters_cache.read().await;
+            if let Some(delimiters) = cache.get(edition) {
+                return Ok(delimiters.clone());
+            }
+        }
+        let delimiters = self.fetch_ref_delimiters(edition).await?;
+        self.ref_delimiters_cache
+            .write()
+            .await
+            .insert(edition.to_string(), delimiters.clone());
+        Ok(delimiters)
+    }
+
+    async fn fetch_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
         let sql = format!(
             "SELECT ref_delimiters FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
             escape_sql_string(edition)
