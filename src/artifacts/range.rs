@@ -39,12 +39,21 @@ struct SpineMeta {
     row_base: usize,
 }
 
+/// One `(edition_id, tradition_id, ref_id) -> position` record.
+const REFPOS_BYTES: usize = 12;
+
 pub struct RangeIndex {
     rows: Mmap,
     csr: Mmap,
     off: Mmap,
     meta: HashMap<(String, String), SpineMeta>,
-    refpos: HashMap<(String, String, String), u32>,
+    /// Sorted fixed-width records, binary searched. Holding these as String-keyed
+    /// map entries cost ~368 MB of heap for 1.47M references; interned and mmap'd
+    /// they are 17.6 MB of file-backed pages.
+    refpos: Mmap,
+    refpos_editions: HashMap<String, u16>,
+    refpos_traditions: HashMap<String, u8>,
+    ref_ids: HashMap<String, u32>,
     prefix: HashMap<(String, String, String), (u32, u32)>,
     refs: Vec<Vec<String>>,
     corpora: Vec<String>,
@@ -90,20 +99,22 @@ impl RangeIndex {
             );
         }
 
-        let mut refpos = HashMap::new();
-        for line in read_lines(dir, "refpos.idx")? {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() == 4 {
-                refpos.insert(
-                    (
-                        parts[0].to_string(),
-                        parts[1].to_string(),
-                        parts[2].to_string(),
-                    ),
-                    parts[3].parse().unwrap_or(0),
-                );
-            }
-        }
+        let index_of = |name: &str| -> Result<HashMap<String, u32>, AppError> {
+            Ok(read_lines(dir, name)?
+                .into_iter()
+                .enumerate()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(id, value)| (value, id as u32))
+                .collect())
+        };
+        let refpos_editions = index_of("refpos.editions.txt")?
+            .into_iter()
+            .map(|(k, v)| (k, v as u16))
+            .collect();
+        let refpos_traditions = index_of("refpos.traditions.txt")?
+            .into_iter()
+            .map(|(k, v)| (k, v as u8))
+            .collect();
 
         let mut prefix = HashMap::new();
         for line in read_lines(dir, "prefix.idx")? {
@@ -121,7 +132,16 @@ impl RangeIndex {
         }
 
         // Line N is id N; the compiler reserves id 0 as the empty slot.
-        let refs = read_lines(dir, "refs.txt")?
+        let raw_refs = read_lines(dir, "refs.txt")?;
+        // Only ~41k distinct reference paths, so a lookup map here is cheap; it is
+        // the per-position table that had to move off the heap.
+        let ref_ids: HashMap<String, u32> = raw_refs
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.is_empty())
+            .map(|(id, line)| (line.clone(), id as u32))
+            .collect();
+        let refs = raw_refs
             .into_iter()
             .map(|line| {
                 if line.is_empty() {
@@ -137,7 +157,10 @@ impl RangeIndex {
             csr: mmap(dir, "spine.csr")?,
             off: mmap(dir, "spine.off")?,
             meta,
-            refpos,
+            refpos: mmap(dir, "refpos.bin")?,
+            refpos_editions,
+            refpos_traditions,
+            ref_ids,
             prefix,
             refs,
             corpora: read_lines(dir, "corpora.txt")?,
@@ -157,13 +180,34 @@ impl RangeIndex {
 
     /// Position of an exact reference, e.g. `["EXO","20","13"]`.
     pub fn position_of(&self, edition: &str, tradition: &str, reference: &[String]) -> Option<u32> {
-        self.refpos
-            .get(&(
-                edition.to_string(),
-                tradition.to_string(),
-                reference.join("|"),
+        let ed = *self.refpos_editions.get(edition)?;
+        let tr = *self.refpos_traditions.get(tradition)?;
+        let ref_id = *self.ref_ids.get(&reference.join("|"))?;
+        let key = (ed, tr, ref_id);
+
+        let n = self.refpos.len() / REFPOS_BYTES;
+        let record = |i: usize| -> Option<(u16, u8, u32, u32)> {
+            let base = i * REFPOS_BYTES;
+            let rec = self.refpos.get(base..base + REFPOS_BYTES)?;
+            Some((
+                u16::from_le_bytes(rec[0..2].try_into().ok()?),
+                rec[2],
+                u32::from_le_bytes(rec[4..8].try_into().ok()?),
+                u32::from_le_bytes(rec[8..12].try_into().ok()?),
             ))
-            .copied()
+        };
+        let (mut lo, mut hi) = (0usize, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let (e, t, r, _) = record(mid)?;
+            if (e, t, r) < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let (e, t, r, pos) = record(lo)?;
+        ((e, t, r) == key).then_some(pos)
     }
 
     /// First and last position covered by a book- or chapter-level key. These have
