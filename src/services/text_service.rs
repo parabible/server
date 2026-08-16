@@ -470,18 +470,16 @@ impl TextService {
                 let (start_candidates, end_candidates) = reference
                     .range_reference_candidates()
                     .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
-                let start = self
-                    .fetch_exact_verse(primary_edition, order_tradition, &start_candidates)
-                    .await?
-                    .ok_or_else(|| {
-                        AppError::NotFound(format!("Reference '{}' not found", reference.input))
-                    })?;
-                let end = self
-                    .fetch_exact_verse(primary_edition, order_tradition, &end_candidates)
-                    .await?
-                    .ok_or_else(|| {
-                        AppError::NotFound(format!("Reference '{}' not found", reference.input))
-                    })?;
+                // Both endpoints are independent point lookups; a range reference
+                // previously cost three serial round trips per candidate edition.
+                let (start, end) = tokio::try_join!(
+                    self.fetch_exact_verse(primary_edition, order_tradition, &start_candidates),
+                    self.fetch_exact_verse(primary_edition, order_tradition, &end_candidates),
+                )?;
+                let not_found =
+                    || AppError::NotFound(format!("Reference '{}' not found", reference.input));
+                let start = start.ok_or_else(not_found)?;
+                let end = end.ok_or_else(not_found)?;
 
                 if start.verse_id > end.verse_id {
                     return Err(AppError::InvalidReference(format!(
@@ -879,12 +877,10 @@ impl TextService {
         let first = driver_verses.first().unwrap();
         let last = driver_verses.last().unwrap();
 
-        let previous_window = self
-            .fetch_adjacent_window(primary_edition, order_tradition, first, window_size, true)
-            .await?;
-        let next_window = self
-            .fetch_adjacent_window(primary_edition, order_tradition, last, window_size, false)
-            .await?;
+        let (previous_window, next_window) = tokio::try_join!(
+            self.fetch_adjacent_window(primary_edition, order_tradition, first, window_size, true),
+            self.fetch_adjacent_window(primary_edition, order_tradition, last, window_size, false),
+        )?;
 
         Ok(NavigationInfo {
             prev: previous_window
