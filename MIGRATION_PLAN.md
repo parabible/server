@@ -372,7 +372,9 @@ Two honest consequences:
 | 0 | **done** | `/v1/text` ~2× faster; 9 probe responses semantically identical; 31 tests pass |
 | 1 | **done** | mirror is 920.9 MB; `text_units` 509,594, `tokens` 1,252,957, `ref_ordering` 1,466,550 and `ref_text_unit_lookup` 1,466,706 all match ClickHouse exactly |
 | 2a | **done** | 196.7 MB of artifacts in 23.7 s; five single-term scope counts and eight range resolutions match ClickHouse |
-| 2b onward | not started | — |
+| 2b | **done** for `/v1/text` | reference resolution, next-slot, navigation and display verses all read the spine; 670-comparison rotation matrix clean |
+| 2b (search) | not started | the search path still builds its index from ClickHouse at boot |
+| 3 onward | not started | hydration, lexicon, token and notes artifacts |
 
 ### Building the artifacts today
 
@@ -400,6 +402,48 @@ database.
   instance (57,071), as do `lexicon_lexeme_lookup` and `lexicon_anchors`. The
   mirror reflects the **current** builder outputs; the deployed image is from an
   older ingest. Worth confirming before treating the deployed lexicon as current.
+
+## 9d. `/v1/text` after Phase 2b
+
+| request (3 editions) | before all this work | now |
+|---|---:|---:|
+| `EXO 20:13-15` | ~120 ms | **12.4 ms cold** |
+| `MAT 5:1-10` | 31.7 ms | **13.6 ms** |
+| `GEN 1` | 27.4 ms | **15.8 ms** |
+| `PSA 119` | 47.1 ms | **27.1 ms** |
+
+ClickHouse queries per request: **16 → 2** (slug overlap and the text_units
+fetch, both of which Phase 3 removes). Server RSS with artifacts loaded: 40 MB.
+
+### Verification: rotate the primary edition
+
+The primary selects the ordering tradition, so a fixed primary hides
+cross-tradition bugs. The matrix runs 30 references x 7 edition pools, rotating
+so every edition takes a turn as primary — **670 compared 200-responses, zero
+content differences** (198 bhs, 332 default, 140 lxx).
+
+It found two real bugs that single-primary testing had missed:
+
+1. **Ranges bounded by position were wrong for `bible.brenton`**, which carries
+   LXX labels while being read under the `default` tradition, so `EXO 20:13` sits
+   at a later position than `EXO 20:15`. Ranges are now bounded by `verse_id`, as
+   the SQL does.
+2. **The display window ran off the end of the spine** when the driver had
+   nothing after the requested range, sweeping in every later slot from the other
+   display editions. `MAL 3:24` with bhsa+net returned **1.8 MB containing the
+   entire New Testament**; `REV 22` with an LXX edition alongside returned 7 MB.
+   This affected the ClickHouse path too, so it is a fix rather than a port.
+
+### Two things worth following up
+
+- **Three `dan_og` rows share `(edition, verse_id)` 449** with labels SUS 1:60,
+  1:61 and 1:62 and identical slot and slug. The dedupe keys on
+  `(edition, verse_id)` and the `ORDER BY` ties on every column, so which label
+  survives is underspecified — ClickHouse stably picks 1:61, the spine 1:62.
+  That looks like a data problem, not an ordering one.
+- **ClickHouse logs `MEMORY_LIMIT` errors under burst load** (its container is
+  capped at 1.5 GB), surfacing as intermittent 500s during matrix runs. The
+  artifact-backed path is less exposed simply because it issues fewer queries.
 
 ## 10. What this buys
 
