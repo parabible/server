@@ -24,7 +24,13 @@ struct OrderedVerse {
     textual_edition_slug: String,
     order_tradition_slug: String,
     verse_id: u32,
+    /// Primary label, kept for range formatting and navigation.
     verse_reference: VerseReference,
+    /// Every label addressing this text unit. Usually one, but a source verse can
+    /// span several (Susanna 60-62 is a single unit with three labels), and the
+    /// client needs all of them to render "Sus 1:60-62" -- or a non-contiguous
+    /// list, which is why this is a list rather than a range.
+    verse_references: Vec<VerseReference>,
     text_unit_slugs: Vec<String>,
     corpus: String,
     corpus_rank: u8,
@@ -204,6 +210,7 @@ impl TextService {
                         textual_edition_slug: edition.to_string(),
                         order_tradition_slug: tradition.to_string(),
                         verse_id: verse.verse_id,
+                        verse_references: vec![verse.verse_reference.clone()],
                         verse_reference: verse.verse_reference,
                         text_unit_slugs: verse.text_unit_slugs,
                         corpus: verse.corpus,
@@ -226,6 +233,7 @@ impl TextService {
                     textual_edition_slug: edition.to_string(),
                     order_tradition_slug: tradition.to_string(),
                     verse_id: verse.verse_id,
+                    verse_references: vec![verse.verse_reference.clone()],
                     verse_reference: verse.verse_reference,
                     text_unit_slugs: verse.text_unit_slugs,
                     corpus: verse.corpus,
@@ -725,6 +733,7 @@ impl TextService {
                                 textual_edition_slug: edition.clone(),
                                 order_tradition_slug: order_tradition.to_string(),
                                 verse_id: verse.verse_id,
+                                verse_references: vec![verse.verse_reference.clone()],
                                 verse_reference: verse.verse_reference,
                                 text_unit_slugs: verse.text_unit_slugs,
                                 corpus: verse.corpus,
@@ -816,6 +825,7 @@ impl TextService {
                             textual_edition_slug: edition.clone(),
                             order_tradition_slug: order_tradition.to_string(),
                             verse_id: verse.verse_id,
+                            verse_references: vec![verse.verse_reference.clone()],
                             verse_reference: verse.verse_reference,
                             text_unit_slugs: verse.text_unit_slugs,
                             corpus: verse.corpus,
@@ -1267,6 +1277,7 @@ impl From<OrderedVerseRow> for OrderedVerse {
             textual_edition_slug: row.textual_edition_slug,
             order_tradition_slug: row.order_tradition_slug,
             verse_id: row.verse_id,
+            verse_references: vec![row.verse_reference.clone()],
             verse_reference: row.verse_reference,
             text_unit_slugs: row.text_unit_slugs,
             corpus: row.corpus.clone(),
@@ -1452,6 +1463,7 @@ fn build_edition_content_from_display_refs(
                         contents.push(EditionContent {
                             edition: dr.textual_edition_slug.clone(),
                             display_ref: dr.verse_reference.clone(),
+                            display_refs: vec![dr.verse_reference.clone()],
                             content_type: text_unit.kind.clone(),
                             offset: text_unit.offset,
                             content_html: text_unit.content_html.clone(),
@@ -1621,6 +1633,7 @@ fn expand_edition_content_from_map(
                         contents.push(EditionContent {
                             edition: verse.textual_edition_slug.clone(),
                             display_ref: verse.verse_reference.clone(),
+                            display_refs: verse.verse_references.clone(),
                             content_type: text_unit.kind.clone(),
                             offset: text_unit.offset,
                             content_html: text_unit.content_html.clone(),
@@ -1648,17 +1661,32 @@ fn dedupe_verses_by_tradition(
 
     for verse in verses {
         let key = (verse.textual_edition_slug.clone(), verse.verse_id);
-        match deduped.get(&key) {
+        match deduped.get_mut(&key) {
+            // A spanning verse produces one row per label with the same verse_id.
+            // Collapsing on verse_id alone silently dropped the extra labels, so a
+            // reader saw "Sus 1:60" jump to "Sus 1:63". Collect them instead.
             Some(existing)
                 if existing.order_tradition_slug == "default"
                     && verse.order_tradition_slug == preferred_order_tradition =>
             {
-                deduped.insert(key, verse);
+                let mut merged = verse;
+                for reference in std::mem::take(&mut existing.verse_references) {
+                    if !merged.verse_references.contains(&reference) {
+                        merged.verse_references.push(reference);
+                    }
+                }
+                deduped.insert(key, merged);
+            }
+            Some(existing) => {
+                for reference in verse.verse_references {
+                    if !existing.verse_references.contains(&reference) {
+                        existing.verse_references.push(reference);
+                    }
+                }
             }
             None => {
                 deduped.insert(key, verse);
             }
-            _ => {}
         }
     }
 
@@ -1689,6 +1717,7 @@ mod tests {
             textual_edition_slug: edition.into(),
             order_tradition_slug: "default".into(),
             verse_id,
+            verse_references: vec![reference.iter().map(|part| (*part).into()).collect()],
             verse_reference: reference.iter().map(|part| (*part).into()).collect(),
             text_unit_slugs: vec![format!("slug.{verse_id}")],
             corpus: if corpus_rank == 2 { "nt" } else { "ot" }.into(),
@@ -1716,6 +1745,7 @@ mod tests {
             EditionContent {
                 edition: "bible.sblgnt".into(),
                 display_ref: vec!["MAT".into(), "5".into(), "6".into()],
+                display_refs: vec![vec!["MAT".into(), "5".into(), "6".into()]],
                 content_type: "main".into(),
                 offset: 0,
                 content_html: None,
@@ -1724,6 +1754,7 @@ mod tests {
             EditionContent {
                 edition: "bible.rahlfs_lxx".into(),
                 display_ref: vec!["PSA".into(), "36".into(), "19".into()],
+                display_refs: vec![vec!["PSA".into(), "36".into(), "19".into()]],
                 content_type: "main".into(),
                 offset: 0,
                 content_html: None,
@@ -1948,6 +1979,7 @@ mod tests {
             textual_edition_slug: "bible.net".into(),
             order_tradition_slug: "default".into(),
             verse_id: 1,
+            verse_references: vec![vec!["PSA".into(), "51".into()]],
             verse_reference: vec!["PSA".into(), "51".into()],
             text_unit_slugs: vec!["org.psa.51.1".into()],
             corpus: "ot".into(),
@@ -1997,6 +2029,7 @@ mod tests {
                         textual_edition_slug: "af.grc".into(),
                         order_tradition_slug: "default".into(),
                         verse_id: 1,
+                        verse_references: vec![vec!["Didache".into(), "3".into(), "1".into()]],
                         verse_reference: vec!["Didache".into(), "3".into(), "1".into()],
                         text_unit_slugs: vec!["did.3.1".into()],
                         corpus: "af".into(),
@@ -2041,6 +2074,7 @@ mod tests {
                     textual_edition_slug: "bible.jps".into(),
                     order_tradition_slug: "default".into(),
                     verse_id: 1,
+                    verse_references: vec![vec!["Gen".into(), "1".into(), "1".into()]],
                     verse_reference: vec!["Gen".into(), "1".into(), "1".into()],
                     text_unit_slugs: vec!["gen.1.1".into()],
                     corpus: "ot".into(),
@@ -2051,6 +2085,7 @@ mod tests {
                     textual_edition_slug: "bible.jps".into(),
                     order_tradition_slug: "bhs".into(),
                     verse_id: 1,
+                    verse_references: vec![vec!["Genesis".into(), "1".into(), "1".into()]],
                     verse_reference: vec!["Genesis".into(), "1".into(), "1".into()],
                     text_unit_slugs: vec!["gen.1.1".into()],
                     corpus: "ot".into(),

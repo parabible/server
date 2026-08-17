@@ -79,7 +79,13 @@ pub struct RangeInfo {
 #[derive(Serialize, ToSchema)]
 pub struct EditionContent {
     pub edition: String,
+    /// Primary label for this unit.
     pub display_ref: Vec<String>,
+    /// Every label addressing this unit, primary first. A source verse can span
+    /// several (Susanna 60-62 is one unit with three labels), and the spans are
+    /// not always contiguous, so the client receives the list and formats it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub display_refs: Vec<Vec<String>>,
     #[serde(rename = "type")]
     pub content_type: String,
     /// Position within the text_unit (e.g. 0 = main content, negative = before).
