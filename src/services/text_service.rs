@@ -236,15 +236,36 @@ impl TextService {
         ))
     }
 
-    // TODO: push tradition mapping into the data layer instead of hardcoding.
+    /// Which ordering tradition an edition reads in.
+    ///
+    /// The rule is "does this edition carry LXX versification?", which is exactly
+    /// `textual_editions.spine_edition = 'LXX'`. Comparing the two across all 23
+    /// editions, the previous explicit list agreed everywhere except two LXX-spine
+    /// editions it had simply omitted:
+    ///
+    ///   bible.brenton            read in Hebrew order, so EXO 39:2 landed after
+    ///                            39:1 instead of before 37:1 (147 label-order
+    ///                            inversions under lxx vs 154 under default)
+    ///   bible.rahlfs_lxx.tob_s   no observable effect today -- Tobit's orderings
+    ///                            are identical under all three traditions -- but
+    ///                            inconsistent with its sibling variants
+    ///
+    /// Matching the rahlfs_lxx family by prefix rather than enumerating it is what
+    /// stops the next variant being missed the same way.
+    ///
+    /// Note that `bhs` and `default` currently produce identical orderings for
+    /// every edition; the distinction is kept because it is meaningful, not because
+    /// it is load-bearing today.
     pub fn order_tradition_slug_for(primary_edition: &str) -> &'static str {
         match primary_edition {
             "bible.bhsa" | "bible.jps" => "bhs",
-            "bible.rahlfs_lxx"
-            | "bible.rahlfs_lxx.dan_og"
-            | "bible.rahlfs_lxx.jdg_a"
-            | "bible.rahlfs_lxx.jos_a"
-            | "bible.en_lxx" => "lxx",
+            edition
+                if edition.starts_with("bible.rahlfs_lxx")
+                    || edition == "bible.brenton"
+                    || edition == "bible.en_lxx" =>
+            {
+                "lxx"
+            }
             _ => "default",
         }
     }
@@ -1733,6 +1754,31 @@ mod tests {
         assert_eq!(sblgnt[1].get("temp"), None);
         assert_eq!(lxx[0].get("temp"), Some(&json!("warm")));
         assert_eq!(lxx[1].get("temp"), Some(&json!("hot")));
+    }
+
+    #[test]
+    fn every_lxx_spine_edition_reads_in_lxx_order() {
+        // textual_editions.spine_edition = 'LXX' for exactly these.
+        for edition in [
+            "bible.rahlfs_lxx",
+            "bible.rahlfs_lxx.dan_og",
+            "bible.rahlfs_lxx.jdg_a",
+            "bible.rahlfs_lxx.jos_a",
+            "bible.rahlfs_lxx.tob_s",
+            "bible.brenton",
+        ] {
+            assert_eq!(
+                TextService::order_tradition_slug_for(edition),
+                "lxx",
+                "{edition} carries LXX versification and must read in LXX order"
+            );
+        }
+        // Non-LXX spines must not be swept up by the prefix match.
+        for edition in ["bible.net", "bible.bsb", "bible.sblgnt", "af.grc", "bible.ust"] {
+            assert_eq!(TextService::order_tradition_slug_for(edition), "default");
+        }
+        assert_eq!(TextService::order_tradition_slug_for("bible.bhsa"), "bhs");
+        assert_eq!(TextService::order_tradition_slug_for("bible.jps"), "bhs");
     }
 
     #[test]
