@@ -372,7 +372,7 @@ Two honest consequences:
 | 0 | **done** | `/v1/text` ~2× faster; 9 probe responses semantically identical; 31 tests pass |
 | 1 | **done** | mirror is 920.9 MB; `text_units` 509,594, `tokens` 1,252,957, `ref_ordering` 1,466,550 and `ref_text_unit_lookup` 1,466,706 all match ClickHouse exactly |
 | 2a | **done** | 196.7 MB of artifacts in 23.7 s; five single-term scope counts and eight range resolutions match ClickHouse |
-| 2b | **done** for `/v1/text` | reference resolution, next-slot, navigation and display verses all read the spine; 670-comparison rotation matrix clean |
+| 2b | **done** for `/v1/text` | reference resolution, next-slot, navigation and display verses all read the spine; 1,096-comparison rotation matrix clean across all three traditions |
 | 2b (search) | not started | the search path still builds its index from ClickHouse at boot |
 | 3 onward | not started | hydration, lexicon, token and notes artifacts |
 
@@ -434,16 +434,43 @@ It found two real bugs that single-primary testing had missed:
    entire New Testament**; `REV 22` with an LXX edition alongside returned 7 MB.
    This affected the ClickHouse path too, so it is a fix rather than a port.
 
-### Two things worth following up
+### Matrix, second run: 43 references x 8 pools
 
-- **Three `dan_og` rows share `(edition, verse_id)` 449** with labels SUS 1:60,
-  1:61 and 1:62 and identical slot and slug. The dedupe keys on
-  `(edition, verse_id)` and the `ORDER BY` ties on every column, so which label
-  survives is underspecified — ClickHouse stably picks 1:61, the spine 1:62.
-  That looks like a data problem, not an ordering one.
+Extended with Jeremiah (the region of the brenton repair) and the spanning-verse
+books, and re-run against same-vintage data on both sides: **1,096 compared
+200-responses, zero content differences** (289 bhs, 397 default, 410 lxx).
+
+It found one further real bug, again only reachable with an LXX-tradition primary:
+
+3. **A chapter resolved to its positional span, but a chapter is not always
+   contiguous.** `org.jer.46.1` is an MT-only superscription with no LXX
+   counterpart, so the `lxx` order parks it 722 positions from `org.jer.46.2`.
+   Slicing the span returned **678 rows for `JER 26` instead of 27**. The span now
+   bounds the scan and the rows are filtered by label prefix, matching the SQL.
+   65 (edition, tradition, book, chapter) groups have this shape; it is a property
+   of the ordering fixtures, not of any one edition. See INDEX_REDESIGN §6.4.
+
+### Resolved
+
+- **Spanning verses no longer emit one label per covered verse.** The three
+  `dan_og` rows sharing `(edition, verse_id)` 449 were the visible symptom of an
+  import that expanded `SUS 60-62` into three references against one text unit.
+  A unit now carries exactly one label with the span in its verse component —
+  `["SUS","1","60-62"]` — on its existing slug, so `(edition, verse_id)` is unique
+  again (11 multi-label units → 0) and slug assignment, and therefore
+  parallel-scope search, is unchanged. `SUS 1:61` no longer resolves standalone.
+
+### Still worth following up
+
 - **ClickHouse logs `MEMORY_LIMIT` errors under burst load** (its container is
-  capped at 1.5 GB), surfacing as intermittent 500s during matrix runs. The
-  artifact-backed path is less exposed simply because it issues fewer queries.
+  capped at 1.5 GB), surfacing as intermittent 500s during matrix runs — 2 of the
+  1,096 comparisons, both passing on retry. The artifact-backed path is less
+  exposed simply because it issues fewer queries.
+- **`verify` drifts from the compiler.** It had silently reported zero slugs for
+  every range probe since the refpos redesign, because it still read the removed
+  `refpos.idx` and a 5-column `spine.meta`. It duplicates the server's range
+  resolution rather than exercising it, so it will drift again; the rotation
+  matrix is the load-bearing check.
 
 ## 10. What this buys
 

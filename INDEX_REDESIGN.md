@@ -419,6 +419,35 @@ resolution. With the fallback it returns to **44,475**.
 >   tokens. Projecting the whole mask, which may include an entire corpus, cost
 >   0.008 → 10.3 ms on `union_ot_and_matt`.
 
+#### A chapter is not always a contiguous positional block
+
+The prefix index gives a chapter's first and last position, and it is tempting to
+treat that span *as* the answer. It is not. A tradition orders slugs, not labels, so
+a verse whose slug has no counterpart in that tradition gets parked wherever the
+order fixture puts it — which can be nowhere near its siblings:
+
+| slug | position in `lxx` order | note |
+|---|---:|---|
+| `org.jer.46.2` … `org.jer.46.28` | 19,889–19,915 | LXX Jer 26, the Egypt oracle |
+| `org.jer.46.1` | **20,610** | MT-only superscription; parked after MT Jer 45:5 |
+
+So under `lxx`, the label prefix `JER 46` spans 722 positions but contains 28 verses.
+Slicing the span returned **678 rows for `JER 26` instead of 27** — the whole
+intervening block, at 25× the correct payload.
+
+This is a property of the ordering data, not a defect in any one edition: **14
+editions** carry this exact discontiguity under `lxx`, and `rahlfs_lxx`/`brenton`
+carry the analogous one for `JER 25` under `default`/`bhs`. A sweep of every
+(edition, tradition, book, chapter) group found **65** whose positional span far
+exceeds its verse count. It only ever surfaced with an LXX-tradition primary, because
+that is the only case where the requested labels and the active ordering disagree.
+
+The span must therefore **bound the scan, not define the result**: filter the sliced
+rows against the accepted book/chapter prefixes. That is what the SQL branch already
+did (`verse_reference[1] IN (…) AND verse_reference[2] = …`), so this restores
+parity rather than inventing a rule. Exact references skip the filter — a single
+resolved position is already the answer.
+
 ---
 
 ## 7. Recommended changes, scoped
