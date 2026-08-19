@@ -143,24 +143,27 @@ impl TextService {
         tradition: &str,
         reference: &ParsedReference,
     ) -> Result<Option<Vec<OrderedVerse>>, AppError> {
+        // A prefix span bounds the scan, but it must not define the result: a
+        // chapter's verses are not always positionally contiguous. The LXX order
+        // parks MT-only verses where they have no LXX counterpart -- org.jer.46.1
+        // sits 722 positions from org.jer.46.2 -- so slicing the span would return
+        // the whole intervening block. Collect the accepted prefixes alongside it
+        // and filter, which is what the SQL branches do.
+        let mut accepted: Vec<Vec<String>> = Vec::new();
         let span = match &reference.selector {
             ReferenceSelector::Chapter { book, chapter } => book
                 .reference_tokens
                 .iter()
-                .filter_map(|token| {
-                    index.prefix_span(
-                        edition,
-                        tradition,
-                        &[token.clone(), chapter.to_string()],
-                    )
-                })
+                .map(|token| vec![token.clone(), chapter.to_string()])
+                .inspect(|prefix| accepted.push(prefix.clone()))
+                .filter_map(|prefix| index.prefix_span(edition, tradition, &prefix))
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
             ReferenceSelector::Exact { book, tail } if tail.len() == 1 => book
                 .reference_tokens
                 .iter()
-                .filter_map(|token| {
-                    index.prefix_span(edition, tradition, &[token.clone(), tail[0].clone()])
-                })
+                .map(|token| vec![token.clone(), tail[0].clone()])
+                .inspect(|prefix| accepted.push(prefix.clone()))
+                .filter_map(|prefix| index.prefix_span(edition, tradition, &prefix))
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
             ReferenceSelector::Exact { .. } => reference
                 .exact_references()
@@ -222,6 +225,16 @@ impl TextService {
             index
                 .slice(edition, tradition, lo, hi)
                 .into_iter()
+                .filter(|verse| {
+                    // Only the prefix branches populate `accepted`; an exact
+                    // reference resolves to a single position that is already the
+                    // answer, so there is nothing to filter against.
+                    accepted.is_empty()
+                        || accepted.iter().any(|prefix| {
+                            verse.verse_reference.len() >= prefix.len()
+                                && verse.verse_reference[..prefix.len()] == prefix[..]
+                        })
+                })
                 .map(|verse| OrderedVerse {
                     textual_edition_slug: edition.to_string(),
                     order_tradition_slug: tradition.to_string(),
