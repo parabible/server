@@ -1,3 +1,5 @@
+pub mod mapped;
+
 use roaring::RoaringBitmap;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
@@ -37,6 +39,12 @@ impl EditionId {
     pub fn get(self) -> u16 {
         self.0
     }
+
+    /// Ids normally come from a slug lookup. Verification walks them densely.
+    #[doc(hidden)]
+    pub fn from_raw(id: u16) -> Self {
+        Self(id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -45,6 +53,11 @@ pub struct TextUnitId(u32);
 impl TextUnitId {
     pub fn get(self) -> u32 {
         self.0
+    }
+
+    #[doc(hidden)]
+    pub fn from_raw(id: u32) -> Self {
+        Self(id)
     }
 }
 

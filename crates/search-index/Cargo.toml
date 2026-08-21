@@ -4,5 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+croaring = "=2.6.0"
+memmap2 = "0.9"
 roaring = "0.10"
 thiserror = "2.0"
