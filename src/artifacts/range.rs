@@ -523,6 +523,59 @@ impl RangeIndex {
         self.slugs.get(id as usize).map(String::as_str)
     }
 
+    /// Distinct second components -- chapter labels, mostly -- for a book in one
+    /// edition, in reading order. Drives the chapter list in `/v1/text`
+    /// navigation, which the SQL got with a GROUP BY over `ref_lookup`.
+    pub fn chapter_labels_for_book(
+        &self,
+        edition: &str,
+        tradition: &str,
+        book_tokens: &[String],
+    ) -> Vec<String> {
+        let Some(meta) = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))
+        else {
+            return Vec::new();
+        };
+        // Decide per label, not per position: ~41k references against 1.47M rows.
+        let label_of: Vec<Option<&str>> = self
+            .refs
+            .iter()
+            .map(|reference| {
+                let book = reference.first()?;
+                if !book_tokens.contains(book) {
+                    return None;
+                }
+                reference.get(1).map(String::as_str)
+            })
+            .collect();
+
+        let mut first_seen: HashMap<&str, u32> = HashMap::new();
+        for pos in 0..meta.len {
+            let base = (meta.row_base + pos) * ROW_BYTES;
+            let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
+                continue;
+            };
+            let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
+            let Some(Some(label)) = label_of.get(ref_id) else {
+                continue;
+            };
+            let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
+            first_seen
+                .entry(label)
+                .and_modify(|seen| *seen = (*seen).min(verse_id))
+                .or_insert(verse_id);
+        }
+
+        let mut labels: Vec<(&str, u32)> = first_seen.into_iter().collect();
+        labels.sort_by_key(|(label, verse_id)| (*verse_id, *label));
+        labels
+            .into_iter()
+            .map(|(label, _)| label.to_string())
+            .collect()
+    }
+
     /// Raw record at a position, without materialising strings.
     fn raw_row(&self, meta: &SpineMeta, pos: usize) -> Option<(u32, u32, u8)> {
         let base = (meta.row_base + pos) * ROW_BYTES;

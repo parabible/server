@@ -1017,6 +1017,46 @@ impl TextService {
             return Ok(vec![]);
         }
 
+        // The spine indexes slug -> positions, so "which verses of these editions
+        // touch these slugs" is a lookup rather than a scan with a GROUP BY.
+        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
+            if editions
+                .iter()
+                .all(|edition| spine.has_spine(edition, order_tradition))
+            {
+                let mut rows = Vec::new();
+                for edition in editions {
+                    let mut seen: Vec<(u32, Vec<String>)> = Vec::new();
+                    for pos in spine.positions_for_slugs(edition, order_tradition, slugs) {
+                        let Some(verse) = spine.verse_at(edition, order_tradition, pos) else {
+                            continue;
+                        };
+                        // The SQL collapsed on (edition, verse_id, reference);
+                        // one verse can occupy several positions.
+                        if seen
+                            .iter()
+                            .any(|(id, r)| *id == verse.verse_id && *r == verse.verse_reference)
+                        {
+                            continue;
+                        }
+                        seen.push((verse.verse_id, verse.verse_reference.clone()));
+                        rows.push(DisplayRefRow {
+                            textual_edition_slug: edition.clone(),
+                            verse_id: verse.verse_id,
+                            verse_reference: verse.verse_reference,
+                            text_unit_slugs: verse.text_unit_slugs,
+                        });
+                    }
+                }
+                rows.sort_by(|a, b| {
+                    a.textual_edition_slug
+                        .cmp(&b.textual_edition_slug)
+                        .then(a.verse_id.cmp(&b.verse_id))
+                });
+                return Ok(rows);
+            }
+        }
+
         let edition_list = sql_string_list(editions);
         let slug_list = sql_string_list(slugs);
         let sql = format!(
@@ -1143,6 +1183,15 @@ impl TextService {
         _order_tradition: &str,
         book_tokens: &[String],
     ) -> Result<Vec<String>, AppError> {
+        // The spine is already ordered, so "distinct labels by first appearance"
+        // is one pass rather than a GROUP BY with a min().
+        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
+            let tradition = Self::order_tradition_slug_for(edition);
+            if spine.has_spine(edition, tradition) {
+                return Ok(spine.chapter_labels_for_book(edition, tradition, book_tokens));
+            }
+        }
+
         let sql = format!(
             r#"
             SELECT
