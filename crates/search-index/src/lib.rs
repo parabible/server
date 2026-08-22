@@ -1,6 +1,7 @@
 pub mod mapped;
 
 use roaring::RoaringBitmap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
@@ -414,6 +415,13 @@ pub struct SearchIndex {
     scope_instances: Vec<Vec<ScopeInstance>>,
     parallel_scope_tokens: Vec<RoaringBitmap>,
     range_partitions: HashMap<(EditionId, String), RangePartition>,
+
+    /// When present, every accessor below reads the compiled artifacts and the
+    /// fields above are all empty. The two coexist only so the artifact-backed
+    /// index can be differenced against the database-backed one; once search no
+    /// longer boots from ClickHouse, the fields above and every `match` on this
+    /// go away together.
+    mapped: Option<mapped::MappedIndex>,
 }
 
 impl SearchIndex {
@@ -440,20 +448,201 @@ impl SearchIndex {
         index
     }
 
+    /// Read the compiled artifacts instead of building from the database.
+    pub fn from_artifacts(index: mapped::MappedIndex) -> Self {
+        Self {
+            mapped: Some(index),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_mapped(&self) -> bool {
+        self.mapped.is_some()
+    }
+
     pub fn edition_id(&self, slug: &str) -> Option<EditionId> {
-        self.edition_ids.get(slug).copied()
+        match &self.mapped {
+            Some(m) => m.edition_id(slug),
+            None => self.edition_ids.get(slug).copied(),
+        }
     }
 
     pub fn edition_slug(&self, id: EditionId) -> Option<&str> {
-        self.editions.get(id.0 as usize).map(String::as_str)
+        match &self.mapped {
+            Some(m) => m.edition_slug(id),
+            None => self.editions.get(id.0 as usize).map(String::as_str),
+        }
     }
 
     pub fn text_unit_id(&self, slug: &str) -> Option<TextUnitId> {
-        self.text_unit_ids.get(slug).copied()
+        match &self.mapped {
+            Some(m) => m.text_unit_id(slug),
+            None => self.text_unit_ids.get(slug).copied(),
+        }
     }
 
     pub fn text_unit_slug(&self, id: TextUnitId) -> Option<&str> {
-        self.text_units.get(id.0 as usize).map(|meta| meta.slug.as_str())
+        match &self.mapped {
+            Some(m) => m.text_unit_slug(id),
+            None => self
+                .text_units
+                .get(id.0 as usize)
+                .map(|meta| meta.slug.as_str()),
+        }
+    }
+
+    fn text_unit_count(&self) -> usize {
+        match &self.mapped {
+            Some(m) => m.text_unit_count(),
+            None => self.text_units.len(),
+        }
+    }
+
+    fn text_unit_meta_of(&self, id: TextUnitId) -> TextUnitMeta {
+        match &self.mapped {
+            Some(m) => {
+                let meta = m.slug_meta(id);
+                TextUnitMeta {
+                    slug: String::new(),
+                    // The artifacts rank corpora the way the ingest does
+                    // (ot, nt, dc, af); hits are ordered the way this crate does
+                    // (ot, dc, nt, af), which puts the deuterocanon before the
+                    // New Testament. Translate rather than pick a winner, so the
+                    // artifact stays consistent with the spine.
+                    corpus_rank: match meta.corpus_rank {
+                        0 => 1, // ot
+                        1 => 3, // nt
+                        2 => 2, // dc
+                        3 => 4, // af
+                        _ => 5,
+                    },
+                    position_default: meta.position_default,
+                    position_bhs: meta.position_bhs,
+                    position_lxx: meta.position_lxx,
+                }
+            }
+            None => self.text_units[id.0 as usize].clone(),
+        }
+    }
+
+    fn text_unit_tokens_of(&self, id: TextUnitId) -> Cow<'_, RoaringBitmap> {
+        match &self.mapped {
+            Some(m) => Cow::Owned(m.text_unit_tokens(id)),
+            None => self
+                .text_unit_tokens
+                .get(id.0 as usize)
+                .map(Cow::Borrowed)
+                .unwrap_or_else(|| Cow::Owned(RoaringBitmap::new())),
+        }
+    }
+
+    /// Tokens carrying a feature value. `None` means the value is unknown, which
+    /// makes the whole term empty -- distinct from a value with no tokens.
+    fn feature_tokens_of(&self, key: &str, value: &str) -> Option<Cow<'_, RoaringBitmap>> {
+        match &self.mapped {
+            Some(m) => m.feature_tokens(key, value).map(Cow::Owned),
+            None => self
+                .feature_tokens
+                .get(&FeatureKey {
+                    key: key.to_string(),
+                    value: value.to_string(),
+                })
+                .map(Cow::Borrowed),
+        }
+    }
+
+    /// Scopes containing a token with this feature value, across the queried
+    /// editions. The mapped postings are not partitioned by edition; see
+    /// `MappedIndex::feature_scopes` for why the union is still exact.
+    fn feature_scopes_of(
+        &self,
+        scope: ScopeKind,
+        editions: &[EditionId],
+        key: &str,
+        value: &str,
+    ) -> RoaringBitmap {
+        match &self.mapped {
+            Some(m) => m.feature_scopes(scope, key, value).unwrap_or_default(),
+            None => {
+                let mut out = RoaringBitmap::new();
+                for edition in editions {
+                    if let Some(bitmap) = self.feature_scopes.get(&ScopeFeatureKey {
+                        scope,
+                        edition: *edition,
+                        key: key.to_string(),
+                        value: value.to_string(),
+                    }) {
+                        out |= bitmap;
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn token_text_unit(&self, uuid: u32) -> Option<TextUnitId> {
+        match &self.mapped {
+            Some(m) => m.token_text_unit(uuid),
+            None => self.tokens.get(uuid as usize).and_then(|t| t.text_unit),
+        }
+    }
+
+    fn token_key_of(&self, uuid: u32) -> Option<TokenKey> {
+        match &self.mapped {
+            Some(m) => m.token_key(uuid),
+            None => {
+                let token = self.tokens.get(uuid as usize)?;
+                Some(TokenKey {
+                    edition: token.edition?,
+                    token_id: token.token_id,
+                })
+            }
+        }
+    }
+
+    fn scope_edition(&self, scope: ScopeKind, scope_id: u32) -> Option<EditionId> {
+        match &self.mapped {
+            Some(m) => m.scope_edition(scope, scope_id),
+            None => self.scope_instances[scope.non_parallel_index()?]
+                .get(scope_id as usize)
+                .and_then(|instance| instance.edition),
+        }
+    }
+
+    fn scope_raw_id(&self, scope: ScopeKind, scope_id: u32) -> u32 {
+        match &self.mapped {
+            Some(m) => m.scope_raw_id(scope, scope_id),
+            None => scope
+                .non_parallel_index()
+                .and_then(|idx| self.scope_instances[idx].get(scope_id as usize))
+                .map(|instance| instance.raw_scope_id as u32)
+                .unwrap_or(0),
+        }
+    }
+
+    fn scope_text_units(&self, scope: ScopeKind, scope_id: u32) -> Vec<TextUnitId> {
+        match &self.mapped {
+            Some(m) => m.scope_text_units(scope, scope_id),
+            None => scope
+                .non_parallel_index()
+                .and_then(|idx| self.scope_instances[idx].get(scope_id as usize))
+                .map(|instance| instance.text_units.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Mask from ids that already index `slugs.txt`. Only meaningful for a mapped
+    /// index, where those ids *are* the text unit ids -- every compiled artifact
+    /// shares that one dictionary.
+    pub fn text_unit_mask_from_ids(&self, ids: &[u32]) -> TextUnitMask {
+        let mut bitmap = RoaringBitmap::new();
+        for id in ids {
+            bitmap.insert(*id);
+        }
+        TextUnitMask {
+            bitmap,
+            token_bitmap: None,
+        }
     }
 
     pub fn text_unit_mask<'a>(
@@ -779,8 +968,13 @@ impl SearchIndex {
     fn edition_mask(&self, editions: &[EditionId]) -> RoaringBitmap {
         let mut mask = RoaringBitmap::new();
         for edition in editions {
-            if let Some(tokens) = self.edition_tokens.get(edition.0 as usize) {
-                mask |= tokens;
+            match &self.mapped {
+                Some(m) => mask |= m.edition_tokens(*edition),
+                None => {
+                    if let Some(tokens) = self.edition_tokens.get(edition.0 as usize) {
+                        mask |= tokens;
+                    }
+                }
             }
         }
         mask
@@ -793,8 +987,13 @@ impl SearchIndex {
 
         let mut tokens = RoaringBitmap::new();
         for text_unit_id in mask.bitmap.iter() {
-            if let Some(text_unit_tokens) = self.text_unit_tokens.get(text_unit_id as usize) {
-                tokens |= text_unit_tokens;
+            match &self.mapped {
+                Some(m) => m.scope_tokens_into(ScopeKind::Parallel, text_unit_id, &mut tokens),
+                None => {
+                    if let Some(unit_tokens) = self.text_unit_tokens.get(text_unit_id as usize) {
+                        tokens |= unit_tokens;
+                    }
+                }
             }
         }
         tokens
@@ -812,13 +1011,11 @@ impl SearchIndex {
         }
 
         for (key, value) in &term.features {
-            let Some(feature_bitmap) = self.feature_tokens.get(&FeatureKey {
-                key: normalize_feature_key(key).to_string(),
-                value: value.clone(),
-            }) else {
+            let Some(feature_bitmap) = self.feature_tokens_of(normalize_feature_key(key), value)
+            else {
                 return RoaringBitmap::new();
             };
-            bitmap &= feature_bitmap;
+            bitmap &= feature_bitmap.as_ref();
             if bitmap.is_empty() {
                 break;
             }
@@ -837,17 +1034,12 @@ impl SearchIndex {
         if term.features.len() == 1 || broad_multifeature {
             let mut candidate: Option<RoaringBitmap> = None;
             for (feature_key, feature_value) in &term.features {
-                let mut feature_scope_bitmap = RoaringBitmap::new();
-                for edition in editions {
-                    if let Some(scope_bitmap) = self.feature_scopes.get(&ScopeFeatureKey {
-                        scope,
-                        edition: *edition,
-                        key: normalize_feature_key(feature_key).to_string(),
-                        value: feature_value.clone(),
-                    }) {
-                        feature_scope_bitmap |= scope_bitmap;
-                    }
-                }
+                let feature_scope_bitmap = self.feature_scopes_of(
+                    scope,
+                    editions,
+                    normalize_feature_key(feature_key),
+                    feature_value,
+                );
                 if feature_scope_bitmap.is_empty() {
                     return RoaringBitmap::new();
                 }
@@ -865,22 +1057,9 @@ impl SearchIndex {
 
     fn project_to_scope(&self, token_bitmap: &RoaringBitmap, scope: ScopeKind) -> RoaringBitmap {
         let mut scope_bitmap = RoaringBitmap::new();
-        match scope {
-            ScopeKind::Parallel => {
-                for uuid in token_bitmap.iter() {
-                    if let Some(text_unit) = self.tokens[uuid as usize].text_unit {
-                        scope_bitmap.insert(text_unit.0);
-                    }
-                }
-            }
-            _ => {
-                let idx = scope.non_parallel_index().unwrap();
-                for uuid in token_bitmap.iter() {
-                    let scope_id = self.tokens[uuid as usize].scope_ids[idx];
-                    if scope_id != 0 {
-                        scope_bitmap.insert(scope_id);
-                    }
-                }
+        for uuid in token_bitmap.iter() {
+            if let Some(scope_id) = self.token_scope_id(uuid, scope) {
+                scope_bitmap.insert(scope_id);
             }
         }
         scope_bitmap
@@ -944,10 +1123,9 @@ impl SearchIndex {
 
         let mut counts = vec![[0u16; 3]; self.scope_capacity(scope)];
         for uuid in union.iter() {
-            let scope_id = self.token_scope_id(uuid, scope);
-            if scope_id == 0 {
+            let Some(scope_id) = self.token_scope_id(uuid, scope) else {
                 continue;
-            }
+            };
 
             let scope_counts = &mut counts[scope_id as usize];
             if a.contains(uuid) {
@@ -994,10 +1172,9 @@ impl SearchIndex {
 
         let mut counts = vec![[0u16; 7]; self.scope_capacity(scope)];
         for uuid in union.iter() {
-            let scope_id = self.token_scope_id(uuid, scope);
-            if scope_id == 0 {
+            let Some(scope_id) = self.token_scope_id(uuid, scope) else {
                 continue;
-            }
+            };
 
             let in_a = a.contains(uuid);
             let in_b = b.contains(uuid);
@@ -1055,7 +1232,7 @@ impl SearchIndex {
         for scope_id in candidate_scopes.iter() {
             let scope_tokens = self.scope_tokens(scope, scope_id);
             if self.scope_matches(
-                scope_tokens,
+                scope_tokens.as_ref(),
                 terms,
                 term_bitmaps,
                 positive_groups,
@@ -1116,25 +1293,45 @@ impl SearchIndex {
     }
 
     fn scope_capacity(&self, scope: ScopeKind) -> usize {
-        match scope {
-            ScopeKind::Parallel => self.parallel_scope_tokens.len(),
-            _ => self.scope_instances[scope.non_parallel_index().unwrap()].len(),
+        match &self.mapped {
+            Some(m) => m.scope_capacity(scope),
+            None => match scope {
+                ScopeKind::Parallel => self.parallel_scope_tokens.len(),
+                _ => self.scope_instances[scope.non_parallel_index().unwrap()].len(),
+            },
         }
     }
 
-    fn token_scope_id(&self, uuid: u32, scope: ScopeKind) -> u32 {
-        let token = &self.tokens[uuid as usize];
-        match scope {
-            ScopeKind::Parallel => token.text_unit.map(|id| id.0).unwrap_or(0),
-            _ => token.scope_ids[scope.non_parallel_index().unwrap()],
+    /// The token's scope at this level, or `None` where it has none.
+    ///
+    /// The in-memory index reserves scope id 0 as that sentinel; the artifacts
+    /// use u32::MAX and 0 is a real scope. Returning an Option keeps callers
+    /// from having to know which, and stops every unscoped token in the mapped
+    /// index being attributed to scope 0.
+    fn token_scope_id(&self, uuid: u32, scope: ScopeKind) -> Option<u32> {
+        match &self.mapped {
+            Some(m) => m.token_scope(uuid, scope),
+            None => {
+                let token = self.tokens.get(uuid as usize)?;
+                let id = match scope {
+                    ScopeKind::Parallel => token.text_unit.map(|id| id.0).unwrap_or(0),
+                    _ => token.scope_ids[scope.non_parallel_index().unwrap()],
+                };
+                (id != 0).then_some(id)
+            }
         }
     }
 
-    fn scope_tokens(&self, scope: ScopeKind, scope_id: u32) -> &RoaringBitmap {
-        match scope {
-            ScopeKind::Parallel => &self.parallel_scope_tokens[scope_id as usize],
-            _ => &self.scope_instances[scope.non_parallel_index().unwrap()][scope_id as usize]
-                .tokens,
+    fn scope_tokens(&self, scope: ScopeKind, scope_id: u32) -> Cow<'_, RoaringBitmap> {
+        match &self.mapped {
+            Some(m) => Cow::Owned(m.scope_tokens(scope, scope_id)),
+            None => match scope {
+                ScopeKind::Parallel => Cow::Borrowed(&self.parallel_scope_tokens[scope_id as usize]),
+                _ => Cow::Borrowed(
+                    &self.scope_instances[scope.non_parallel_index().unwrap()][scope_id as usize]
+                        .tokens,
+                ),
+            },
         }
     }
 
@@ -1154,7 +1351,7 @@ impl SearchIndex {
             .iter()
             .map(|text_unit_id| {
                 let text_unit = TextUnitId(text_unit_id);
-                let meta = &self.text_units[text_unit_id as usize];
+                let meta = self.text_unit_meta_of(text_unit);
                 SelectedHit {
                     sort_key: HitSortKey {
                         corpus_rank: meta.corpus_rank,
@@ -1177,17 +1374,21 @@ impl SearchIndex {
     ) -> Vec<SelectedHit> {
         let idx = query.scope.non_parallel_index().unwrap();
         let mut best_by_single_slug =
-            vec![None::<SelectedHit>; self.text_units.len()];
+            vec![None::<SelectedHit>; self.text_unit_count()];
         let mut best_by_multi_slug: HashMap<Vec<TextUnitId>, SelectedHit> = HashMap::new();
 
         for scope_id in matching_scopes.iter() {
-            let instance = &self.scope_instances[idx][scope_id as usize];
-            let text_units = self.scope_text_units_for_query(instance, query.range.as_ref());
+            let text_units = self.scope_text_units_for_query(
+                self.scope_text_units(query.scope, scope_id),
+                query.range.as_ref(),
+            );
             if text_units.is_empty() {
                 continue;
             }
 
-            let edition = instance.edition.expect("indexed scope has an edition");
+            let Some(edition) = self.scope_edition(query.scope, scope_id) else {
+                continue;
+            };
             let edition_rank = query
                 .editions
                 .iter()
@@ -1197,7 +1398,7 @@ impl SearchIndex {
                 &text_units,
                 query.primary_edition,
                 edition_rank,
-                instance.raw_scope_id as u32,
+                self.scope_raw_id(query.scope, scope_id),
             );
             let selected = SelectedHit {
                 sort_key,
@@ -1236,17 +1437,15 @@ impl SearchIndex {
 
     fn scope_text_units_for_query(
         &self,
-        instance: &ScopeInstance,
+        text_units: Vec<TextUnitId>,
         range: Option<&TextUnitMask>,
     ) -> Vec<TextUnitId> {
         match range {
-            Some(range) => instance
-                .text_units
-                .iter()
-                .copied()
+            Some(range) => text_units
+                .into_iter()
                 .filter(|text_unit| range.bitmap.contains(text_unit.0))
                 .collect(),
-            None => instance.text_units.clone(),
+            None => text_units,
         }
     }
 
@@ -1259,7 +1458,7 @@ impl SearchIndex {
     ) -> HitSortKey {
         let corpus_rank = text_units
             .iter()
-            .map(|text_unit| self.text_units[text_unit.0 as usize].corpus_rank)
+            .map(|text_unit| self.text_unit_meta_of(*text_unit).corpus_rank)
             .min()
             .unwrap_or(5);
         let sort_pos = text_units
@@ -1277,7 +1476,7 @@ impl SearchIndex {
     }
 
     fn sort_position(&self, text_unit: TextUnitId, primary_edition: EditionId) -> u32 {
-        let meta = &self.text_units[text_unit.0 as usize];
+        let meta = self.text_unit_meta_of(text_unit);
         match self.edition_slug(primary_edition).unwrap_or_default() {
             "bible.bhsa" | "bible.jps" => {
                 if meta.position_bhs != 0 {
@@ -1317,13 +1516,8 @@ impl SearchIndex {
                 continue;
             }
 
-            let token = &self.tokens[uuid as usize];
-            let Some(edition) = token.edition else {
+            let Some(token_key) = self.token_key_of(uuid) else {
                 continue;
-            };
-            let token_key = TokenKey {
-                edition,
-                token_id: token.token_id,
             };
             if positive_groups
                 .iter()
@@ -1434,7 +1628,7 @@ fn try_assign(
     false
 }
 
-fn normalize_feature_key(key: &str) -> &str {
+pub(crate) fn normalize_feature_key(key: &str) -> &str {
     match key {
         "case_" => "case",
         other => other,

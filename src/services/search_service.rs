@@ -4,12 +4,16 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
+use std::path::Path;
+
 use crate::artifacts::Artifacts;
+use crate::config::CONFIG;
 use crate::db::client::DbClient;
 use crate::db::models::{EditionSlugRow, TraditionOrderingRow};
 use crate::error::AppError;
 use crate::models::reference::{RangeClause as ParsedRangeClause, RangeFilter, ReferenceSelector};
 use crate::models::search::{SearchScope, SearchTerm};
+use parabible_search_index::mapped::MappedIndex;
 use parabible_search_index::{
     RangeClause, RangeReferenceRecord, ScopeKind, SearchIndex, SearchIndexBuilder, SearchQuery,
     SearchTerm as IndexSearchTerm, TextUnitMask, TokenKey, TokenRecord,
@@ -167,15 +171,22 @@ impl SearchService {
         // for /v1/text; the search index only has to turn slugs into a mask.
         if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
             if spine.has_spine(primary_edition, order_tradition) {
-                let mut slugs: Vec<String> = clauses
+                let mut ids: Vec<u32> = clauses
                     .iter()
                     .flat_map(|clause| {
-                        spine.slugs_for_clause(primary_edition, order_tradition, clause)
+                        spine.slug_ids_for_clause(primary_edition, order_tradition, clause)
                     })
                     .collect();
-                slugs.sort_unstable();
-                slugs.dedup();
-                return Ok(index.text_unit_mask(slugs.iter().map(String::as_str)));
+                ids.sort_unstable();
+                ids.dedup();
+                // Both sides index the same slugs.txt, so a mapped index takes
+                // the ids as they are. A database-built index numbers text units
+                // its own way and has to go through the slug.
+                if index.is_mapped() {
+                    return Ok(index.text_unit_mask_from_ids(&ids));
+                }
+                let slugs: Vec<&str> = ids.iter().filter_map(|id| spine.slug_at(*id)).collect();
+                return Ok(index.text_unit_mask(slugs));
             }
         }
 
@@ -194,6 +205,20 @@ impl SearchService {
 
     async fn build_index(&self) -> Result<SearchIndex, AppError> {
         let started = Instant::now();
+
+        // Mapping the artifacts replaces the whole load below: no export, no
+        // parse, no heap-resident postings.
+        if let Some(dir) = CONFIG.artifact_dir.as_deref() {
+            let index = MappedIndex::open(Path::new(dir))
+                .map_err(|err| AppError::Internal(format!("opening search artifacts: {err}")))?;
+            tracing::info!(
+                tokens = index.token_count(),
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "Mapped search index"
+            );
+            return Ok(SearchIndex::from_artifacts(index));
+        }
+
         let mut builder = SearchIndexBuilder::new();
 
         let editions: Vec<EditionSlugRow> = self

@@ -166,13 +166,16 @@ impl MappedIndex {
             .map(|(i, slug)| (slug.clone(), TextUnitId(i as u32)))
             .collect();
 
+        // The compiler names features after the token columns, so `case` arrives
+        // as `case_`. Canonicalise on open, since the query side normalises the
+        // other way and the two must meet somewhere.
         let mut features = HashMap::new();
         for line in read_lines(&dir.join("features.idx"))? {
             if let Some((index, name)) = line.split_once('\t') {
                 let Ok(index) = index.parse() else {
                     return Err(OpenError::Malformed(format!("bad feature index: {line}")));
                 };
-                features.insert(name.to_string(), index);
+                features.insert(crate::normalize_feature_key(name).to_string(), index);
             }
         }
 
@@ -388,10 +391,17 @@ impl MappedIndex {
 
     pub fn scope_tokens(&self, scope: ScopeKind, id: u32) -> RoaringBitmap {
         let mut bitmap = RoaringBitmap::new();
-        for (lo, hi) in self.scope_segments(scope, id) {
-            bitmap.insert_range(lo..hi.saturating_add(1));
-        }
+        self.scope_tokens_into(scope, id, &mut bitmap);
         bitmap
+    }
+
+    /// Accumulate into an existing bitmap. A corpus-wide range covers tens of
+    /// thousands of text units, and allocating one bitmap per unit just to OR it
+    /// away dominated those queries.
+    pub fn scope_tokens_into(&self, scope: ScopeKind, id: u32, out: &mut RoaringBitmap) {
+        for (lo, hi) in self.scope_segments(scope, id) {
+            out.insert_range(lo..hi.saturating_add(1));
+        }
     }
 
     /// The edition a scope belongs to. Syntactic scope ids are edition-local, so
@@ -484,21 +494,15 @@ fn scope_index(scope: ScopeKind) -> usize {
     }
 }
 
-/// The artifacts are CRoaring; the query engine is the `roaring` crate. Bridge
-/// them by run, which is cheap for the dense postings that dominate.
+/// The artifacts are CRoaring; the query engine is the `roaring` crate.
+///
+/// CRoaring can dump a whole bitmap into a sorted slice in one pass, and
+/// `roaring` can absorb a sorted sequence without searching for the insertion
+/// point. Going value-by-value instead costs about 2x on the broad postings --
+/// `part_of_speech=verb` is 216k values, and these conversions sit on the hot
+/// path of every query.
 fn to_roaring(view: &BitmapView) -> RoaringBitmap {
-    let mut out = RoaringBitmap::new();
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    for value in view.iter() {
-        match runs.last_mut() {
-            Some(last) if last.1 + 1 == value => last.1 = value,
-            _ => runs.push((value, value)),
-        }
-    }
-    for (lo, hi) in runs {
-        out.insert_range(lo..hi.saturating_add(1));
-    }
-    out
+    RoaringBitmap::from_sorted_iter(view.to_vec()).unwrap_or_default()
 }
 
 /// Only used to build a bitmap for tests; keeps croaring out of the public API.

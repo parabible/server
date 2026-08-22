@@ -370,19 +370,25 @@ impl RangeIndex {
     /// an edition calls Matthew 5, wherever the tradition happens to read them.
     /// That is the same distinction the chapter fix in `/v1/text` turned on, and
     /// it matters more here -- a positional window would silently widen a search.
-    pub fn slugs_for_clause(
+    /// Ids index `slugs.txt`, the dictionary every compiled artifact shares, so
+    /// the search index can take them directly rather than round-tripping through
+    /// strings and a hash lookup per slug.
+    pub fn slug_ids_for_clause(
         &self,
         edition: &str,
         tradition: &str,
         clause: &SearchRangeClause,
-    ) -> Vec<String> {
+    ) -> Vec<u32> {
         let Some(len) = self.spine_len(edition, tradition) else {
             return Vec::new();
         };
-        let matches = |verse: &SpineVerse| -> bool {
-            let reference = &verse.verse_reference;
+        // Decide once per distinct label rather than once per spine position.
+        // There are ~41k labels against 1.47M positions, and matching positionally
+        // would mean materialising a reference and a slug list for every one --
+        // which is what made `range=ot` twice the cost of the whole query.
+        let matches_reference = |reference: &[String]| -> bool {
             match clause {
-                SearchRangeClause::Corpus { corpus_ids } => corpus_ids.contains(&verse.corpus),
+                SearchRangeClause::Corpus { .. } => false,
                 SearchRangeClause::Book { book_tokens } => reference
                     .first()
                     .is_some_and(|book| book_tokens.contains(book)),
@@ -409,9 +415,34 @@ impl RangeIndex {
                         .is_some_and(|book| book_tokens.contains(book))
                         && reference.get(1) == Some(chapter_label)
                 }
-                SearchRangeClause::Exact { references } => references.contains(reference),
+                SearchRangeClause::Exact { references } => {
+                    references.iter().any(|candidate| candidate == reference)
+                }
                 SearchRangeClause::VerseRange { .. } => false,
             }
+        };
+
+        // A corpus clause is answered by the corpus byte in the row, with no
+        // reference comparison at all.
+        let wanted_corpora: Vec<u8> = match clause {
+            SearchRangeClause::Corpus { corpus_ids } => self
+                .corpora
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| corpus_ids.contains(name))
+                .map(|(id, _)| id as u8)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let by_corpus = matches!(clause, SearchRangeClause::Corpus { .. });
+
+        let matching_refs: Vec<bool> = if by_corpus {
+            Vec::new()
+        } else {
+            self.refs
+                .iter()
+                .map(|reference| matches_reference(reference))
+                .collect()
         };
 
         // A verse range is bounded by verse_id, matching how /v1/text resolves
@@ -435,25 +466,61 @@ impl RangeIndex {
             if start_id > end_id {
                 return Vec::new();
             }
-            let mut slugs: Vec<String> = self
+            let mut slugs: Vec<u32> = self
                 .positions_with_verse_id_between(edition, tradition, start_id, end_id)
                 .into_iter()
                 .filter_map(|pos| self.verse_at(edition, tradition, pos))
                 .flat_map(|verse| verse.text_unit_slugs)
+                .filter_map(|slug| self.slug_ids.get(&slug).copied())
                 .collect();
             slugs.sort_unstable();
             slugs.dedup();
             return slugs;
         }
 
-        let mut slugs: Vec<String> = (0..len)
-            .filter_map(|pos| self.verse_at(edition, tradition, pos as u32))
-            .filter(matches)
-            .flat_map(|verse| verse.text_unit_slugs)
-            .collect();
-        slugs.sort_unstable();
-        slugs.dedup();
-        slugs
+        let Some(meta) = self
+            .meta
+            .get(&(edition.to_string(), tradition.to_string()))
+        else {
+            return Vec::new();
+        };
+        let mut slug_ids: Vec<u32> = Vec::new();
+        for pos in 0..len {
+            let base = (meta.row_base + pos) * ROW_BYTES;
+            let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
+                continue;
+            };
+            let hit = if by_corpus {
+                wanted_corpora.contains(&rec[13])
+            } else {
+                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
+                matching_refs.get(ref_id).copied().unwrap_or(false)
+            };
+            if !hit {
+                continue;
+            }
+            let off = Self::u32s(&self.off);
+            let csr = Self::u32s(&self.csr);
+            let (Some(start), Some(end)) = (
+                off.get(meta.off_base + pos).copied(),
+                off.get(meta.off_base + pos + 1).copied(),
+            ) else {
+                continue;
+            };
+            if let Some(ids) =
+                csr.get(meta.csr_base + start as usize..meta.csr_base + end as usize)
+            {
+                slug_ids.extend_from_slice(ids);
+            }
+        }
+        slug_ids.sort_unstable();
+        slug_ids.dedup();
+        slug_ids
+    }
+
+    /// Slug for an id from `slug_ids_for_clause`.
+    pub fn slug_at(&self, id: u32) -> Option<&str> {
+        self.slugs.get(id as usize).map(String::as_str)
     }
 
     /// Raw record at a position, without materialising strings.
