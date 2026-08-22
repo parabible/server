@@ -10,9 +10,10 @@ the artifact designs. This document covers **how to get there** across four plac
 | `../docker-compose*.yml` | drop the `clickhouse` service; mount an artifact volume |
 | `../deploy.sh` | ship a small image + a versioned data artifact instead of two large images |
 
-Status: **in progress**. Phases 0, 1 and 2a are implemented and committed; see
-§8 for what is done and §9b for measured outcomes. Phases 2b onward are still
-proposals.
+Status: **in progress**. Phases 0, 1, 2a and 2b are implemented and committed —
+both `/v1/text` and `/v1/search` now serve from the artifacts, and ClickHouse
+remains only for hydration. See §9c for what is done and §9d for measured
+outcomes. Phases 3 onward are still proposals.
 
 ---
 
@@ -373,7 +374,7 @@ Two honest consequences:
 | 1 | **done** | mirror is 920.9 MB; `text_units` 509,594, `tokens` 1,252,957, `ref_ordering` 1,466,550 and `ref_text_unit_lookup` 1,466,706 all match ClickHouse exactly |
 | 2a | **done** | 196.7 MB of artifacts in 23.7 s; five single-term scope counts and eight range resolutions match ClickHouse |
 | 2b | **done** for `/v1/text` | reference resolution, next-slot, navigation and display verses all read the spine; 1,096-comparison rotation matrix clean across all three traditions |
-| 2b (search) | not started | the search path still builds its index from ClickHouse at boot |
+| 2b (search) | **done** | index maps the artifacts: build 9,955 ms -> 190 ms, RSS 834 MB -> 195 MB (124 MB anon); 76-comparison search differential clean |
 | 3 onward | not started | hydration, lexicon, token and notes artifacts |
 
 ### Building the artifacts today
