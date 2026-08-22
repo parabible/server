@@ -42,7 +42,7 @@ impl AppState {
 
         Self {
             text_service: TextService::with_artifacts(db.clone(), artifacts.clone()),
-            search_service: SearchService::new(db.clone()),
+            search_service: SearchService::with_artifacts(db.clone(), artifacts.clone()),
             lexicon_service: LexiconService::new(db.clone()),
             edition_service: EditionService::new(db.clone()),
             resource_service: ResourceService::new(db.clone()),

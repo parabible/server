@@ -17,6 +17,7 @@ use std::path::Path;
 use memmap2::Mmap;
 
 use crate::error::AppError;
+use parabible_search_index::RangeClause as SearchRangeClause;
 
 /// Fixed-width per-position record written by the compiler:
 /// `ref_id u32 | verse_id u32 | order_in_tradition u32 | corpus_rank u8 | corpus_id u8 | pad u16`
@@ -361,6 +362,98 @@ impl RangeIndex {
         (lo as usize..=hi)
             .filter_map(|pos| self.verse_at(edition, tradition, pos as u32))
             .collect()
+    }
+
+    /// Text unit slugs selected by one search range clause.
+    ///
+    /// Search scopes by *label*, not by position: `range=MAT 5` means the verses
+    /// an edition calls Matthew 5, wherever the tradition happens to read them.
+    /// That is the same distinction the chapter fix in `/v1/text` turned on, and
+    /// it matters more here -- a positional window would silently widen a search.
+    pub fn slugs_for_clause(
+        &self,
+        edition: &str,
+        tradition: &str,
+        clause: &SearchRangeClause,
+    ) -> Vec<String> {
+        let Some(len) = self.spine_len(edition, tradition) else {
+            return Vec::new();
+        };
+        let matches = |verse: &SpineVerse| -> bool {
+            let reference = &verse.verse_reference;
+            match clause {
+                SearchRangeClause::Corpus { corpus_ids } => corpus_ids.contains(&verse.corpus),
+                SearchRangeClause::Book { book_tokens } => reference
+                    .first()
+                    .is_some_and(|book| book_tokens.contains(book)),
+                SearchRangeClause::ChapterRange {
+                    book_tokens,
+                    start_chapter,
+                    end_chapter,
+                } => {
+                    let chapter = reference
+                        .get(1)
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    reference
+                        .first()
+                        .is_some_and(|book| book_tokens.contains(book))
+                        && (*start_chapter..=*end_chapter).contains(&chapter)
+                }
+                SearchRangeClause::ChapterLabel {
+                    book_tokens,
+                    chapter_label,
+                } => {
+                    reference
+                        .first()
+                        .is_some_and(|book| book_tokens.contains(book))
+                        && reference.get(1) == Some(chapter_label)
+                }
+                SearchRangeClause::Exact { references } => references.contains(reference),
+                SearchRangeClause::VerseRange { .. } => false,
+            }
+        };
+
+        // A verse range is bounded by verse_id, matching how /v1/text resolves
+        // one: an edition's label order and its reading order can disagree.
+        if let SearchRangeClause::VerseRange {
+            start_references,
+            end_references,
+        } = clause
+        {
+            let start = self.first_position_of_any(edition, tradition, start_references);
+            let end = self.first_position_of_any(edition, tradition, end_references);
+            let (Some(start), Some(end)) = (start, end) else {
+                return Vec::new();
+            };
+            let (Some(start_id), Some(end_id)) = (
+                self.verse_id_at(edition, tradition, start),
+                self.verse_id_at(edition, tradition, end),
+            ) else {
+                return Vec::new();
+            };
+            if start_id > end_id {
+                return Vec::new();
+            }
+            let mut slugs: Vec<String> = self
+                .positions_with_verse_id_between(edition, tradition, start_id, end_id)
+                .into_iter()
+                .filter_map(|pos| self.verse_at(edition, tradition, pos))
+                .flat_map(|verse| verse.text_unit_slugs)
+                .collect();
+            slugs.sort_unstable();
+            slugs.dedup();
+            return slugs;
+        }
+
+        let mut slugs: Vec<String> = (0..len)
+            .filter_map(|pos| self.verse_at(edition, tradition, pos as u32))
+            .filter(matches)
+            .flat_map(|verse| verse.text_unit_slugs)
+            .collect();
+        slugs.sort_unstable();
+        slugs.dedup();
+        slugs
     }
 
     /// Raw record at a position, without materialising strings.

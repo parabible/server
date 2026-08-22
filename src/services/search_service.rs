@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
+use crate::artifacts::Artifacts;
 use crate::db::client::DbClient;
 use crate::db::models::{EditionSlugRow, TraditionOrderingRow};
 use crate::error::AppError;
@@ -44,6 +45,7 @@ pub struct SearchHit {
 pub struct SearchService {
     db: DbClient,
     index: OnceCell<Arc<SearchIndex>>,
+    artifacts: Option<Arc<Artifacts>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,9 +60,14 @@ struct RangeIndexRow {
 
 impl SearchService {
     pub fn new(db: DbClient) -> Self {
+        Self::with_artifacts(db, None)
+    }
+
+    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
         Self {
             db,
             index: OnceCell::new(),
+            artifacts,
         }
     }
 
@@ -150,14 +157,31 @@ impl SearchService {
         range_filter: &RangeFilter,
     ) -> Result<TextUnitMask, AppError> {
         let index = self.index().await?;
-        let Some(primary_edition_id) = index.edition_id(primary_edition) else {
-            return Ok(TextUnitMask::default());
-        };
         let clauses = range_filter
             .clauses
             .iter()
             .map(index_range_clause)
             .collect::<Result<Vec<_>, _>>()?;
+
+        // Resolution belongs to the spine, which already answers exactly this
+        // for /v1/text; the search index only has to turn slugs into a mask.
+        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
+            if spine.has_spine(primary_edition, order_tradition) {
+                let mut slugs: Vec<String> = clauses
+                    .iter()
+                    .flat_map(|clause| {
+                        spine.slugs_for_clause(primary_edition, order_tradition, clause)
+                    })
+                    .collect();
+                slugs.sort_unstable();
+                slugs.dedup();
+                return Ok(index.text_unit_mask(slugs.iter().map(String::as_str)));
+            }
+        }
+
+        let Some(primary_edition_id) = index.edition_id(primary_edition) else {
+            return Ok(TextUnitMask::default());
+        };
         Ok(index.range_mask(primary_edition_id, order_tradition, &clauses))
     }
 
