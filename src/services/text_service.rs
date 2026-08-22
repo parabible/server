@@ -959,6 +959,30 @@ impl TextService {
             return Ok(vec![]);
         }
 
+        // One binary search and one contiguous read per (edition, slug), against
+        // the same grouping the caller regroups into anyway.
+        if let Some(hydrate) = self.artifacts.as_ref().map(|a| &a.hydrate) {
+            let mut rows = Vec::new();
+            for edition in editions {
+                if !hydrate.has(edition) {
+                    continue;
+                }
+                for slug in slugs {
+                    for unit in hydrate.units_for(edition, slug) {
+                        rows.push(TextUnitContentRow {
+                            textual_edition_slug: edition.clone(),
+                            text_unit_slug: slug.clone(),
+                            kind: unit.kind.to_string(),
+                            offset: unit.offset,
+                            content_html: unit.content_html.map(str::to_string),
+                            content_json: unit.content_json.map(str::to_string),
+                        });
+                    }
+                }
+            }
+            return Ok(rows);
+        }
+
         let edition_list = sql_string_list(editions);
         let slug_list = sql_string_list(slugs);
         let sql = format!(

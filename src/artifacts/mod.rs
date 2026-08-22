@@ -4,18 +4,21 @@
 //! request: lookups are hash probes into small tables plus slices of mmap'd
 //! arrays, so reference resolution costs microseconds rather than round trips.
 
+pub mod hydrate;
 pub mod range;
 
+pub use hydrate::HydrateIndex;
 pub use range::RangeIndex;
 
 use std::path::Path;
 
 use crate::error::AppError;
 
-/// Everything the server mmaps. Currently just the range/spine index; the search,
-/// hydration, lexicon and token artifacts land in later phases.
+/// Everything the server mmaps. Search artifacts are opened separately by
+/// SearchService; lexicon, token and note artifacts land in a later phase.
 pub struct Artifacts {
     pub range: RangeIndex,
+    pub hydrate: HydrateIndex,
     pub schema_version: u32,
 }
 
@@ -48,6 +51,7 @@ impl Artifacts {
 
         Ok(Self {
             range: RangeIndex::open(dir)?,
+            hydrate: HydrateIndex::open(dir)?,
             schema_version,
         })
     }
