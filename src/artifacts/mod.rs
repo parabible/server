@@ -6,10 +6,12 @@
 
 pub mod docs;
 pub mod hydrate;
+pub mod lexicon;
 pub mod range;
 
 pub use docs::DocsIndex;
 pub use hydrate::HydrateIndex;
+pub use lexicon::LexiconIndex;
 pub use range::RangeIndex;
 
 use std::path::Path;
@@ -22,6 +24,7 @@ pub struct Artifacts {
     pub range: RangeIndex,
     pub hydrate: HydrateIndex,
     pub docs: DocsIndex,
+    pub lexicon: LexiconIndex,
     pub schema_version: u32,
 }
 
@@ -56,6 +59,7 @@ impl Artifacts {
             range: RangeIndex::open(dir)?,
             hydrate: HydrateIndex::open(dir)?,
             docs: DocsIndex::open(dir)?,
+            lexicon: LexiconIndex::open(dir)?,
             schema_version,
         })
     }

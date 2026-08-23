@@ -351,7 +351,19 @@ impl TextService {
             }
         }
 
-        let sql = r#"
+        let rows: Vec<BookChapterRow> = if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range)
+        {
+            spine
+                .book_chapters()
+                .into_iter()
+                .map(|(book_token, chapter_label, min_verse_id)| BookChapterRow {
+                    book_token,
+                    chapter_label,
+                    min_verse_id,
+                })
+                .collect()
+        } else {
+            let sql = r#"
             SELECT
                 verse_reference[1] AS book_token,
                 verse_reference[2] AS chapter_label,
@@ -361,8 +373,8 @@ impl TextService {
             GROUP BY book_token, chapter_label
             ORDER BY book_token, min_verse_id
         "#;
-
-        let rows: Vec<BookChapterRow> = self.db.query_fetch_all(sql).await?;
+            self.db.query_fetch_all(sql).await?
+        };
         let books = build_books_from_chapter_rows(rows);
 
         {
@@ -611,6 +623,32 @@ impl TextService {
     }
 
     async fn fetch_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
+        // meta.json carries the same column. Without this, a cold server with
+        // artifacts still could not answer /v1/text until this one query ran.
+        if let Some(artifacts) = &self.artifacts {
+            let found = artifacts
+                .docs
+                .meta
+                .get("textual_editions")
+                .and_then(|v| v.as_array())
+                .and_then(|rows| {
+                    rows.iter().find(|row| {
+                        row.get("edition_slug").and_then(|v| v.as_str()) == Some(edition)
+                    })
+                })
+                .and_then(|row| row.get("ref_delimiters"))
+                .and_then(|v| v.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                });
+            if let Some(delimiters) = found {
+                return Ok(delimiters);
+            }
+        }
+
         let sql = format!(
             "SELECT ref_delimiters FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
             escape_sql_string(edition)

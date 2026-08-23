@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::artifacts::Artifacts;
 use crate::db::client::DbClient;
 use crate::db::models::{LexiconEntryRefRow, LexiconEntryRow, LexiconHeadwordRow};
 use crate::error::AppError;
@@ -6,15 +9,28 @@ use crate::validation::escape_sql_string;
 
 pub struct LexiconService {
     db: DbClient,
+    artifacts: Option<Arc<Artifacts>>,
 }
 
 impl LexiconService {
     pub fn new(db: DbClient) -> Self {
-        Self { db }
+        Self::with_artifacts(db, None)
+    }
+
+    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
+        Self { db, artifacts }
+    }
+
+    fn index(&self) -> Option<&crate::artifacts::LexiconIndex> {
+        self.artifacts.as_ref().map(|a| &a.lexicon)
     }
 
     /// Return all distinct lexicon slugs, sorted.
     pub async fn get_lexicon_slugs(&self) -> Result<Vec<String>, AppError> {
+        if let Some(index) = self.index() {
+            return Ok(index.lexicon_slugs());
+        }
+
         #[derive(clickhouse::Row, serde::Deserialize)]
         struct SlugRow {
             lexicon_slug: String,
@@ -37,6 +53,14 @@ impl LexiconService {
         token_id: u64,
         lexicons: &[String],
     ) -> Result<Vec<LexiconEntryRefRow>, AppError> {
+        if let Some(index) = self.index() {
+            return Ok(index
+                .entries_for_token(corpus_slug, token_id, lexicons)
+                .into_iter()
+                .map(into_ref_row)
+                .collect());
+        }
+
         let mut sql = format!(
             "SELECT lt.lexicon_slug, lt.entry_id, le.headword, le.part_of_speech, lt.anchor_id, ifNull(la.short_def, '') \
              FROM lexicon_token_lookup lt \
@@ -66,6 +90,14 @@ impl LexiconService {
         lexeme: &str,
         lexicons: &[String],
     ) -> Result<Vec<LexiconEntryRefRow>, AppError> {
+        if let Some(index) = self.index() {
+            return Ok(index
+                .entries_for_lexeme(lexeme, lexicons)
+                .into_iter()
+                .map(into_ref_row)
+                .collect());
+        }
+
         let mut sql = format!(
             "SELECT ll.lexicon_slug, ll.entry_id, le.headword, le.part_of_speech, ll.anchor_id, ifNull(la.short_def, '') \
             FROM lexicon_lexeme_lookup ll \
@@ -94,6 +126,25 @@ impl LexiconService {
         prefix: &str,
         limit: u32,
     ) -> Result<Vec<LexiconHeadwordRow>, AppError> {
+        if let Some(index) = self.index() {
+            return Ok(index
+                .headwords_by_prefix(lexicons, prefix, limit)
+                .into_iter()
+                .map(|h| LexiconHeadwordRow {
+                    lexeme_normalized: String::new(),
+                    lexeme: h.lexeme,
+                    lexicon_entries: h
+                        .entries
+                        .into_iter()
+                        .map(|(lexicon_slug, entry_id)| crate::db::models::LexiconEntry {
+                            lexicon_slug,
+                            entry_id,
+                        })
+                        .collect(),
+                })
+                .collect());
+        }
+
         // NOTE: This argMin prefers unpointed Hebrew (shorter without vowel points) and simpler Greek forms (e.g., γίνομαι vs γίγνομαι). But it is not perfect. I just don't have counter examples yet, so I'm leaving it like this.
         let mut sql = format!(
             "SELECT lexeme_normalized, argMin(lexeme, length(lexeme)) as lexeme, groupArray((lexicon_slug, entry_id)) AS lexicon_entries \
@@ -139,6 +190,34 @@ impl LexiconService {
             escape_sql_string(lexicon_slug),
             entry_id,
         );
+
+        if let Some(index) = self.index() {
+            let Some(entry) = index.entry(lexicon_slug, entry_id) else {
+                return Ok(None);
+            };
+            let (prev, next) = index.neighbours(lexicon_slug, entry_id);
+            let nav = |v: Option<(u32, String)>| {
+                v.map(|(entry_id, headword)| LexiconNavEntry {
+                    entry_id,
+                    headword,
+                })
+            };
+            return Ok(Some((
+                LexiconEntryRow {
+                    lexicon_slug: entry.lexicon_slug,
+                    entry_id: entry.entry_id,
+                    original_id: entry.original_id,
+                    headword: entry.headword,
+                    headword_normalized: entry.headword_normalized,
+                    part_of_speech: entry.part_of_speech,
+                    sort_key: entry.sort_key,
+                    html_content: entry.html_content,
+                    source_page_ref: String::new(),
+                },
+                nav(next),
+                nav(prev),
+            )));
+        }
 
         let row: Option<LexiconEntryRow> = self.db.query_fetch_optional(&sql).await?;
 
@@ -190,5 +269,17 @@ impl LexiconService {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// The artifact rows carry the same six fields the join produced.
+fn into_ref_row(r: crate::artifacts::lexicon::EntryRef) -> LexiconEntryRefRow {
+    LexiconEntryRefRow {
+        lexicon_slug: r.lexicon_slug,
+        entry_id: r.entry_id,
+        headword: r.headword,
+        part_of_speech: r.part_of_speech,
+        anchor_id: r.anchor_id,
+        short_def: r.short_def,
     }
 }

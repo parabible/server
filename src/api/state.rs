@@ -43,9 +43,9 @@ impl AppState {
         Self {
             text_service: TextService::with_artifacts(db.clone(), artifacts.clone()),
             search_service: SearchService::with_artifacts(db.clone(), artifacts.clone()),
-            lexicon_service: LexiconService::new(db.clone()),
+            lexicon_service: LexiconService::with_artifacts(db.clone(), artifacts.clone()),
             edition_service: EditionService::with_artifacts(db.clone(), artifacts.clone()),
-            resource_service: ResourceService::new(db.clone()),
+            resource_service: ResourceService::with_artifacts(db.clone(), artifacts.clone()),
             artifacts,
             db,
         }
