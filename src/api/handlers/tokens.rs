@@ -33,45 +33,16 @@ fn is_excluded_field(key: &str) -> bool {
         )
 }
 
-/// Get morphological data for a specific token
-#[utoipa::path(
-    get,
-    path = "/v1/editions/{slug}/tokens/{token_id}",
-    params(
-        ("slug" = String, Path, description = "Edition slug (e.g., bible.sblgnt)"),
-        ("token_id" = u64, Path, description = "Token ID"),
-        ("include" = Option<String>, Query, description = "Set to 'lexicon' to include slim lexicon entry references")
-    ),
-    responses(
-        (status = 200, description = "Token morphological data", body = TokenResponse),
-        (status = 404, description = "Token not found", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
-    ),
-    tag = "Text"
-)]
-pub async fn get_token(
-    State(state): State<Arc<AppState>>,
-    Path((slug, token_id)): Path<(String, u64)>,
-    Query(params): Query<TokenParams>,
-) -> Result<Json<TokenResponse>, AppError> {
-    let editions = validate_editions(&slug)?;
-    if editions.len() != 1 {
-        return Err(AppError::BadRequest(
-            "Expected exactly one edition slug".into(),
-        ));
-    }
-    let slug = editions
-        .first()
-        .ok_or_else(|| AppError::BadRequest("No edition specified".into()))?
-        .clone();
-    state
-        .edition_service
-        .validate_existing_editions(&editions)
-        .await?;
-
+/// The pre-artifact path. Kept until ClickHouse leaves the deployment, so the
+/// two can be differenced; it is what `SELECT *` plus JSON decoding costs.
+async fn fetch_token_from_db(
+    state: &Arc<AppState>,
+    slug: &str,
+    token_id: u64,
+) -> Result<(u64, String, Option<String>, Option<String>, Vec<Feature>), AppError> {
     let sql = format!(
         "SELECT * FROM tokens WHERE textual_edition_slug = '{}' AND token_id = {} LIMIT 1",
-        escape_sql_string(&slug),
+        escape_sql_string(slug),
         token_id
     );
 
@@ -129,6 +100,77 @@ pub async fn get_token(
             })
         })
         .collect();
+
+    Ok((token_id, surface, lexeme, gloss, features))
+}
+
+/// Get morphological data for a specific token
+#[utoipa::path(
+    get,
+    path = "/v1/editions/{slug}/tokens/{token_id}",
+    params(
+        ("slug" = String, Path, description = "Edition slug (e.g., bible.sblgnt)"),
+        ("token_id" = u64, Path, description = "Token ID"),
+        ("include" = Option<String>, Query, description = "Set to 'lexicon' to include slim lexicon entry references")
+    ),
+    responses(
+        (status = 200, description = "Token morphological data", body = TokenResponse),
+        (status = 404, description = "Token not found", body = crate::error::ErrorResponse),
+        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+    ),
+    tag = "Text"
+)]
+pub async fn get_token(
+    State(state): State<Arc<AppState>>,
+    Path((slug, token_id)): Path<(String, u64)>,
+    Query(params): Query<TokenParams>,
+) -> Result<Json<TokenResponse>, AppError> {
+    let editions = validate_editions(&slug)?;
+    if editions.len() != 1 {
+        return Err(AppError::BadRequest(
+            "Expected exactly one edition slug".into(),
+        ));
+    }
+    let slug = editions
+        .first()
+        .ok_or_else(|| AppError::BadRequest("No edition specified".into()))?
+        .clone();
+    state
+        .edition_service
+        .validate_existing_editions(&editions)
+        .await?;
+
+    // Artifact path: one binary search into tokidx.bin and a fixed-width row of
+    // feature-value ids, instead of SELECT * plus JSON decoding thirty columns.
+    let from_artifacts = state
+        .artifacts
+        .as_ref()
+        .and_then(|a| a.docs.token(&slug, token_id));
+    let (token_id, surface, lexeme, gloss, features) = if let Some(detail) = from_artifacts {
+        let mut lexeme = None;
+        let mut gloss = None;
+        let mut features = Vec::new();
+        for (key, value) in detail.features {
+            match key.as_str() {
+                "lexeme" => lexeme = Some(value),
+                "gloss" => gloss = Some(value),
+                _ if is_excluded_field(&key) => {}
+                _ => features.push(Feature { key, value }),
+            }
+        }
+        // The database path iterated a JSON object, which serde orders by key.
+        // Feature order is observable in the response, so match it rather than
+        // emit them in the artifact's column order.
+        features.sort_by(|a, b| a.key.cmp(&b.key));
+        (detail.token_id, detail.surface, lexeme, gloss, features)
+    } else if state.artifacts.is_some() {
+        return Err(AppError::NotFound(format!(
+            "Token {} not found in {}",
+            token_id, slug
+        )));
+    } else {
+        fetch_token_from_db(&state, &slug, token_id).await?
+    };
 
     // Optionally fetch lexicon entries by token and by lexeme in parallel
     let (lexicon_entries_by_token, lexicon_entries_by_lexeme) = if params.include.as_deref()

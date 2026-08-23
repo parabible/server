@@ -29,6 +29,20 @@ pub async fn get_note(
     State(state): State<Arc<AppState>>,
     Path((slug, note_id)): Path<(String, String)>,
 ) -> Result<Json<NoteResponse>, AppError> {
+    if let Some(docs) = state.artifacts.as_ref().map(|a| &a.docs) {
+        return match docs.note(&slug, &note_id) {
+            Some(note) => Ok(Json(NoteResponse {
+                note_id,
+                note_type: note.note_type,
+                content_html: note.content_html,
+            })),
+            None => Err(AppError::NotFound(format!(
+                "Note {} not found in {}",
+                note_id, slug
+            ))),
+        };
+    }
+
     let sql = format!(
         r#"
 SELECT

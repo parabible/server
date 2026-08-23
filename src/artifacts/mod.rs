@@ -4,9 +4,11 @@
 //! request: lookups are hash probes into small tables plus slices of mmap'd
 //! arrays, so reference resolution costs microseconds rather than round trips.
 
+pub mod docs;
 pub mod hydrate;
 pub mod range;
 
+pub use docs::DocsIndex;
 pub use hydrate::HydrateIndex;
 pub use range::RangeIndex;
 
@@ -19,6 +21,7 @@ use crate::error::AppError;
 pub struct Artifacts {
     pub range: RangeIndex,
     pub hydrate: HydrateIndex,
+    pub docs: DocsIndex,
     pub schema_version: u32,
 }
 
@@ -52,6 +55,7 @@ impl Artifacts {
         Ok(Self {
             range: RangeIndex::open(dir)?,
             hydrate: HydrateIndex::open(dir)?,
+            docs: DocsIndex::open(dir)?,
             schema_version,
         })
     }

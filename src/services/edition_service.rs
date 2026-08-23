@@ -1,4 +1,7 @@
 use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::artifacts::Artifacts;
 
 use tokio::sync::RwLock;
 
@@ -10,6 +13,7 @@ use crate::models::domain::{Edition, EditionUrl};
 pub struct EditionService {
     db: DbClient,
     cache: RwLock<Option<EditionCache>>,
+    artifacts: Option<Arc<Artifacts>>,
 }
 
 #[derive(Clone)]
@@ -20,9 +24,14 @@ struct EditionCache {
 
 impl EditionService {
     pub fn new(db: DbClient) -> Self {
+        Self::with_artifacts(db, None)
+    }
+
+    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
         Self {
             db,
             cache: RwLock::new(None),
+            artifacts,
         }
     }
 
@@ -94,15 +103,27 @@ impl EditionService {
             }
         }
 
-        // Query DB
-        let query = "SELECT edition_slug, title, shortname, description, language, \
-                     CAST(reading_direction AS String) AS reading_direction, \
-                     license, copyright_holders, url_labels, url_urls, ref_delimiters, spine_edition, \
-                     corpora, has_word_level_data, has_apparatus, has_syntax_data \
-                     FROM textual_editions ORDER BY edition_slug";
-
-        let rows: Vec<TextualEditionRow> = self.db.query_fetch_all(query).await?;
-        let editions: Vec<Edition> = rows.into_iter().map(|row| row.into()).collect();
+        // meta.json holds the same 23 rows the query returns. Deserialising it
+        // through the same row type keeps one definition of the shape.
+        let rows: Vec<TextualEditionRow> = if let Some(artifacts) = &self.artifacts {
+            serde_json::from_value(
+                artifacts
+                    .docs
+                    .meta
+                    .get("textual_editions")
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+            .map_err(|err| {
+                AppError::Internal(format!("meta.json textual_editions unreadable: {err}"))
+            })?
+        } else {
+            self.fetch_editions_from_db().await?
+        };
+        let mut editions: Vec<Edition> = rows.into_iter().map(|row| row.into()).collect();
+        // The query ordered by slug and the response order is observable;
+        // meta.json is in table order.
+        editions.sort_by(|a, b| a.slug.cmp(&b.slug));
         let valid_slugs = editions
             .iter()
             .map(|edition| edition.slug.clone())
@@ -111,14 +132,21 @@ impl EditionService {
             editions,
             valid_slugs,
         };
-
-        // Populate cache
         {
             let mut cache = self.cache.write().await;
             *cache = Some(edition_cache.clone());
         }
+        return Ok(edition_cache);
+    }
 
-        Ok(edition_cache)
+    async fn fetch_editions_from_db(&self) -> Result<Vec<TextualEditionRow>, AppError> {
+        let query = "SELECT edition_slug, title, shortname, description, language, \
+                     CAST(reading_direction AS String) AS reading_direction, \
+                     license, copyright_holders, url_labels, url_urls, ref_delimiters, spine_edition, \
+                     corpora, has_word_level_data, has_apparatus, has_syntax_data \
+                     FROM textual_editions ORDER BY edition_slug";
+
+        self.db.query_fetch_all(query).await.map_err(AppError::from)
     }
 }
 
