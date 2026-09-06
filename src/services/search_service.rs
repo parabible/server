@@ -13,6 +13,7 @@ use crate::db::models::{EditionSlugRow, TraditionOrderingRow};
 use crate::error::AppError;
 use crate::models::reference::{RangeClause as ParsedRangeClause, RangeFilter, ReferenceSelector};
 use crate::models::search::{SearchScope, SearchTerm};
+use crate::services::TextService;
 use parabible_search_index::mapped::MappedIndex;
 use parabible_search_index::{
     RangeClause, RangeReferenceRecord, ScopeKind, SearchIndex, SearchIndexBuilder, SearchQuery,
@@ -154,10 +155,15 @@ impl SearchService {
         Ok((hits, output.total))
     }
 
+    /// Text units selected by a range, over every requested edition.
+    ///
+    /// The search itself runs across all of `editions`, so the range must too;
+    /// resolving it against the primary alone made the result count depend on
+    /// edition order (bible.sblgnt first turned `range=ot` into an empty mask).
+    /// The primary edition still decides ordering and versification, downstream.
     pub async fn range_text_unit_mask(
         &self,
-        primary_edition: &str,
-        order_tradition: &str,
+        editions: &[String],
         range_filter: &RangeFilter,
     ) -> Result<TextUnitMask, AppError> {
         let index = self.index().await?;
@@ -167,33 +173,48 @@ impl SearchService {
             .map(index_range_clause)
             .collect::<Result<Vec<_>, _>>()?;
 
+        let spines: Vec<(&str, &str)> = editions
+            .iter()
+            .map(|edition| {
+                (
+                    edition.as_str(),
+                    TextService::order_tradition_slug_for(edition),
+                )
+            })
+            .collect();
+
         // Resolution belongs to the spine, which already answers exactly this
         // for /v1/text; the search index only has to turn slugs into a mask.
+        // Editions the spine does not know fall back to the index's own
+        // partitions below, and the two masks are unioned.
+        let mut mask = TextUnitMask::default();
+        let mut unspined: Vec<(&str, &str)> = spines.clone();
         if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
-            if spine.has_spine(primary_edition, order_tradition) {
-                let mut ids: Vec<u32> = clauses
-                    .iter()
-                    .flat_map(|clause| {
-                        spine.slug_ids_for_clause(primary_edition, order_tradition, clause)
-                    })
-                    .collect();
-                ids.sort_unstable();
-                ids.dedup();
+            let (spined, rest): (Vec<_>, Vec<_>) = spines
+                .iter()
+                .copied()
+                .partition(|(edition, tradition)| spine.has_spine(edition, tradition));
+            unspined = rest;
+            if !spined.is_empty() {
+                let ids = spine.slug_ids_for_clauses_in(&spined, &clauses);
                 // Both sides index the same slugs.txt, so a mapped index takes
                 // the ids as they are. A database-built index numbers text units
                 // its own way and has to go through the slug.
-                if index.is_mapped() {
-                    return Ok(index.text_unit_mask_from_ids(&ids));
-                }
-                let slugs: Vec<&str> = ids.iter().filter_map(|id| spine.slug_at(*id)).collect();
-                return Ok(index.text_unit_mask(slugs));
+                mask = if index.is_mapped() {
+                    index.text_unit_mask_from_ids(&ids)
+                } else {
+                    let slugs: Vec<&str> = ids.iter().filter_map(|id| spine.slug_at(*id)).collect();
+                    index.text_unit_mask(slugs)
+                };
             }
         }
 
-        let Some(primary_edition_id) = index.edition_id(primary_edition) else {
-            return Ok(TextUnitMask::default());
-        };
-        Ok(index.range_mask(primary_edition_id, order_tradition, &clauses))
+        for (edition, tradition) in unspined {
+            if let Some(edition_id) = index.edition_id(edition) {
+                mask.union_with(index.range_mask(edition_id, tradition, &clauses));
+            }
+        }
+        Ok(mask)
     }
 
     async fn index(&self) -> Result<Arc<SearchIndex>, AppError> {

@@ -146,6 +146,10 @@ pub struct MappedIndex {
     /// scope id. Everything public here speaks slug ids; this is the translation
     /// into the artifacts' numbering. Slugs with no tokens map to `u32::MAX`.
     slug_to_parallel: Vec<u32>,
+
+    /// edition id -> the text units it has tokens in. Lets a range that covers
+    /// an edition entirely be recognised without materialising its tokens.
+    edition_units: Vec<RoaringBitmap>,
 }
 
 impl MappedIndex {
@@ -220,6 +224,7 @@ impl MappedIndex {
             edition_ranges,
             token_count,
             slug_to_parallel: Vec::new(),
+            edition_units: Vec::new(),
         };
 
         if index.tok2unit.len() != index.token_count as usize {
@@ -250,7 +255,39 @@ impl MappedIndex {
             }
             *slot = dense as u32;
         }
+
+        // One pass over tok2unit, a few milliseconds at open, so that
+        // `range=bible` over Bible editions can be seen for the no-op it is.
+        let edition_count = index
+            .edition_ranges
+            .iter()
+            .map(|(id, _, _)| id.0 as usize + 1)
+            .max()
+            .unwrap_or(0);
+        index.edition_units = vec![RoaringBitmap::new(); edition_count];
+        for (id, lo, hi) in &index.edition_ranges {
+            // Tokens of an edition run in reading order, so consecutive ones
+            // mostly share a unit; dropping those repeats leaves a list the size
+            // of the edition's verses to sort rather than of its tokens.
+            let mut units = Vec::with_capacity(32_768);
+            for uuid in *lo..*hi {
+                match index.tok2unit.get(uuid as usize) {
+                    None | Some(0) => {}
+                    Some(unit) if units.last() == Some(&unit) => {}
+                    Some(unit) => units.push(unit),
+                }
+            }
+            units.sort_unstable();
+            units.dedup();
+            index.edition_units[id.0 as usize] =
+                RoaringBitmap::from_sorted_iter(units).unwrap_or_default();
+        }
         Ok(index)
+    }
+
+    /// Text units an edition has tokens in.
+    pub fn edition_text_units(&self, id: EditionId) -> Option<&RoaringBitmap> {
+        self.edition_units.get(id.0 as usize)
     }
 
     pub fn token_count(&self) -> u32 {

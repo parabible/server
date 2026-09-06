@@ -109,6 +109,27 @@ impl TextUnitMask {
     pub fn is_empty(&self) -> bool {
         self.bitmap.is_empty()
     }
+
+    /// Widen this mask to cover `other` as well. A cached token bitmap survives
+    /// only when both sides carry one; otherwise the search recomputes it from
+    /// the text units, which is what it does for a spine-built mask anyway.
+    pub fn union_with(&mut self, other: TextUnitMask) {
+        if self.bitmap.is_empty() {
+            *self = other;
+            return;
+        }
+        if other.bitmap.is_empty() {
+            return;
+        }
+        self.bitmap |= other.bitmap;
+        self.token_bitmap = match (self.token_bitmap.take(), other.token_bitmap) {
+            (Some(mut mine), Some(theirs)) => {
+                mine |= theirs;
+                Some(mine)
+            }
+            _ => None,
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,10 +656,15 @@ impl SearchIndex {
     /// index, where those ids *are* the text unit ids -- every compiled artifact
     /// shares that one dictionary.
     pub fn text_unit_mask_from_ids(&self, ids: &[u32]) -> TextUnitMask {
-        let mut bitmap = RoaringBitmap::new();
-        for id in ids {
-            bitmap.insert(*id);
-        }
+        // The spine hands ids over sorted and distinct, which lets roaring fill
+        // containers in bulk; anything else takes the one-at-a-time path.
+        let bitmap = RoaringBitmap::from_sorted_iter(ids.iter().copied()).unwrap_or_else(|_| {
+            let mut bitmap = RoaringBitmap::new();
+            for id in ids {
+                bitmap.insert(*id);
+            }
+            bitmap
+        });
         TextUnitMask {
             bitmap,
             token_bitmap: None,
@@ -701,10 +727,19 @@ impl SearchIndex {
             return SearchOutput::default();
         }
 
-        let range_token_mask = query
-            .range
-            .as_ref()
-            .map(|range| self.token_mask_for_text_units(range));
+        // A range that keeps every token of the requested editions restricts
+        // nothing, so it should cost nothing: `range=bible` over Bible editions,
+        // `range=ot` over Hebrew ones. Otherwise the range would be materialised
+        // as tokens and projected onto the scope, work that scales with the range
+        // rather than with the answer.
+        let range_token_mask = match query.range.as_ref() {
+            None => None,
+            Some(range) if self.range_covers_editions(&query.editions, range) => None,
+            Some(range) => {
+                let mask = self.token_mask_for_text_units(range);
+                (!edition_mask.is_subset(&mask)).then_some(mask)
+            }
+        };
         let term_bitmaps = query
             .terms
             .iter()
@@ -734,8 +769,27 @@ impl SearchIndex {
         }
 
         let mut candidate_scopes = candidate_scopes.unwrap_or_default();
-        if let Some(range_tokens) = &range_token_mask {
-            candidate_scopes &= &self.project_to_scope(range_tokens, query.scope);
+        if range_token_mask.is_some() {
+            // Candidates from the feature->scope postings are not range-aware,
+            // and the verifiers below only enforce the range through the term
+            // bitmaps, so narrow the candidates first. A parallel scope *is* its
+            // text unit, so the range already is the projection. Elsewhere the
+            // term bitmaps are already cut to the range, and any scope that
+            // matches has an in-range token of every positive term, so the
+            // smallest positive term is a projection that is both cheaper than
+            // the range's own tokens and at least as tight.
+            let in_range = match (query.scope, query.range.as_ref()) {
+                (ScopeKind::Parallel, Some(range)) => Cow::Borrowed(&range.bitmap),
+                _ => {
+                    let smallest = positive_groups
+                        .iter()
+                        .map(|group| &term_bitmaps[group.term_index])
+                        .min_by_key(|bitmap| bitmap.len())
+                        .expect("positive_groups is non-empty");
+                    Cow::Owned(self.project_to_scope(smallest, query.scope))
+                }
+            };
+            candidate_scopes &= in_range.as_ref();
         }
         self.remove_inverted_scopes(
             query.scope,
@@ -978,6 +1032,21 @@ impl SearchIndex {
             }
         }
         mask
+    }
+
+    /// True when every text unit the editions have tokens in lies inside the
+    /// range, i.e. the range cannot exclude anything. Only the mapped index knows
+    /// its editions' text units up front; the builder-backed one answers false
+    /// and lets the caller fall back to comparing token masks.
+    fn range_covers_editions(&self, editions: &[EditionId], range: &TextUnitMask) -> bool {
+        let Some(mapped) = &self.mapped else {
+            return false;
+        };
+        editions.iter().all(|edition| {
+            mapped
+                .edition_text_units(*edition)
+                .is_some_and(|units| units.is_subset(&range.bitmap))
+        })
     }
 
     fn token_mask_for_text_units(&self, mask: &TextUnitMask) -> RoaringBitmap {

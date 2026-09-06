@@ -5,6 +5,7 @@ use axum::{
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 use utoipa::IntoParams;
 
 use crate::api::state::AppState;
@@ -12,7 +13,6 @@ use crate::error::AppError;
 use crate::models::domain::SearchResponse;
 use crate::models::reference::parse_range_filter;
 use crate::models::search::{parse_search_terms, SearchScope};
-use crate::services::TextService;
 use crate::validation::{validate_editions, validate_pagination};
 
 #[derive(Deserialize, IntoParams)]
@@ -81,13 +81,18 @@ pub async fn search(
 
     let range = match &range_filter {
         Some(filter) => {
-            let order_tradition = TextService::order_tradition_slug_for(primary_edition);
-            Some(
-                state
-                    .search_service
-                    .range_text_unit_mask(primary_edition, order_tradition, filter)
-                    .await?,
-            )
+            let started = Instant::now();
+            let mask = state
+                .search_service
+                .range_text_unit_mask(&editions, filter)
+                .await?;
+            tracing::debug!(
+                event = "search_range_mask",
+                edition_count = editions.len(),
+                elapsed_us = started.elapsed().as_micros(),
+                "Resolved search range"
+            );
+            Some(mask)
         }
         None => None,
     };

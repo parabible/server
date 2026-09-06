@@ -61,6 +61,55 @@ pub struct RangeIndex {
     refs: Vec<Vec<String>>,
     corpora: Vec<String>,
     slugs: Vec<String>,
+    /// `(edition, tradition)` -> one slug bitset per corpus id.
+    corpus_slugs: HashMap<(String, String), Vec<SlugSet>>,
+}
+
+/// Fixed-width bitset over slug ids. The dictionary is ~39.5k entries, so a set
+/// is ~5 KB, a union is ~600 word ORs, and membership needs no sort or dedup.
+#[derive(Debug, Clone)]
+struct SlugSet {
+    words: Vec<u64>,
+}
+
+impl SlugSet {
+    fn new(capacity: usize) -> Self {
+        Self {
+            words: vec![0; capacity.div_ceil(64)],
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, id: u32) {
+        let word = (id / 64) as usize;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1u64 << (id % 64);
+    }
+
+    fn union_with(&mut self, other: &SlugSet) {
+        if other.words.len() > self.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (mine, theirs) in self.words.iter_mut().zip(&other.words) {
+            *mine |= *theirs;
+        }
+    }
+
+    /// Set ids in ascending order.
+    fn ids(&self) -> Vec<u32> {
+        let mut ids = Vec::with_capacity(self.words.iter().map(|w| w.count_ones() as usize).sum());
+        for (index, word) in self.words.iter().enumerate() {
+            let mut bits = *word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros();
+                ids.push(index as u32 * 64 + bit);
+                bits &= bits - 1;
+            }
+        }
+        ids
+    }
 }
 
 fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
@@ -156,11 +205,18 @@ impl RangeIndex {
             .collect();
 
         let slug_lines = read_lines(dir, "slugs.txt")?;
+        let corpora = read_lines(dir, "corpora.txt")?;
+
+        let rows = mmap(dir, "spine.rows")?;
+        let csr = mmap(dir, "spine.csr")?;
+        let off = mmap(dir, "spine.off")?;
+        let corpus_slugs =
+            Self::build_corpus_slugs(&rows, &off, &csr, &meta, corpora.len(), slug_lines.len());
 
         Ok(Self {
-            rows: mmap(dir, "spine.rows")?,
-            csr: mmap(dir, "spine.csr")?,
-            off: mmap(dir, "spine.off")?,
+            rows,
+            csr,
+            off,
             meta,
             refpos: mmap(dir, "refpos.bin")?,
             slug2pos: mmap(dir, "slug2pos.bin")?,
@@ -169,7 +225,8 @@ impl RangeIndex {
             ref_ids,
             prefix,
             refs,
-            corpora: read_lines(dir, "corpora.txt")?,
+            corpora,
+            corpus_slugs,
             slug_ids: slug_lines
                 .iter()
                 .enumerate()
@@ -364,7 +421,14 @@ impl RangeIndex {
             .collect()
     }
 
-    /// Text unit slugs selected by one search range clause.
+    /// Text unit slugs selected by search range clauses, unioned over several
+    /// `(edition, tradition)` spines.
+    ///
+    /// A search runs over every requested edition, so its range has to as well:
+    /// resolving `range=ot` against bible.sblgnt alone yields nothing, and the
+    /// search then answers zero for a query that has 395 hits once the editions
+    /// are reordered. The primary edition keeps its role for ordering and
+    /// versification only.
     ///
     /// Search scopes by *label*, not by position: `range=MAT 5` means the verses
     /// an edition calls Matthew 5, wherever the tradition happens to read them.
@@ -372,23 +436,100 @@ impl RangeIndex {
     /// it matters more here -- a positional window would silently widen a search.
     /// Ids index `slugs.txt`, the dictionary every compiled artifact shares, so
     /// the search index can take them directly rather than round-tripping through
-    /// strings and a hash lookup per slug.
-    pub fn slug_ids_for_clause(
+    /// strings and a hash lookup per slug. They come back sorted and distinct.
+    ///
+    /// Cost model, since a wide edition list multiplies whatever is per spine:
+    /// a corpus clause is an OR of the per-spine bitsets built at open, a label
+    /// clause decides each of the ~41k labels once and then walks each spine's
+    /// rows, and every clause accumulates into one bitset over the slug ids so
+    /// nothing is sorted or deduplicated afterwards.
+    pub fn slug_ids_for_clauses_in(
         &self,
-        edition: &str,
-        tradition: &str,
-        clause: &SearchRangeClause,
+        spines: &[(&str, &str)],
+        clauses: &[SearchRangeClause],
     ) -> Vec<u32> {
-        let Some(len) = self.spine_len(edition, tradition) else {
-            return Vec::new();
-        };
+        let mut selected = SlugSet::new(self.slugs.len());
+        for clause in clauses {
+            self.select_clause_into(spines, clause, &mut selected);
+        }
+        selected.ids()
+    }
+
+    fn select_clause_into(
+        &self,
+        spines: &[(&str, &str)],
+        clause: &SearchRangeClause,
+        selected: &mut SlugSet,
+    ) {
+        // A corpus clause never looks at a row: each spine's corpus membership
+        // was folded into a bitset when the artifacts were opened.
+        if let SearchRangeClause::Corpus { corpus_ids } = clause {
+            let wanted: Vec<usize> = self
+                .corpora
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| corpus_ids.contains(name))
+                .map(|(id, _)| id)
+                .collect();
+            for (edition, tradition) in spines {
+                let Some(sets) = self
+                    .corpus_slugs
+                    .get(&(edition.to_string(), tradition.to_string()))
+                else {
+                    continue;
+                };
+                for corpus in &wanted {
+                    if let Some(set) = sets.get(*corpus) {
+                        selected.union_with(set);
+                    }
+                }
+            }
+            return;
+        }
+
+        // A verse range is bounded by verse_id, matching how /v1/text resolves
+        // one: an edition's label order and its reading order can disagree.
+        if let SearchRangeClause::VerseRange {
+            start_references,
+            end_references,
+        } = clause
+        {
+            for (edition, tradition) in spines {
+                let start = self.first_position_of_any(edition, tradition, start_references);
+                let end = self.first_position_of_any(edition, tradition, end_references);
+                let (Some(start), Some(end)) = (start, end) else {
+                    continue;
+                };
+                let (Some(start_id), Some(end_id)) = (
+                    self.verse_id_at(edition, tradition, start),
+                    self.verse_id_at(edition, tradition, end),
+                ) else {
+                    continue;
+                };
+                if start_id > end_id {
+                    continue;
+                }
+                for pos in self.positions_with_verse_id_between(edition, tradition, start_id, end_id)
+                {
+                    let Some(verse) = self.verse_at(edition, tradition, pos) else {
+                        continue;
+                    };
+                    for slug in &verse.text_unit_slugs {
+                        if let Some(id) = self.slug_ids.get(slug) {
+                            selected.insert(*id);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         // Decide once per distinct label rather than once per spine position.
-        // There are ~41k labels against 1.47M positions, and matching positionally
+        // There are ~41k labels against ~2M positions, and matching positionally
         // would mean materialising a reference and a slug list for every one --
         // which is what made `range=ot` twice the cost of the whole query.
         let matches_reference = |reference: &[String]| -> bool {
             match clause {
-                SearchRangeClause::Corpus { .. } => false,
                 SearchRangeClause::Book { book_tokens } => reference
                     .first()
                     .is_some_and(|book| book_tokens.contains(book)),
@@ -418,107 +559,118 @@ impl RangeIndex {
                 SearchRangeClause::Exact { references } => {
                     references.iter().any(|candidate| candidate == reference)
                 }
-                SearchRangeClause::VerseRange { .. } => false,
+                SearchRangeClause::Corpus { .. } | SearchRangeClause::VerseRange { .. } => false,
             }
         };
+        let matching_refs: Vec<bool> = self
+            .refs
+            .iter()
+            .map(|reference| matches_reference(reference))
+            .collect();
 
-        // A corpus clause is answered by the corpus byte in the row, with no
-        // reference comparison at all.
-        let wanted_corpora: Vec<u8> = match clause {
-            SearchRangeClause::Corpus { corpus_ids } => self
-                .corpora
-                .iter()
-                .enumerate()
-                .filter(|(_, name)| corpus_ids.contains(name))
-                .map(|(id, _)| id as u8)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let by_corpus = matches!(clause, SearchRangeClause::Corpus { .. });
-
-        let matching_refs: Vec<bool> = if by_corpus {
-            Vec::new()
-        } else {
-            self.refs
-                .iter()
-                .map(|reference| matches_reference(reference))
-                .collect()
-        };
-
-        // A verse range is bounded by verse_id, matching how /v1/text resolves
-        // one: an edition's label order and its reading order can disagree.
-        if let SearchRangeClause::VerseRange {
-            start_references,
-            end_references,
-        } = clause
-        {
-            let start = self.first_position_of_any(edition, tradition, start_references);
-            let end = self.first_position_of_any(edition, tradition, end_references);
-            let (Some(start), Some(end)) = (start, end) else {
-                return Vec::new();
-            };
-            let (Some(start_id), Some(end_id)) = (
-                self.verse_id_at(edition, tradition, start),
-                self.verse_id_at(edition, tradition, end),
-            ) else {
-                return Vec::new();
-            };
-            if start_id > end_id {
-                return Vec::new();
+        // Every label clause names its books, and the prefix table knows the
+        // first and last position each book occupies in a spine. Walking only
+        // those spans turns a 31k-row pass per edition into one over a book.
+        let book_tokens: Vec<&String> = match clause {
+            SearchRangeClause::Book { book_tokens }
+            | SearchRangeClause::ChapterRange { book_tokens, .. }
+            | SearchRangeClause::ChapterLabel { book_tokens, .. } => book_tokens.iter().collect(),
+            SearchRangeClause::Exact { references } => {
+                references.iter().filter_map(|reference| reference.first()).collect()
             }
-            let mut slugs: Vec<u32> = self
-                .positions_with_verse_id_between(edition, tradition, start_id, end_id)
-                .into_iter()
-                .filter_map(|pos| self.verse_at(edition, tradition, pos))
-                .flat_map(|verse| verse.text_unit_slugs)
-                .filter_map(|slug| self.slug_ids.get(&slug).copied())
+            SearchRangeClause::Corpus { .. } | SearchRangeClause::VerseRange { .. } => Vec::new(),
+        };
+
+        let off = Self::u32s(&self.off);
+        let csr = Self::u32s(&self.csr);
+        for (edition, tradition) in spines {
+            let Some(meta) = self
+                .meta
+                .get(&(edition.to_string(), tradition.to_string()))
+            else {
+                continue;
+            };
+            let mut spans: Vec<(usize, usize)> = book_tokens
+                .iter()
+                .filter_map(|book| {
+                    self.prefix_span(edition, tradition, std::slice::from_ref(*book))
+                })
+                .map(|(first, last)| (first as usize, (last as usize + 1).min(meta.len)))
                 .collect();
-            slugs.sort_unstable();
-            slugs.dedup();
-            return slugs;
-        }
-
-        let Some(meta) = self
-            .meta
-            .get(&(edition.to_string(), tradition.to_string()))
-        else {
-            return Vec::new();
-        };
-        let mut slug_ids: Vec<u32> = Vec::new();
-        for pos in 0..len {
-            let base = (meta.row_base + pos) * ROW_BYTES;
-            let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
-                continue;
-            };
-            let hit = if by_corpus {
-                wanted_corpora.contains(&rec[13])
-            } else {
+            spans.sort_unstable();
+            spans.dedup();
+            for pos in spans.into_iter().flat_map(|(first, end)| first..end) {
+                let base = (meta.row_base + pos) * ROW_BYTES;
+                let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
+                    continue;
+                };
                 let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
-                matching_refs.get(ref_id).copied().unwrap_or(false)
-            };
-            if !hit {
-                continue;
-            }
-            let off = Self::u32s(&self.off);
-            let csr = Self::u32s(&self.csr);
-            let (Some(start), Some(end)) = (
-                off.get(meta.off_base + pos).copied(),
-                off.get(meta.off_base + pos + 1).copied(),
-            ) else {
-                continue;
-            };
-            if let Some(ids) =
-                csr.get(meta.csr_base + start as usize..meta.csr_base + end as usize)
-            {
-                slug_ids.extend_from_slice(ids);
+                if !matching_refs.get(ref_id).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (Some(start), Some(end)) = (
+                    off.get(meta.off_base + pos).copied(),
+                    off.get(meta.off_base + pos + 1).copied(),
+                ) else {
+                    continue;
+                };
+                if let Some(ids) =
+                    csr.get(meta.csr_base + start as usize..meta.csr_base + end as usize)
+                {
+                    for id in ids {
+                        selected.insert(*id);
+                    }
+                }
             }
         }
-        slug_ids.sort_unstable();
-        slug_ids.dedup();
-        slug_ids
     }
 
-    /// Slug for an id from `slug_ids_for_clause`.
+    /// One bitset of slug ids per corpus for every spine, so a corpus range is
+    /// answered without touching the rows. 69 spines by four corpora over 39.5k
+    /// slugs is about 1.4 MB.
+    fn build_corpus_slugs(
+        rows: &Mmap,
+        off: &Mmap,
+        csr: &Mmap,
+        meta: &HashMap<(String, String), SpineMeta>,
+        corpus_count: usize,
+        slug_count: usize,
+    ) -> HashMap<(String, String), Vec<SlugSet>> {
+        let off = Self::u32s(off);
+        let csr = Self::u32s(csr);
+        meta.iter()
+            .map(|(key, meta)| {
+                let mut sets: Vec<SlugSet> = (0..corpus_count)
+                    .map(|_| SlugSet::new(slug_count))
+                    .collect();
+                for pos in 0..meta.len {
+                    let base = (meta.row_base + pos) * ROW_BYTES;
+                    let Some(rec) = rows.get(base..base + ROW_BYTES) else {
+                        continue;
+                    };
+                    let Some(set) = sets.get_mut(rec[13] as usize) else {
+                        continue;
+                    };
+                    let (Some(start), Some(end)) = (
+                        off.get(meta.off_base + pos).copied(),
+                        off.get(meta.off_base + pos + 1).copied(),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(ids) =
+                        csr.get(meta.csr_base + start as usize..meta.csr_base + end as usize)
+                    {
+                        for id in ids {
+                            set.insert(*id);
+                        }
+                    }
+                }
+                (key.clone(), sets)
+            })
+            .collect()
+    }
+
+    /// Slug for an id from `slug_ids_for_clauses_in`.
     pub fn slug_at(&self, id: u32) -> Option<&str> {
         self.slugs.get(id as usize).map(String::as_str)
     }

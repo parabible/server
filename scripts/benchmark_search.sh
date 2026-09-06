@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Benchmark search API performance across common, broad, empty, and pathological cases.
 
-API_BASE="${API_BASE:-http://localhost:3001}"
+API_BASE="${API_BASE:-http://localhost:3000}"
 ITERATIONS="${ITERATIONS:-5}"
 WARMUPS="${WARMUPS:-1}"
 PAGE="${PAGE:-0}"
@@ -75,6 +75,16 @@ declare -a TESTS=(
     "wide|wide_hebrew_parallel_all_bible_editions|$BIBLE_WIDE_EDITIONS|t.0.features.lexeme=דבר&scope=parallel&range=bible"
     "wide|wide_greek_sentence_all_greek_editions|$GREEK_WIDE_EDITIONS|t.0.features.part_of_speech=verb&t.1.features.part_of_speech=noun&scope=sentence&range=bible"
     "wide|wide_lxx_dc_with_english_display|bible.rahlfs_lxx,bible.brenton,bible.net|t.0.features.lexeme=λόγος&scope=parallel&range=dc"
+
+    # Edition order must not change what a range selects: the range is resolved
+    # over every requested edition, and the primary edition only decides ordering
+    # and versification. These pairs must report the same total_results.
+    "ordering|ot_range_nt_primary_parallel|bible.sblgnt,bible.net,bible.bhsa|t.0.features.lexeme=שָׁמַיִם&scope=parallel&range=ot"
+    "ordering|ot_range_ot_primary_parallel|bible.bhsa,bible.net,bible.sblgnt|t.0.features.lexeme=שָׁמַיִם&scope=parallel&range=ot"
+    "ordering|nt_range_ot_primary_parallel|bible.bhsa,bible.net,bible.sblgnt|t.0.features.lexeme=λόγος&scope=parallel&range=nt"
+    "ordering|nt_range_nt_primary_parallel|bible.sblgnt,bible.net,bible.bhsa|t.0.features.lexeme=λόγος&scope=parallel&range=nt"
+    "ordering|bible_range_nt_primary_greek_wide|$GREEK_WIDE_EDITIONS|t.0.features.lexeme=λόγος&scope=parallel&range=bible"
+    "ordering|bible_range_lxx_primary_greek_wide|bible.rahlfs_lxx,bible.brenton,bible.sblgnt,bible.net,bible.bsb,bible.ult|t.0.features.lexeme=λόγος&scope=parallel&range=bible"
 
     # Valid requests that should usually produce empty result sets.
     "expected_empty|greek_lexeme_in_hebrew_editions|$HEBREW_WIDE_EDITIONS|t.0.features.lexeme=λόγος&scope=verse&range=ot"
