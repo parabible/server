@@ -443,6 +443,27 @@ impl TextService {
         let mut display_verses = self
             .fetch_display_verses(editions, order_tradition, first_driver_slot, upper_bound)
             .await?;
+
+        // The window runs to the driver's *next* slot so that material the driver
+        // lacks -- an extra verse partway through the chapter -- still appears.
+        // Past the driver's last slot that is too generous: whatever sits in the
+        // gap belongs to no requested verse. bible.bhsa ends Psalms at 150:6 and
+        // the LXX editions carry Psalm 151 in the gap before Proverbs, so a
+        // request for PSA 150 returned all seven verses of 151 attached to the
+        // last row. Keep only what the driver's last verse still names.
+        let tail_chapter: Option<Vec<String>> = driver_verses
+            .last()
+            .map(|verse| verse.verse_reference.iter().take(2).cloned().collect());
+        if let Some(tail_chapter) = tail_chapter {
+            display_verses.retain(|verse| {
+                if verse.slot() <= last_driver_slot {
+                    return true;
+                }
+                verse.verse_reference.len() >= tail_chapter.len()
+                    && verse.verse_reference[..tail_chapter.len()] == tail_chapter[..]
+            });
+        }
+
         display_verses.extend(overlap_verses);
         display_verses = dedupe_verses_by_tradition(display_verses, order_tradition);
         display_verses.sort_by(|left, right| {
