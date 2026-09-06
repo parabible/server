@@ -43,6 +43,10 @@ pub struct SearchHit {
     pub text_unit_slugs: Vec<String>,
     /// Edition-qualified token IDs that matched positive search terms.
     pub hot_token_keys: Vec<String>,
+    /// Editions that contributed at least one hot token, in first-seen order.
+    /// Lets the API say where a match came from when that edition is not
+    /// among the display editions.
+    pub matched_editions: Vec<String>,
     /// Edition-qualified token IDs in the same scope as matches.
     pub warm_token_keys: Vec<String>,
 }
@@ -142,10 +146,20 @@ impl SearchService {
                             .map(str::to_string)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                let mut matched_editions: Vec<String> = Vec::new();
+                for key in &hit.hot_token_keys {
+                    let edition = index.edition_slug(key.edition).ok_or_else(|| {
+                        AppError::Internal("Search index returned an unknown token edition".into())
+                    })?;
+                    if !matched_editions.iter().any(|e| e == edition) {
+                        matched_editions.push(edition.to_string());
+                    }
+                }
                 Ok(SearchHit {
                     search_edition,
                     display_ref: Vec::new(),
                     text_unit_slugs,
+                    matched_editions,
                     hot_token_keys: format_token_keys(index.as_ref(), &hit.hot_token_keys)?,
                     warm_token_keys: format_token_keys(index.as_ref(), &hit.warm_token_keys)?,
                 })

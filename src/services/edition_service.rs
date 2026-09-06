@@ -94,6 +94,18 @@ impl EditionService {
         Ok(self.get_cache().await?.editions)
     }
 
+    /// Every edition that carries tokens, i.e. every edition a search can
+    /// match in. `searchEditions=all` expands to this list.
+    pub async fn word_level_edition_slugs(&self) -> Result<Vec<String>, AppError> {
+        Ok(self
+            .get_all_editions()
+            .await?
+            .into_iter()
+            .filter(|e| e.has_word_level_data)
+            .map(|e| e.slug)
+            .collect())
+    }
+
     async fn get_cache(&self) -> Result<EditionCache, AppError> {
         // Check cache
         {

@@ -19,6 +19,16 @@ use crate::validation::{validate_editions, validate_pagination};
 pub struct SearchParams {
     #[param(example = "bible.sblgnt")]
     pub editions: String,
+    /// Editions to search in. Defaults to `editions`. `all` searches every
+    /// edition with word-level data; a comma-separated list searches exactly
+    /// those. `editions` still decides what is displayed and how results are
+    /// ordered, so a match from an undisplayed edition comes back as a row
+    /// with no highlights and its source named in `hidden_match_editions`.
+    #[param(example = "all")]
+    #[serde(default)]
+    #[serde(rename = "searchEditions")]
+    #[param(rename = "searchEditions")]
+    pub search_editions: Option<String>,
     #[param(example = "nt")]
     #[serde(default)]
     pub range: Option<String>,
@@ -64,6 +74,39 @@ pub async fn search(
         .first()
         .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
 
+    // Display editions lead the search set so that, when two editions tie on
+    // position, the displayed one is the row's search_edition.
+    let search_editions: Vec<String> = match params.search_editions.as_deref().map(str::trim) {
+        None | Some("") => editions.clone(),
+        Some(spec) if spec.eq_ignore_ascii_case("all") => {
+            let mut set = editions.clone();
+            for slug in state.edition_service.word_level_edition_slugs().await? {
+                if !set.contains(&slug) {
+                    set.push(slug);
+                }
+            }
+            set
+        }
+        Some(spec) => {
+            let listed = validate_editions(spec)?;
+            state
+                .edition_service
+                .validate_existing_editions(&listed)
+                .await?;
+            let mut set: Vec<String> = editions
+                .iter()
+                .filter(|e| listed.contains(e))
+                .cloned()
+                .collect();
+            for slug in listed {
+                if !set.contains(&slug) {
+                    set.push(slug);
+                }
+            }
+            set
+        }
+    };
+
     let range_filter = match &params.range {
         Some(range) => Some(parse_range_filter(range)?),
         None => None,
@@ -84,11 +127,11 @@ pub async fn search(
             let started = Instant::now();
             let mask = state
                 .search_service
-                .range_text_unit_mask(&editions, filter)
+                .range_text_unit_mask(&search_editions, filter)
                 .await?;
             tracing::debug!(
                 event = "search_range_mask",
-                edition_count = editions.len(),
+                edition_count = search_editions.len(),
                 elapsed_us = started.elapsed().as_micros(),
                 "Resolved search range"
             );
@@ -102,7 +145,7 @@ pub async fn search(
         .search(
             params.scope,
             terms,
-            &editions,
+            &search_editions,
             primary_edition,
             range,
             page,
@@ -118,6 +161,7 @@ pub async fn search(
     tracing::info!(
         event = "search",
         editions = ?editions,
+        search_editions = ?search_editions,
         primary_edition = %primary_edition,
         scope = ?params.scope,
         term_count = term_count,

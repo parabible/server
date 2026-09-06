@@ -566,16 +566,33 @@ impl TextService {
                 .flat_map(|hit| hit.text_unit_slugs.iter().cloned()),
         );
 
+        // Editions that matched but are not displayed still need a verse
+        // reference: when no display edition covers the hit (Tobit with the NET
+        // as primary, say) the matched edition's own reference labels the row.
+        let hidden_match_editions: Vec<String> = hits
+            .iter()
+            .flat_map(|hit| hit.matched_editions.iter())
+            .filter(|edition| !editions.contains(edition))
+            .fold(Vec::new(), |mut acc, edition| {
+                if !acc.contains(edition) {
+                    acc.push(edition.clone());
+                }
+                acc
+            });
+        let mut ref_editions: Vec<String> = editions.to_vec();
+        ref_editions.extend(hidden_match_editions.iter().cloned());
+
         // Fetch ref_lookup rows for all display editions that overlap with hit slugs
         let order_tradition = Self::order_tradition_slug_for(primary_edition);
         let display_refs = self
-            .fetch_display_refs_by_slugs(editions, order_tradition, &all_hit_slugs)
+            .fetch_display_refs_by_slugs(&ref_editions, order_tradition, &all_hit_slugs)
             .await?;
 
         // Fetch text_unit content for all slugs across all display editions
         let all_display_slugs: Vec<String> = unique_slugs(
             display_refs
                 .iter()
+                .filter(|dr| editions.contains(&dr.textual_edition_slug))
                 .flat_map(|dr| dr.text_unit_slugs.iter().cloned()),
         );
         let text_units = self.fetch_text_units(editions, &all_display_slugs).await?;
@@ -608,19 +625,33 @@ impl TextService {
 
             // display_ref comes directly from the search query (search edition's verse_reference)
             let display_ref = if hit.display_ref.is_empty() {
-                // Fallback: try to derive from display refs
-                hit_display_refs
+                // Fallback: the primary edition's reference, then any other
+                // display edition's, then a matched-but-undisplayed edition's.
+                // `ref_editions` is already in that priority order.
+                ref_editions
                     .iter()
-                    .find(|dr| dr.textual_edition_slug == primary_edition)
-                    .map(|dr| dr.verse_reference.clone())
+                    .find_map(|edition| {
+                        hit_display_refs
+                            .iter()
+                            .find(|dr| dr.textual_edition_slug == *edition)
+                            .map(|dr| dr.verse_reference.clone())
+                    })
                     .unwrap_or_default()
             } else {
                 hit.display_ref.clone()
             };
 
+            let hidden_match_editions: Vec<String> = hit
+                .matched_editions
+                .iter()
+                .filter(|edition| !editions.contains(edition))
+                .cloned()
+                .collect();
+
             rows.push(SearchResultRow {
                 display_ref,
                 search_edition: hit.search_edition.clone(),
+                hidden_match_editions,
                 editions: editions_content,
             });
         }

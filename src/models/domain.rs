@@ -230,6 +230,11 @@ pub struct SearchResultRow {
     pub display_ref: Vec<String>,
     /// Which edition produced the matching token IDs
     pub search_edition: String,
+    /// Editions whose tokens matched but which are not among the display
+    /// editions. Only present when `searchEditions` widened the search past
+    /// `editions`; the client uses it to explain a row with no highlights.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_match_editions: Vec<String>,
     /// Text content from each requested edition
     pub editions: Vec<EditionContent>,
 }

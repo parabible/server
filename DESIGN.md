@@ -171,6 +171,23 @@ Example:
 ?t.0.features.part_of_speech=noun&t.0.features.case=nom&t.1.features.part_of_speech=verb&t.1.features.tense=aor
 ```
 
+### 4.5 Search Scope vs. Display Editions
+
+`/v1/search` separates where a search runs from what it shows:
+
+| Parameter | Role |
+|-----------|------|
+| `editions` | Display editions. Hydrate the result rows; the first one orders and versifies them. |
+| `searchEditions` | Editions to match in. Defaults to `editions`. `all` means every edition with word-level data; a comma-separated list means exactly those. |
+| `range` | Corpora (`ot`, `nt`, `dc`, `af`, `bible`), books, or passages, comma-separated. Resolved over the search editions and unioned, so edition order never changes totals. |
+
+A match from an edition that is searched but not displayed comes back as a row
+whose displayed editions carry no highlights, with the source named in
+`hidden_match_editions`. If no display edition covers the verse at all (Tobit
+with the NET as primary), the row's `display_ref` falls back to the matched
+edition's reference and `editions` is empty; the client explains the gap and
+offers to show the matching edition or to search only displayed editions.
+
 ## 5. Query Patterns
 
 ### 5.1 Skeleton/Driver Pattern (Parallel Text)

@@ -86,6 +86,17 @@ declare -a TESTS=(
     "ordering|bible_range_nt_primary_greek_wide|$GREEK_WIDE_EDITIONS|t.0.features.lexeme=λόγος&scope=parallel&range=bible"
     "ordering|bible_range_lxx_primary_greek_wide|bible.rahlfs_lxx,bible.brenton,bible.sblgnt,bible.net,bible.bsb,bible.ult|t.0.features.lexeme=λόγος&scope=parallel&range=bible"
 
+    # searchEditions widens the search past the display editions. Display
+    # editions still order and hydrate; matches from undisplayed editions
+    # arrive as rows with no highlights and hidden_match_editions set.
+    "search_editions|all_greek_lexeme_english_hebrew_display|bible.net,bible.bhsa|t.0.features.lexeme=λόγος&scope=verse&searchEditions=all"
+    "search_editions|all_parallel_hidden_lxx_matches|bible.net,bible.sblgnt|t.0.features.lexeme=λόγος&scope=parallel&searchEditions=all"
+    "search_editions|all_dc_rows_no_display_edition_covers|bible.net|t.0.features.lexeme=λόγος&scope=verse&range=dc&searchEditions=all"
+    "search_editions|explicit_lxx_only_english_display|bible.net|t.0.features.lexeme=λόγος&scope=verse&searchEditions=bible.rahlfs_lxx"
+    # Same total and payload as baseline/greek_verse_lexeme_nt: nothing but
+    # bible.sblgnt has NT tokens, so widening changes nothing.
+    "search_editions|all_matches_selected_when_nothing_else_covers|bible.sblgnt|t.0.features.lexeme=λόγος&scope=verse&range=nt&searchEditions=all"
+
     # Valid requests that should usually produce empty result sets.
     "expected_empty|greek_lexeme_in_hebrew_editions|$HEBREW_WIDE_EDITIONS|t.0.features.lexeme=λόγος&scope=verse&range=ot"
     "expected_empty|hebrew_lexeme_in_nt_editions|bible.sblgnt,bible.net|t.0.features.lexeme=דבר&scope=parallel&range=nt"
