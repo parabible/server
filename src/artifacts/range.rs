@@ -728,15 +728,22 @@ impl RangeIndex {
             .collect()
     }
 
-    /// Every (book token, chapter label) with the lowest verse_id that carries
-    /// it, ordered by book then that verse_id. Drives `/v1/corpora`, which the
-    /// SQL got by grouping the whole of `ref_lookup`.
+    /// Every (edition, book token, chapter label) with the lowest verse_id in
+    /// that edition which carries it, ordered by edition, book, then that
+    /// verse_id. Drives `/v1/corpora`, which the SQL got by grouping the whole
+    /// of `ref_lookup`.
+    ///
+    /// verse_id is only meaningful within one edition -- bible.brenton reaches
+    /// SIR 1:1 at 24131 while bible.rahlfs_lxx, which carries more deuterocanon,
+    /// reaches its Sirach prologue at 24264 -- so the rows are keyed per edition
+    /// and the caller merges the per-edition label orders. Taking the minimum
+    /// across editions put the prologue between Sirach 6 and 7.
     ///
     /// Walks every spine: the same verse appears once per tradition, but `min`
     /// is idempotent so the aggregate is unchanged. Called once and cached.
-    pub fn book_chapters(&self) -> Vec<(String, String, u32)> {
-        let mut min_verse: HashMap<(&str, &str), u32> = HashMap::new();
-        for meta in self.meta.values() {
+    pub fn book_chapters(&self) -> Vec<(String, String, String, u32)> {
+        let mut min_verse: HashMap<(&str, &str, &str), u32> = HashMap::new();
+        for ((edition, _tradition), meta) in &self.meta {
             for pos in 0..meta.len {
                 let base = (meta.row_base + pos) * ROW_BYTES;
                 let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
@@ -751,18 +758,28 @@ impl RangeIndex {
                 };
                 let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
                 min_verse
-                    .entry((book.as_str(), chapter.as_str()))
+                    .entry((edition.as_str(), book.as_str(), chapter.as_str()))
                     .and_modify(|seen| *seen = (*seen).min(verse_id))
                     .or_insert(verse_id);
             }
         }
-        let mut out: Vec<(String, String, u32)> = min_verse
+        let mut out: Vec<(String, String, String, u32)> = min_verse
             .into_iter()
-            .map(|((book, chapter), verse_id)| {
-                (book.to_string(), chapter.to_string(), verse_id)
+            .map(|((edition, book, chapter), verse_id)| {
+                (
+                    edition.to_string(),
+                    book.to_string(),
+                    chapter.to_string(),
+                    verse_id,
+                )
             })
             .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)).then(a.1.cmp(&b.1)));
+        out.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.3.cmp(&b.3))
+                .then(a.2.cmp(&b.2))
+        });
         out
     }
 

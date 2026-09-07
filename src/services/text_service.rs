@@ -43,8 +43,12 @@ struct OrderedVerseRow {
     order_in_tradition: u32,
 }
 
+/// One edition's first sighting of a chapter label within a book. `min_verse_id`
+/// orders labels within that edition only; verse ids are not comparable across
+/// editions.
 #[derive(Debug, Clone, Row, Deserialize)]
 struct BookChapterRow {
+    textual_edition_slug: String,
     book_token: String,
     chapter_label: String,
     min_verse_id: u32,
@@ -72,8 +76,9 @@ struct DisplayRefRow {
 
 pub struct TextService {
     db: DbClient,
-    global_books_cache: RwLock<Option<Vec<Book>>>,
-    edition_books_cache: RwLock<HashMap<String, Vec<Book>>>,
+    /// Every edition's (book, chapter label, first verse_id) rows; the books
+    /// lists for any set of editions are derived from it.
+    chapter_rows_cache: RwLock<Option<Arc<Vec<BookChapterRow>>>>,
     /// textual_editions holds 23 rows and never changes at runtime, so the
     /// per-request delimiter lookup is pure overhead.
     ref_delimiters_cache: RwLock<HashMap<String, Vec<String>>>,
@@ -118,8 +123,7 @@ impl TextService {
     pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
         Self {
             db,
-            global_books_cache: RwLock::new(None),
-            edition_books_cache: RwLock::new(HashMap::new()),
+            chapter_rows_cache: RwLock::new(None),
             ref_delimiters_cache: RwLock::new(HashMap::new()),
             artifacts,
         }
@@ -283,71 +287,39 @@ impl TextService {
         }
     }
 
-    pub async fn get_books_for_edition(&self, edition: &str) -> Result<Vec<Book>, AppError> {
-        {
-            let cache = self.edition_books_cache.read().await;
-            if let Some(books) = cache.get(edition) {
-                return Ok(books.clone());
-            }
-        }
-
-        let sql = format!(
-            r#"
-            SELECT
-                verse_reference[1] AS book_token,
-                verse_reference[2] AS chapter_label,
-                min(verse_id) AS min_verse_id
-            FROM ref_lookup
-            WHERE textual_edition_slug = '{}'
-              AND length(verse_reference) >= 2
-            GROUP BY book_token, chapter_label
-            ORDER BY book_token, min_verse_id
-            "#,
-            escape_sql_string(edition)
-        );
-
-        let rows: Vec<BookChapterRow> = self.db.query_fetch_all(&sql).await?;
-        let books = build_books_from_chapter_rows(rows);
-
-        {
-            let mut cache = self.edition_books_cache.write().await;
-            cache.insert(edition.to_string(), books.clone());
-        }
-
-        Ok(books)
-    }
-
+    /// Books and chapter labels covered by `editions`, merged in the order the
+    /// editions were requested: the first edition's chapter order is the base
+    /// and each later edition slots its extra labels in after the label that
+    /// precedes them in its own reading order.
     pub async fn get_books_for_editions(&self, editions: &[String]) -> Result<Vec<Book>, AppError> {
         if editions.is_empty() {
             return self.get_all_books_with_max_chapters().await;
         }
 
-        let mut merged: HashMap<u32, Book> = HashMap::new();
+        let rows = self.chapter_rows().await?;
+        let mut ordered: Vec<BookChapterRow> = Vec::new();
         for edition in editions {
-            for book in self.get_books_for_edition(edition).await? {
-                merged
-                    .entry(book.id)
-                    .and_modify(|existing| {
-                        for chapter in &book.chapters {
-                            if !existing.chapters.contains(chapter) {
-                                existing.chapters.push(chapter.clone());
-                            }
-                        }
-                    })
-                    .or_insert(book);
-            }
+            ordered.extend(
+                rows.iter()
+                    .filter(|row| row.textual_edition_slug == *edition)
+                    .cloned(),
+            );
         }
-
-        let mut books = merged.into_values().collect::<Vec<_>>();
-        books.sort_by_key(|book| book.id);
-        Ok(books)
+        Ok(build_books_from_chapter_rows(ordered))
     }
 
     pub async fn get_all_books_with_max_chapters(&self) -> Result<Vec<Book>, AppError> {
+        let rows = self.chapter_rows().await?;
+        Ok(build_books_from_chapter_rows(rows.as_ref().clone()))
+    }
+
+    /// Every edition's chapter rows, sorted by edition, book, then the edition's
+    /// own verse_id. Fetched once per process.
+    async fn chapter_rows(&self) -> Result<Arc<Vec<BookChapterRow>>, AppError> {
         {
-            let cache = self.global_books_cache.read().await;
-            if let Some(books) = &*cache {
-                return Ok(books.clone());
+            let cache = self.chapter_rows_cache.read().await;
+            if let Some(rows) = &*cache {
+                return Ok(Arc::clone(rows));
             }
         }
 
@@ -356,33 +328,37 @@ impl TextService {
             spine
                 .book_chapters()
                 .into_iter()
-                .map(|(book_token, chapter_label, min_verse_id)| BookChapterRow {
-                    book_token,
-                    chapter_label,
-                    min_verse_id,
-                })
+                .map(
+                    |(textual_edition_slug, book_token, chapter_label, min_verse_id)| BookChapterRow {
+                        textual_edition_slug,
+                        book_token,
+                        chapter_label,
+                        min_verse_id,
+                    },
+                )
                 .collect()
         } else {
             let sql = r#"
             SELECT
+                textual_edition_slug,
                 verse_reference[1] AS book_token,
                 verse_reference[2] AS chapter_label,
                 min(verse_id) AS min_verse_id
             FROM ref_lookup
             WHERE length(verse_reference) >= 2
-            GROUP BY book_token, chapter_label
-            ORDER BY book_token, min_verse_id
+            GROUP BY textual_edition_slug, book_token, chapter_label
+            ORDER BY textual_edition_slug, book_token, min_verse_id, chapter_label
         "#;
             self.db.query_fetch_all(sql).await?
         };
-        let books = build_books_from_chapter_rows(rows);
+        let rows = Arc::new(rows);
 
         {
-            let mut cache = self.global_books_cache.write().await;
-            *cache = Some(books.clone());
+            let mut cache = self.chapter_rows_cache.write().await;
+            *cache = Some(Arc::clone(&rows));
         }
 
-        Ok(books)
+        Ok(rows)
     }
 
     pub async fn get_text_response(
@@ -1742,27 +1718,58 @@ fn push_edition_units(
 /// `22`.
 fn build_books_from_chapter_rows(rows: Vec<BookChapterRow>) -> Vec<Book> {
     let mut books_by_id: BTreeMap<u32, Book> = BTreeMap::new();
+    // (edition, book id) -> that edition's labels for the book, in its order.
+    let mut edition_orders: Vec<((String, u32), Vec<String>)> = Vec::new();
 
     for row in rows {
+        // The sort key has done its work by the time the rows arrive.
         let _ = row.min_verse_id;
-        if let Some(book) = lookup_book_by_reference_token(&row.book_token) {
-            books_by_id
-                .entry(book.id)
-                .and_modify(|existing| {
-                    if !existing.chapters.contains(&row.chapter_label) {
-                        existing.chapters.push(row.chapter_label.clone());
-                    }
-                })
-                .or_insert_with(|| Book {
-                    id: book.id,
-                    name: book.display_name,
-                    abbreviation: book.abbrev,
-                    chapters: vec![row.chapter_label.clone()],
-                });
+        let Some(book) = lookup_book_by_reference_token(&row.book_token) else {
+            continue;
+        };
+        books_by_id.entry(book.id).or_insert_with(|| Book {
+            id: book.id,
+            name: book.display_name,
+            abbreviation: book.abbrev,
+            chapters: Vec::new(),
+        });
+        let key = (row.textual_edition_slug.clone(), book.id);
+        match edition_orders.last_mut() {
+            Some((last_key, labels)) if *last_key == key => {
+                if !labels.contains(&row.chapter_label) {
+                    labels.push(row.chapter_label);
+                }
+            }
+            _ => edition_orders.push((key, vec![row.chapter_label])),
+        }
+    }
+
+    for ((_, book_id), labels) in edition_orders {
+        if let Some(book) = books_by_id.get_mut(&book_id) {
+            merge_chapter_order(&mut book.chapters, &labels);
         }
     }
 
     books_by_id.into_values().collect()
+}
+
+/// Fold one edition's ordered chapter labels into `base`. Labels already
+/// present keep their place; a new label goes directly after the last-placed
+/// label among those preceding it in `other` that `base` already holds, or at
+/// the front when nothing precedes it.
+fn merge_chapter_order(base: &mut Vec<String>, other: &[String]) {
+    for (index, label) in other.iter().enumerate() {
+        if base.contains(label) {
+            continue;
+        }
+        let insert_at = other[..index]
+            .iter()
+            .filter_map(|previous| base.iter().position(|existing| existing == previous))
+            .max()
+            .map(|position| position + 1)
+            .unwrap_or(0);
+        base.insert(insert_at, label.clone());
+    }
 }
 
 fn index_text_units(
@@ -2462,19 +2469,59 @@ mod tests {
         );
     }
 
+    fn chapter_row(edition: &str, book: &str, label: &str, min_verse_id: u32) -> BookChapterRow {
+        BookChapterRow {
+            textual_edition_slug: edition.into(),
+            book_token: book.into(),
+            chapter_label: label.into(),
+            min_verse_id,
+        }
+    }
+
+    #[test]
+    fn build_books_places_sirach_prologue_before_chapter_one() {
+        // bible.brenton has no prologue and lower verse ids; sorting labels by
+        // verse_id across editions put `prologue` between 6 and 7.
+        let mut rows = Vec::new();
+        for (index, label) in ["1", "2", "3", "4", "5", "6", "7", "8"].iter().enumerate() {
+            rows.push(chapter_row("bible.brenton", "SIR", label, 24131 + index as u32 * 20));
+        }
+        rows.push(chapter_row("bible.rahlfs_lxx", "SIR", "prologue", 24264));
+        for (index, label) in ["1", "2", "3", "4", "5", "6", "7", "8"].iter().enumerate() {
+            rows.push(chapter_row("bible.rahlfs_lxx", "SIR", label, 24300 + index as u32 * 20));
+        }
+
+        let books = build_books_from_chapter_rows(rows);
+
+        assert_eq!(books.len(), 1);
+        assert_eq!(
+            books[0].chapters,
+            vec!["prologue", "1", "2", "3", "4", "5", "6", "7", "8"]
+        );
+    }
+
+    #[test]
+    fn merge_chapter_order_slots_extra_labels_after_their_predecessor() {
+        let mut base: Vec<String> = ["1", "2", "3"].iter().map(|s| s.to_string()).collect();
+        let other: Vec<String> = ["a", "b", "1", "2", "2a", "3", "4"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        merge_chapter_order(&mut base, &other);
+        assert_eq!(base, vec!["a", "b", "1", "2", "2a", "3", "4"]);
+
+        // Labels the base already has keep the base's order.
+        let mut base: Vec<String> = ["36", "37", "38"].iter().map(|s| s.to_string()).collect();
+        let other: Vec<String> = ["38", "36", "37", "39"].iter().map(|s| s.to_string()).collect();
+        merge_chapter_order(&mut base, &other);
+        assert_eq!(base, vec!["36", "37", "38", "39"]);
+    }
+
     #[test]
     fn build_books_from_chapter_rows_maps_af_alias_tokens() {
         let books = build_books_from_chapter_rows(vec![
-            BookChapterRow {
-                book_token: "Barnabas".into(),
-                chapter_label: "1".into(),
-                min_verse_id: 1,
-            },
-            BookChapterRow {
-                book_token: "Ign.Eph".into(),
-                chapter_label: "1".into(),
-                min_verse_id: 2,
-            },
+            chapter_row("af.grc", "Barnabas", "1", 1),
+            chapter_row("af.grc", "Ign.Eph", "1", 2),
         ]);
 
         assert_eq!(books.len(), 2);
