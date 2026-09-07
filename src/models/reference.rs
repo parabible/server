@@ -421,6 +421,47 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
         });
     }
 
+    // A named chapter -- Sirach's `prologue`, the Apostolic Fathers' `prologue`
+    // and `epilogue` -- followed by a verse or verse range: `SIR prologue:1-3`,
+    // `Didache prologue 1`. The numeric regex above cannot see these, and the
+    // fallback below treats the whole tail as one exact reference, so a range
+    // inside a named chapter came back not found.
+    static NAMED_CHAPTER_REF_REGEX: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"^([A-Za-z0-9]+)\s+([A-Za-z]+)(?:\s+|:)(\d+[A-Za-z]?)(?:-(\d+[A-Za-z]?))?$")
+            .unwrap()
+    });
+
+    if let Some(caps) = NAMED_CHAPTER_REF_REGEX.captures(input) {
+        let book = lookup_book(caps.get(1).unwrap().as_str())?;
+        let chapter = caps.get(2).unwrap().as_str().to_string();
+
+        let mut start_tail = vec![chapter.clone()];
+        start_tail.extend(split_verse_token(caps.get(3).unwrap().as_str()));
+
+        if let Some(end_match) = caps.get(4) {
+            let mut end_tail = vec![chapter];
+            end_tail.extend(split_verse_token(end_match.as_str()));
+            if start_tail != end_tail {
+                return Ok(ParsedReference {
+                    input: input.to_string(),
+                    selector: ReferenceSelector::Range {
+                        book,
+                        start_tail,
+                        end_tail,
+                    },
+                });
+            }
+        }
+
+        return Ok(ParsedReference {
+            input: input.to_string(),
+            selector: ReferenceSelector::Exact {
+                book,
+                tail: start_tail,
+            },
+        });
+    }
+
     let tokens: Vec<&str> = input.split_whitespace().collect();
     if tokens.len() < 2 {
         return Err(AppError::InvalidReference(format!(
@@ -641,6 +682,40 @@ mod tests {
                 assert_eq!(book.display_name, "Didache");
                 assert_eq!(tail, vec!["prologue", "1"]);
             }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_named_chapter_verse_range() {
+        let parsed = parse_reference("SIR prologue:1-3").unwrap();
+        match parsed.selector {
+            ReferenceSelector::Range {
+                book,
+                start_tail,
+                end_tail,
+            } => {
+                assert_eq!(book.abbrev, "SIR");
+                assert_eq!(start_tail, vec!["prologue", "1"]);
+                assert_eq!(end_tail, vec!["prologue", "3"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+
+        let spaced = parse_reference("Didache prologue 1-3").unwrap();
+        assert!(matches!(spaced.selector, ReferenceSelector::Range { .. }));
+
+        // A degenerate range is the single verse.
+        let single = parse_reference("SIR prologue:2-2").unwrap();
+        match single.selector {
+            ReferenceSelector::Exact { tail, .. } => assert_eq!(tail, vec!["prologue", "2"]),
+            other => panic!("unexpected selector: {:?}", other),
+        }
+
+        // The bare chapter still resolves as a prefix.
+        let chapter = parse_reference("SIR prologue").unwrap();
+        match chapter.selector {
+            ReferenceSelector::Exact { tail, .. } => assert_eq!(tail, vec!["prologue"]),
             other => panic!("unexpected selector: {:?}", other),
         }
     }
