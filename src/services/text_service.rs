@@ -612,8 +612,12 @@ impl TextService {
                 })
                 .collect();
 
-            let mut editions_content =
-                build_edition_content_from_display_refs(editions, &hit_display_refs, &units_by_key);
+            let mut editions_content = build_edition_content_from_display_refs(
+                editions,
+                &display_refs,
+                &hit_slug_set,
+                &units_by_key,
+            );
 
             // Inject "temp" markers into content_json for every edition with
             // matching edition-qualified token IDs.
@@ -1594,9 +1598,16 @@ fn partition_display_verses_by_driver_groups(
 
 /// Build EditionContent entries from DisplayRefRow + text_unit lookup.
 /// Groups by edition in the requested order, emits one EditionContent per text_unit.
+///
+/// `display_refs` holds every verse row fetched for the result set; only the
+/// rows that touch `hit_slugs` produce content. The rest still take part in
+/// the bookkeeping so that a slug shared by several verses (LXX PSA 144:13
+/// and 144:13a) hands each verse its own text units, exactly as the text path
+/// does, instead of stamping every unit with the first verse's reference.
 fn build_edition_content_from_display_refs(
     editions: &[String],
-    display_refs: &[&DisplayRefRow],
+    display_refs: &[DisplayRefRow],
+    hit_slugs: &HashSet<&String>,
     units_by_key: &HashMap<(String, String), Vec<TextUnitContentRow>>,
 ) -> Vec<EditionContent> {
     let mut grouped: HashMap<&str, Vec<&DisplayRefRow>> = HashMap::new();
@@ -1614,37 +1625,104 @@ fn build_edition_content_from_display_refs(
         };
         edition_refs.sort_by_key(|dr| dr.verse_id);
 
-        // Deduplicate slugs across multiple overlapping ref_lookup rows
-        let mut seen_slugs: HashSet<&str> = HashSet::new();
-        for dr in edition_refs.iter() {
-            for slug in &dr.text_unit_slugs {
-                if !seen_slugs.insert(slug.as_str()) {
-                    continue;
-                }
-                if let Some(text_units) =
-                    units_by_key.get(&(dr.textual_edition_slug.clone(), slug.clone()))
-                {
-                    for text_unit in text_units {
-                        contents.push(EditionContent {
-                            edition: dr.textual_edition_slug.clone(),
-                            display_ref: dr.verse_reference.clone(),
-                            content_type: text_unit.kind.clone(),
-                            offset: text_unit.offset,
-                            content_html: text_unit.content_html.clone(),
-                            content_json: text_unit
-                                .content_json
-                                .as_ref()
-                                .and_then(|value| raw_json(value)),
-                        });
-                    }
-                }
-            }
+        let verses: Vec<VerseSlugs<'_>> = edition_refs
+            .iter()
+            .map(|dr| VerseSlugs {
+                verse_reference: &dr.verse_reference,
+                text_unit_slugs: &dr.text_unit_slugs,
+                emit: dr
+                    .text_unit_slugs
+                    .iter()
+                    .any(|slug| hit_slugs.contains(slug)),
+            })
+            .collect();
+        if verses.iter().any(|verse| verse.emit) {
+            push_edition_units(edition, &verses, units_by_key, &mut contents);
         }
     }
 
     contents
 }
 
+/// One verse's claim on an edition's text units, in reading order.
+struct VerseSlugs<'a> {
+    verse_reference: &'a [String],
+    text_unit_slugs: &'a [String],
+    /// Whether this verse's units are pushed. A verse with `emit == false`
+    /// only advances the per-slug cursor so its neighbours land on the right
+    /// units.
+    emit: bool,
+}
+
+/// Push one EditionContent per text unit for `verses`, which must be sorted in
+/// reading order. A slug referenced by several verses has its text units
+/// divided evenly among them: LXX 1KI 2:46 has 12 sub-verses all pointing to
+/// the same slug with 12 text_unit rows, and PSA 144:13 / 144:13a share one
+/// slug with two rows.
+fn push_edition_units(
+    edition: &str,
+    verses: &[VerseSlugs<'_>],
+    units_by_key: &HashMap<(String, String), Vec<TextUnitContentRow>>,
+    contents: &mut Vec<EditionContent>,
+) {
+    let mut slug_verse_count: HashMap<&str, usize> = HashMap::new();
+    for verse in verses {
+        for slug in verse.text_unit_slugs {
+            *slug_verse_count.entry(slug.as_str()).or_insert(0) += 1;
+        }
+    }
+
+    // Cursor per slug: tracks how many text_units have been consumed.
+    let mut slug_cursor: HashMap<&str, usize> = HashMap::new();
+
+    for verse in verses {
+        for slug in verse.text_unit_slugs {
+            let Some(text_units) = units_by_key.get(&(edition.to_string(), slug.clone())) else {
+                continue;
+            };
+            let total = text_units.len();
+            let num_verses = *slug_verse_count.get(slug.as_str()).unwrap_or(&1);
+            let per_verse = if num_verses > 0 {
+                (total + num_verses - 1) / num_verses // ceiling division
+            } else {
+                total
+            };
+
+            let cursor = slug_cursor.entry(slug.as_str()).or_insert(0);
+            let start = *cursor;
+            let end = (start + per_verse).min(total);
+            *cursor = end;
+
+            if !verse.emit {
+                continue;
+            }
+            for text_unit in &text_units[start..end] {
+                contents.push(EditionContent {
+                    edition: edition.to_string(),
+                    display_ref: verse.verse_reference.to_vec(),
+                    content_type: text_unit.kind.clone(),
+                    offset: text_unit.offset,
+                    content_html: text_unit.content_html.clone(),
+                    content_json: text_unit
+                        .content_json
+                        .as_ref()
+                        .and_then(|value| raw_json(value)),
+                });
+            }
+        }
+    }
+}
+
+/// Build the books list from chapter rows sorted by edition, then book, then
+/// the edition's own verse_id, with editions in the order their chapter order
+/// should take precedence.
+///
+/// verse_id only orders labels within one edition, so the rows are never sorted
+/// across editions. Each edition contributes its labels in its own order and
+/// `merge_chapter_order` fits the ones the running list lacks in behind their
+/// predecessor: bible.rahlfs_lxx puts Sirach's `prologue` before `1`, Psalm
+/// `151` lands after `150`, and the Martyrdom of Polycarp's `epilogue` after
+/// `22`.
 fn build_books_from_chapter_rows(rows: Vec<BookChapterRow>) -> Vec<Book> {
     let mut books_by_id: BTreeMap<u32, Book> = BTreeMap::new();
 
@@ -1763,54 +1841,15 @@ fn expand_edition_content_from_map(
         edition_verses
             .sort_by_key(|verse| (verse.corpus_rank, verse.order_in_tradition, verse.verse_id));
 
-        // Count how many verses reference each slug so we can divide
-        // text_units evenly. E.g. LXX 1KI 2:46 has 12 sub-verses all
-        // pointing to the same slug with 12 text_unit rows.
-        let mut slug_verse_count: HashMap<&str, usize> = HashMap::new();
-        for verse in edition_verses.iter() {
-            for slug in &verse.text_unit_slugs {
-                *slug_verse_count.entry(slug.as_str()).or_insert(0) += 1;
-            }
-        }
-
-        // Cursor per slug: tracks how many text_units have been consumed.
-        let mut slug_cursor: HashMap<&str, usize> = HashMap::new();
-
-        for verse in edition_verses.iter() {
-            for slug in &verse.text_unit_slugs {
-                if let Some(text_units) =
-                    units_by_key.get(&(verse.textual_edition_slug.clone(), slug.clone()))
-                {
-                    let total = text_units.len();
-                    let num_verses = *slug_verse_count.get(slug.as_str()).unwrap_or(&1);
-                    let per_verse = if num_verses > 0 {
-                        (total + num_verses - 1) / num_verses // ceiling division
-                    } else {
-                        total
-                    };
-
-                    let cursor = slug_cursor.entry(slug.as_str()).or_insert(0);
-                    let start = *cursor;
-                    let end = (start + per_verse).min(total);
-
-                    for text_unit in &text_units[start..end] {
-                        contents.push(EditionContent {
-                            edition: verse.textual_edition_slug.clone(),
-                            display_ref: verse.verse_reference.clone(),
-                            content_type: text_unit.kind.clone(),
-                            offset: text_unit.offset,
-                            content_html: text_unit.content_html.clone(),
-                            content_json: text_unit
-                                .content_json
-                                .as_ref()
-                                .and_then(|value| raw_json(value)),
-                        });
-                    }
-
-                    *cursor = end;
-                }
-            }
-        }
+        let verses: Vec<VerseSlugs<'_>> = edition_verses
+            .iter()
+            .map(|verse| VerseSlugs {
+                verse_reference: &verse.verse_reference,
+                text_unit_slugs: &verse.text_unit_slugs,
+                emit: true,
+            })
+            .collect();
+        push_edition_units(edition, &verses, units_by_key, &mut contents);
     }
 
     contents
@@ -2156,6 +2195,104 @@ mod tests {
         assert_eq!(first_row.len(), 1);
         assert_eq!(first_row[0].content_html.as_deref(), Some("first"));
         assert_eq!(first_row[0].display_ref, vec!["PSA", "51"]);
+    }
+
+    fn lxx_unit(slug: &str, html: &str) -> TextUnitContentRow {
+        TextUnitContentRow {
+            textual_edition_slug: "bible.rahlfs_lxx".into(),
+            text_unit_slug: slug.into(),
+            kind: "verse".into(),
+            offset: 0,
+            content_html: Some(html.into()),
+            content_json: None,
+        }
+    }
+
+    fn lxx_ref(verse_id: u32, reference: &[&str], slugs: &[&str]) -> DisplayRefRow {
+        DisplayRefRow {
+            textual_edition_slug: "bible.rahlfs_lxx".into(),
+            verse_id,
+            verse_reference: reference.iter().map(|s| s.to_string()).collect(),
+            text_unit_slugs: slugs.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn search_assembly_splits_shared_slug_units_across_sub_verses() {
+        // LXX PSA 144:13 and 144:13a both draw from one slug that has two
+        // text_units rows; each verse must be labelled with its own reference.
+        let display_refs = vec![
+            lxx_ref(1, &["PSA", "144", "13"], &["lxx.psa.144.13"]),
+            lxx_ref(2, &["PSA", "144", "13", "a"], &["lxx.psa.144.13"]),
+        ];
+        let units = index_text_units(&[
+            lxx_unit("lxx.psa.144.13", "εἰς πάσας τὰς γενεάς"),
+            lxx_unit("lxx.psa.144.13", "πιστὸς κύριος ἐν τοῖς λόγοις αὐτοῦ"),
+        ]);
+        let hit_slug = String::from("lxx.psa.144.13");
+        let hit_slugs: HashSet<&String> = [&hit_slug].into_iter().collect();
+
+        let contents = build_edition_content_from_display_refs(
+            &["bible.rahlfs_lxx".into()],
+            &display_refs,
+            &hit_slugs,
+            &units,
+        );
+
+        assert_eq!(contents.len(), 2);
+        assert_eq!(contents[0].display_ref, vec!["PSA", "144", "13"]);
+        assert_eq!(
+            contents[0].content_html.as_deref(),
+            Some("εἰς πάσας τὰς γενεάς")
+        );
+        assert_eq!(contents[1].display_ref, vec!["PSA", "144", "13", "a"]);
+        assert_eq!(
+            contents[1].content_html.as_deref(),
+            Some("πιστὸς κύριος ἐν τοῖς λόγοις αὐτοῦ")
+        );
+    }
+
+    #[test]
+    fn search_assembly_counts_slug_sharers_outside_the_hit() {
+        // Verse 46 (slug A only) is the hit. Verse 46a also lists slug B,
+        // which it shares with verse 46b. Only rows touching the hit are
+        // emitted, but 46b still counts as a sharer of B, so 46a receives
+        // the first of B's two units rather than both of them.
+        let display_refs = vec![
+            lxx_ref(1, &["1KI", "2", "46"], &["a"]),
+            lxx_ref(2, &["1KI", "2", "46", "a"], &["a", "b"]),
+            lxx_ref(3, &["1KI", "2", "46", "b"], &["b"]),
+        ];
+        let units = index_text_units(&[
+            lxx_unit("a", "a-0"),
+            lxx_unit("a", "a-1"),
+            lxx_unit("b", "b-0"),
+            lxx_unit("b", "b-1"),
+        ]);
+        let hit_slug = String::from("a");
+        let hit_slugs: HashSet<&String> = [&hit_slug].into_iter().collect();
+
+        let contents = build_edition_content_from_display_refs(
+            &["bible.rahlfs_lxx".into()],
+            &display_refs,
+            &hit_slugs,
+            &units,
+        );
+
+        let got: Vec<(Vec<String>, Option<String>)> = contents
+            .into_iter()
+            .map(|c| (c.display_ref, c.content_html))
+            .collect();
+        let expected: Vec<(Vec<String>, Option<String>)> = vec![
+            (refs1(&["1KI", "2", "46"]), Some("a-0".into())),
+            (refs1(&["1KI", "2", "46", "a"]), Some("a-1".into())),
+            (refs1(&["1KI", "2", "46", "a"]), Some("b-0".into())),
+        ];
+        assert_eq!(got, expected);
+    }
+
+    fn refs1(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
