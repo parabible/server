@@ -444,24 +444,8 @@ impl TextService {
             .fetch_display_verses(editions, order_tradition, first_driver_slot, upper_bound)
             .await?;
 
-        // The window runs to the driver's *next* slot so that material the driver
-        // lacks -- an extra verse partway through the chapter -- still appears.
-        // Past the driver's last slot that is too generous: whatever sits in the
-        // gap belongs to no requested verse. bible.bhsa ends Psalms at 150:6 and
-        // the LXX editions carry Psalm 151 in the gap before Proverbs, so a
-        // request for PSA 150 returned all seven verses of 151 attached to the
-        // last row. Keep only what the driver's last verse still names.
-        let tail_chapter: Option<Vec<String>> = driver_verses
-            .last()
-            .map(|verse| verse.verse_reference.iter().take(2).cloned().collect());
-        if let Some(tail_chapter) = tail_chapter {
-            display_verses.retain(|verse| {
-                if verse.slot() <= last_driver_slot {
-                    return true;
-                }
-                verse.verse_reference.len() >= tail_chapter.len()
-                    && verse.verse_reference[..tail_chapter.len()] == tail_chapter[..]
-            });
+        if let Some(last_driver_verse) = driver_verses.last() {
+            trim_beyond_driver_tail(&mut display_verses, last_driver_slot, last_driver_verse);
         }
 
         display_verses.extend(overlap_verses);
@@ -1544,6 +1528,39 @@ fn filter_slugs_for_group(verse: &OrderedVerse, group: &DriverSlotGroup) -> Vec<
         .collect()
 }
 
+/// Drop display verses that sit after the driver's last slot unless they share
+/// its chapter.
+///
+/// The display window runs to the driver's *next* slot so that material the
+/// driver lacks -- an extra verse partway through the chapter -- still appears.
+/// Past the driver's last slot that is too generous: whatever sits in the gap
+/// belongs to no requested verse. bible.bhsa ends Psalms at 150:6 and the LXX
+/// editions carry Psalm 151 in the gap before Proverbs, so PSA 150 returned all
+/// seven verses of 151 attached to the last row; bible.brenton goes straight
+/// from WIS 19:22 to SIR 1:1 while bible.rahlfs_lxx has the 36-verse prologue
+/// to Sirach in between, so WIS 19 ended with the prologue glued to 19:22.
+/// Keep only what the driver's last verse still names: LXX EST 10:3a-l stay on
+/// EST 10:3 because they share its chapter, Psalm 151 and the prologue do not.
+fn trim_beyond_driver_tail(
+    display_verses: &mut Vec<OrderedVerse>,
+    last_driver_slot: OrderSlot,
+    last_driver_verse: &OrderedVerse,
+) {
+    let tail_chapter: Vec<String> = last_driver_verse
+        .verse_reference
+        .iter()
+        .take(2)
+        .cloned()
+        .collect();
+    display_verses.retain(|verse| {
+        if verse.slot() <= last_driver_slot {
+            return true;
+        }
+        verse.verse_reference.len() >= tail_chapter.len()
+            && verse.verse_reference[..tail_chapter.len()] == tail_chapter[..]
+    });
+}
+
 fn partition_display_verses_by_driver_groups(
     driver_slot_groups: &[DriverSlotGroup],
     display_verses: &[OrderedVerse],
@@ -2022,6 +2039,64 @@ mod tests {
         assert_eq!(
             TextService::order_tradition_slug_for("bible.net"),
             "default"
+        );
+    }
+
+    #[test]
+    fn trim_beyond_driver_tail_drops_next_books_material_after_the_last_driver_verse() {
+        // bible.brenton goes from WIS 19:22 (slot 1025) straight to SIR 1:1
+        // (slot 1062); the LXX carries the Sirach prologue in between.
+        let last = ordered_verse("bible.brenton", 24130, &["WIS", "19", "22"], 2, 1025);
+        let mut display = vec![
+            ordered_verse("bible.brenton", 24129, &["WIS", "19", "21"], 2, 1024),
+            last.clone(),
+            ordered_verse("bible.rahlfs_lxx", 24263, &["WIS", "19", "22"], 2, 1025),
+            ordered_verse("bible.rahlfs_lxx", 24264, &["SIR", "prologue", "1"], 2, 1026),
+            ordered_verse("bible.rahlfs_lxx", 24299, &["SIR", "prologue", "36"], 2, 1061),
+        ];
+
+        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+
+        assert_eq!(
+            verse_refs(&display),
+            refs(&[&["WIS", "19", "21"], &["WIS", "19", "22"], &["WIS", "19", "22"]])
+        );
+    }
+
+    #[test]
+    fn trim_beyond_driver_tail_drops_psalm_151_but_keeps_same_chapter_additions() {
+        // bible.bhsa ends Psalms at 150:6; the LXX has Psalm 151 before Proverbs.
+        let last = ordered_verse("bible.bhsa", 16680, &["PSA", "150", "6"], 0, 16680);
+        let mut display = vec![
+            last.clone(),
+            ordered_verse("bible.rahlfs_lxx", 20000, &["PSA", "150", "6"], 0, 16680),
+            ordered_verse("bible.rahlfs_lxx", 20001, &["PSA", "151", "1"], 0, 16681),
+            ordered_verse("bible.rahlfs_lxx", 20007, &["PSA", "151", "7"], 0, 16687),
+        ];
+        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+        assert_eq!(
+            verse_refs(&display),
+            refs(&[&["PSA", "150", "6"], &["PSA", "150", "6"]])
+        );
+
+        // LXX EST 10:3a-l follow the NET's last verse but share its chapter.
+        let last = ordered_verse("bible.net", 13000, &["EST", "10", "3"], 0, 13000);
+        let mut display = vec![
+            last.clone(),
+            ordered_verse("bible.rahlfs_lxx", 15000, &["EST", "10", "3"], 0, 13000),
+            ordered_verse("bible.rahlfs_lxx", 15001, &["EST", "10", "3", "a"], 0, 13001),
+            ordered_verse("bible.rahlfs_lxx", 15002, &["EST", "10", "3", "b"], 0, 13002),
+            ordered_verse("bible.rahlfs_lxx", 15013, &["JOB", "1", "1"], 0, 13013),
+        ];
+        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+        assert_eq!(
+            verse_refs(&display),
+            refs(&[
+                &["EST", "10", "3"],
+                &["EST", "10", "3"],
+                &["EST", "10", "3", "a"],
+                &["EST", "10", "3", "b"],
+            ])
         );
     }
 
