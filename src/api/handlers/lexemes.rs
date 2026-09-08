@@ -42,8 +42,8 @@ pub struct LexemeProfileParams {
     /// (`stem,tense`). Omitted unless given.
     #[param(example = "stem,tense")]
     pub facet: Option<String>,
-    /// Collocation window: phrase, clause (default), sentence, verse, or a
-    /// number of tokens either side (1-20).
+    /// Collocation window, one of the search scopes: phrase, clause (default),
+    /// sentence, verse. Only witnesses with data at that level are aggregated.
     #[param(example = "clause")]
     pub window: Option<String>,
     /// Maximum collocates returned (1-100, default 30).

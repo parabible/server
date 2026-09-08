@@ -41,9 +41,9 @@ use crate::artifacts::Artifacts;
 use crate::error::AppError;
 use crate::models::domain::{
     BookDistribution, ChapterDistribution, Collocate, Collocations, CorpusCount, CountedValue,
-    DomainSiblings, Facet, FacetAxis, FacetCell, FeatureBreakdown, LexemeDistribution,
-    LexemeProfileResponse, LexemeRef, LexemeSummary, Population, RelatedLexemes, RootFamily,
-    Spelling,
+    DomainSiblings, ExcludedEdition, Facet, FacetAxis, FacetCell, FamilyMember, FeatureBreakdown,
+    LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSummary, Population,
+    RelatedLexemes, Spelling, WordFamily,
 };
 use crate::services::TextService;
 
@@ -57,17 +57,19 @@ const CANDIDATE_COLLOCATES: usize = 400;
 const MAX_FORMS: usize = 60;
 const MAX_FACET_CELLS: usize = 200;
 const MAX_FACET_FEATURES: usize = 3;
-const MAX_ROOT_FAMILY: usize = 40;
+const MAX_FAMILY_MEMBERS: usize = 60;
 const MAX_DOMAIN_CODES: usize = 8;
 const MAX_DOMAIN_SIBLINGS: usize = 30;
 
 /// Features that describe the lexeme rather than the token's inflection, or
 /// that are shown elsewhere in the profile.
-const NON_MORPHOLOGY_FEATURES: [&str; 10] = [
+const NON_MORPHOLOGY_FEATURES: [&str; 12] = [
     "lexeme",
     "lexeme_normalized",
     "gloss",
     "louw_nida",
+    "sdbh_domain",
+    "sdbh_subdomain",
     "consonantal_root",
     "realized_lexeme",
     "qere",
@@ -76,14 +78,16 @@ const NON_MORPHOLOGY_FEATURES: [&str; 10] = [
     "extra",
 ];
 
+/// Collocation windows are exactly the search scopes, and only those: every
+/// number the section shows must be reproducible by a `/v1/search` the client
+/// can build from the response. A positional window (three tokens either side)
+/// cannot be, so there is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollocationWindow {
     Phrase,
     Clause,
     Sentence,
     Verse,
-    /// `n` tokens either side, within the verse.
-    Tokens(u8),
 }
 
 impl CollocationWindow {
@@ -93,32 +97,27 @@ impl CollocationWindow {
             "clause" | "" => Ok(Self::Clause),
             "sentence" => Ok(Self::Sentence),
             "verse" => Ok(Self::Verse),
-            other => match other.parse::<u8>() {
-                Ok(n) if (1..=20).contains(&n) => Ok(Self::Tokens(n)),
-                _ => Err(AppError::BadRequest(format!(
-                    "Invalid window `{spec}`: expected phrase, clause, sentence, verse or 1-20"
-                ))),
-            },
+            other => Err(AppError::BadRequest(format!(
+                "Invalid window `{other}`: expected phrase, clause, sentence or verse"
+            ))),
         }
     }
 
-    fn label(self) -> String {
+    fn label(self) -> &'static str {
         match self {
-            Self::Phrase => "phrase".into(),
-            Self::Clause => "clause".into(),
-            Self::Sentence => "sentence".into(),
-            Self::Verse => "verse".into(),
-            Self::Tokens(n) => format!("{n}"),
+            Self::Phrase => "phrase",
+            Self::Clause => "clause",
+            Self::Sentence => "sentence",
+            Self::Verse => "verse",
         }
     }
 
-    fn scope(self) -> Option<ScopeKind> {
+    fn scope(self) -> ScopeKind {
         match self {
-            Self::Phrase => Some(ScopeKind::Phrase),
-            Self::Clause => Some(ScopeKind::Clause),
-            Self::Sentence => Some(ScopeKind::Sentence),
-            Self::Verse => Some(ScopeKind::Verse),
-            Self::Tokens(_) => None,
+            Self::Phrase => ScopeKind::Phrase,
+            Self::Clause => ScopeKind::Clause,
+            Self::Sentence => ScopeKind::Sentence,
+            Self::Verse => ScopeKind::Verse,
         }
     }
 }
@@ -350,10 +349,19 @@ struct ProfileTables {
     fi_gloss: Option<usize>,
     fi_pos: Option<usize>,
     fi_ln: Option<usize>,
-    fi_root: Option<usize>,
+    fi_sdbh: Option<usize>,
 }
 
 impl ProfileTables {
+    /// The semantic-domain feature for a language and how its cells split:
+    /// Louw-Nida cells are space-separated codes, SDBH cells `|`-joined names.
+    fn domain_feature(&self, language: &str) -> Option<(usize, char)> {
+        match language {
+            "hbo" => self.fi_sdbh.map(|fi| (fi, '|')),
+            _ => self.fi_ln.map(|fi| (fi, ' ')),
+        }
+    }
+
     /// The spelling shown for a key wherever one label is needed.
     fn label(&self, docs: &crate::artifacts::DocsIndex, key: u16) -> String {
         for &i in &self.label_order {
@@ -610,7 +618,9 @@ impl LexemeService {
         let ctx = Ctx {
             mapped,
             docs,
+            families: &artifacts.families,
             tables: &tables,
+            language: &population.language,
             witnesses: &witnesses,
             key_vid,
             key: &key,
@@ -844,7 +854,7 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         fi_gloss: docs.feature_index("gloss"),
         fi_pos: docs.feature_index("part_of_speech"),
         fi_ln: docs.feature_index("louw_nida"),
-        fi_root: docs.feature_index("consonantal_root"),
+        fi_sdbh: docs.feature_index("sdbh_domain"),
     })
 }
 
@@ -852,7 +862,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
 struct Ctx<'a> {
     mapped: &'a MappedIndex,
     docs: &'a crate::artifacts::DocsIndex,
+    families: &'a crate::artifacts::FamiliesIndex,
     tables: &'a ProfileTables,
+    language: &'a str,
     witnesses: &'a [&'a EditionTables],
     /// The profiled word's identity key.
     key_vid: u16,
@@ -868,9 +880,11 @@ struct Ctx<'a> {
 
 /// Per-word accumulator: windows shared, plus the first-seen POS and gloss so
 /// the list can be read without a second lookup per row.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Cooc {
     count: u32,
+    /// Distinct text units, kept only where a section reports verses.
+    units: RoaringBitmap,
     pos: u16,
     gloss: u16,
 }
@@ -977,9 +991,11 @@ impl<'a> Ctx<'a> {
         counts.into_iter().max_by_key(|(_, c)| *c).map(|(vid, _)| vid)
     }
 
-    fn lexeme_ref(&self, key: u16, info: Cooc) -> LexemeRef {
+    fn lexeme_ref(&self, key: u16, info: &Cooc) -> LexemeRef {
         LexemeRef {
             lexeme: self.tables.label(self.docs, key),
+            key: self.key_string(key).unwrap_or_default().to_string(),
+            verses: info.units.len() as u32,
             part_of_speech: self
                 .tables
                 .fi_pos
@@ -1016,11 +1032,15 @@ impl<'a> Ctx<'a> {
             if key == 0 || key == self.key_vid {
                 continue;
             }
-            self.note(token, groups.entry(key).or_default());
+            let entry = groups.entry(key).or_default();
+            self.note(token, entry);
+            if let Some(unit) = self.mapped.token_text_unit(token) {
+                entry.units.insert(unit.get());
+            }
         }
         let mut out: Vec<LexemeRef> = groups
             .into_iter()
-            .map(|(key, info)| self.lexeme_ref(key, info))
+            .map(|(key, info)| self.lexeme_ref(key, &info))
             .collect();
         out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
         out.truncate(limit);
@@ -1131,24 +1151,95 @@ impl<'a> Ctx<'a> {
                 .unwrap_or_default(),
             domains: self
                 .tables
-                .fi_ln
-                .map(|fi| self.domain_codes(fi, 12))
+                .domain_feature(self.language)
+                .map(|(fi, sep)| self.domain_codes(fi, sep, 12))
                 .unwrap_or_default(),
         }
     }
 
-    /// Louw-Nida cells hold space-separated codes; count each code once per token.
-    fn domain_codes(&self, fi: usize, limit: usize) -> Vec<CountedValue> {
+    /// Domain cells hold several codes (Louw-Nida: space-separated, SDBH:
+    /// `|`-joined); count each code once per token.
+    fn domain_codes(&self, fi: usize, sep: char, limit: usize) -> Vec<CountedValue> {
         let mut counts: HashMap<String, u32> = HashMap::new();
         for token in self.occ.iter() {
             let vid = self.docs.token_feature_id(token, fi);
             if let Some(cell) = self.docs.feature_value(fi, vid) {
-                for code in cell.split_whitespace() {
+                for code in cell.split(sep).map(str::trim).filter(|c| !c.is_empty()) {
                     *counts.entry(code.to_string()).or_default() += 1;
                 }
             }
         }
         sorted_counts(counts, limit)
+    }
+
+    /// Occurrences of a key inside the scope, as (tokens, distinct verses).
+    fn key_count_in_scope(&self, key: &str) -> (u32, u32) {
+        let Some(mut tokens) = self.mapped.feature_tokens("lexeme_normalized", key) else {
+            return (0, 0);
+        };
+        tokens &= self.scope_tokens;
+        let mut units = RoaringBitmap::new();
+        for token in tokens.iter() {
+            if let Some(unit) = self.mapped.token_text_unit(token) {
+                units.insert(unit.get());
+            }
+        }
+        (tokens.len() as u32, units.len() as u32)
+    }
+
+    fn family_member(&self, key: &str, relation: &str, source: &str) -> Option<FamilyMember> {
+        let (count, verses) = self.key_count_in_scope(key);
+        if count == 0 {
+            return None;
+        }
+        let vid = self.docs.feature_value_id(self.tables.fi_key, key)?;
+        Some(FamilyMember {
+            lexeme: self.tables.label(self.docs, vid),
+            key: key.to_string(),
+            count,
+            verses,
+            relation: relation.to_string(),
+            source: source.to_string(),
+        })
+    }
+
+    /// Bases, derivatives and siblings, each limited to words that occur in
+    /// the population so every row is a search away.
+    fn family(&self) -> Option<WordFamily> {
+        let mut bases: Vec<FamilyMember> = self
+            .families
+            .bases(self.key)
+            .iter()
+            .filter_map(|e| self.family_member(&e.key, &e.relation, &e.source))
+            .collect();
+        let mut derivatives: Vec<FamilyMember> = self
+            .families
+            .derivatives(self.key)
+            .iter()
+            .filter_map(|e| self.family_member(&e.key, &e.relation, &e.source))
+            .collect();
+        let mut seen: Vec<&str> = vec![self.key];
+        let mut siblings: Vec<FamilyMember> = Vec::new();
+        for base in self.families.bases(self.key) {
+            for e in self.families.derivatives(&base.key) {
+                if seen.contains(&e.key.as_str()) {
+                    continue;
+                }
+                seen.push(e.key.as_str());
+                if let Some(m) = self.family_member(&e.key, &base.key, &e.source) {
+                    siblings.push(m);
+                }
+            }
+        }
+        for list in [&mut bases, &mut derivatives, &mut siblings] {
+            list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
+            list.truncate(MAX_FAMILY_MEMBERS);
+        }
+        (!bases.is_empty() || !derivatives.is_empty() || !siblings.is_empty()).then_some(WordFamily {
+            bases,
+            derivatives,
+            siblings,
+        })
     }
 
     fn distribution(&self, level: DistributionLevel) -> LexemeDistribution {
@@ -1409,39 +1500,15 @@ impl<'a> Ctx<'a> {
         sorted_counts(counts, MAX_FORMS)
     }
 
-    fn collocations(&self, requested: CollocationWindow, limit: usize) -> Collocations {
-        if self.occ.len() > MAX_COLLOCATION_OCCURRENCES {
-            return Collocations {
-                window: requested.label(),
-                windows: 0,
-                total_windows: 0,
-                items: Vec::new(),
-                skipped: Some(format!(
-                    "{} occurrences; collocations are not computed above {}",
-                    self.occ.len(),
-                    MAX_COLLOCATION_OCCURRENCES
-                )),
-            };
-        }
-        match requested.scope() {
-            Some(kind) => self.scope_collocations(kind, requested.label(), limit),
-            None => {
-                let CollocationWindow::Tokens(n) = requested else {
-                    unreachable!("non-scope windows are token windows");
-                };
-                self.window_collocations(n, limit)
-            }
-        }
-    }
-
-    /// Scope ids of `tokens` at `kind`, restricted to witnesses that have that
-    /// level of syntax data.
-    fn scopes_of(&self, tokens: &RoaringBitmap, kind: ScopeKind, with_syntax: &[bool]) -> RoaringBitmap {
+    /// Scope ids of `tokens` at `kind` within the given witnesses.
+    fn scopes_of(
+        &self,
+        tokens: &RoaringBitmap,
+        kind: ScopeKind,
+        witnesses: &[&EditionTables],
+    ) -> RoaringBitmap {
         let mut out = RoaringBitmap::new();
-        for (w, ed) in self.witnesses.iter().enumerate() {
-            if !with_syntax[w] {
-                continue;
-            }
+        for ed in witnesses {
             let mut lane = RoaringBitmap::new();
             lane.insert_range(ed.lo..ed.hi);
             lane &= tokens;
@@ -1454,141 +1521,78 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    fn scope_collocations(&self, kind: ScopeKind, label: String, limit: usize) -> Collocations {
-        // Witnesses without this level of syntax fall back to the verse: two
-        // lanes, each with its own baseline, so an LXX word still gets
-        // neighbours when profiled beside the SBLGNT.
-        let has_kind: Vec<bool> = self
+    /// Collocations over exactly the witnesses that have the requested window.
+    /// No fallback to a coarser window: a client must be able to reproduce
+    /// every count with `/v1/search` over `editions`, `scope = window` and the
+    /// two keys, and a mixed window would answer a query nobody can pose.
+    fn collocations(&self, window: CollocationWindow, limit: usize) -> Collocations {
+        let kind = window.scope();
+        let (included, excluded): (Vec<&EditionTables>, Vec<&EditionTables>) = self
             .witnesses
             .iter()
-            .map(|ed| !ed.scopes[scope_index(kind)].is_empty())
-            .collect();
-        let fallback: Vec<bool> = has_kind.iter().map(|b| !b).collect();
-        let mut lanes: Vec<(ScopeKind, &[bool])> = vec![(kind, &has_kind)];
-        let fallback_names: Vec<&str> = self
-            .witnesses
+            .copied()
+            .partition(|ed| !ed.scopes[scope_index(kind)].is_empty());
+        let editions: Vec<String> = included.iter().map(|ed| ed.slug.clone()).collect();
+        let excluded: Vec<ExcludedEdition> = excluded
             .iter()
-            .zip(&fallback)
-            .filter(|(_, fb)| **fb)
-            .map(|(ed, _)| ed.slug.as_str())
-            .collect();
-        if !fallback_names.is_empty() && kind != ScopeKind::Verse {
-            lanes.push((ScopeKind::Verse, &fallback));
-        }
-        let label = if fallback_names.is_empty() || kind == ScopeKind::Verse {
-            label
-        } else {
-            format!("{label} (verse for {})", fallback_names.join(", "))
-        };
-
-        let mut cooc: HashMap<u16, Cooc> = HashMap::new();
-        let mut f_w = 0u32;
-        let mut n = 0u32;
-        // Per lane: (kind, baseline scopes) for scoring candidates afterwards.
-        let mut baselines: Vec<(ScopeKind, RoaringBitmap)> = Vec::new();
-        let mut members = RoaringBitmap::new();
-        let mut seen: Vec<u16> = Vec::new();
-        for (lane_kind, lane_witnesses) in lanes {
-            let baseline = if self.has_range {
-                self.scopes_of(self.scope_tokens, lane_kind, lane_witnesses)
-            } else {
-                let mut all = RoaringBitmap::new();
-                for (w, ed) in self.witnesses.iter().enumerate() {
-                    if lane_witnesses[w] {
-                        all |= &ed.scopes[scope_index(lane_kind)];
-                    }
-                }
-                all
-            };
-            let target_scopes = self.scopes_of(self.occ, lane_kind, lane_witnesses);
-            for sid in target_scopes.iter() {
-                members.clear();
-                self.mapped.scope_tokens_into(lane_kind, sid, &mut members);
-                seen.clear();
-                for token in members.iter() {
-                    let key = self.key_of(token);
-                    if key == 0 || key == self.key_vid || seen.contains(&key) {
-                        continue;
-                    }
-                    seen.push(key);
-                    self.note(token, cooc.entry(key).or_default());
-                }
-            }
-            f_w += target_scopes.len() as u32;
-            n += baseline.len() as u32;
-            baselines.push((lane_kind, baseline));
-        }
-
-        let mut candidates: Vec<(u16, Cooc)> = cooc.into_iter().collect();
-        candidates.sort_by(|a, b| b.1.count.cmp(&a.1.count));
-        candidates.truncate(CANDIDATE_COLLOCATES);
-
-        let mut items: Vec<Collocate> = candidates
-            .into_iter()
-            .filter_map(|(key, info)| {
-                let key_string = self.key_string(key)?;
-                let f_c: u32 = baselines
-                    .iter()
-                    .map(|(lane_kind, baseline)| {
-                        self.mapped
-                            .feature_scopes(*lane_kind, "lexeme_normalized", key_string)
-                            .map(|scopes| scopes.intersection_len(baseline) as u32)
-                            .unwrap_or(0)
-                    })
-                    .sum::<u32>()
-                    .max(info.count);
-                let reference = self.lexeme_ref(key, info);
-                Some(Collocate {
-                    lexeme: reference.lexeme,
-                    part_of_speech: reference.part_of_speech,
-                    gloss: reference.gloss,
-                    count: info.count,
-                    frequency: f_c,
-                    score: log_likelihood(info.count, f_w, f_c, n),
-                })
+            .map(|ed| ExcludedEdition {
+                edition: ed.slug.clone(),
+                reason: format!("no {} data", window.label()),
             })
             .collect();
-        sort_by_score(&mut items);
-        items.truncate(limit);
-
-        Collocations {
-            window: label,
-            windows: f_w,
-            total_windows: n,
-            items,
-            skipped: None,
+        let empty = |skipped: Option<String>| Collocations {
+            window: window.label().to_string(),
+            editions: editions.clone(),
+            excluded: excluded.clone(),
+            windows: 0,
+            total_windows: 0,
+            items: Vec::new(),
+            skipped,
+        };
+        if included.is_empty() {
+            return empty(Some(format!(
+                "no witness in the population has {} data",
+                window.label()
+            )));
         }
-    }
+        if self.occ.len() > MAX_COLLOCATION_OCCURRENCES {
+            return empty(Some(format!(
+                "{} occurrences; collocations are not computed above {}",
+                self.occ.len(),
+                MAX_COLLOCATION_OCCURRENCES
+            )));
+        }
 
-    fn window_collocations(&self, n_tokens: u8, limit: usize) -> Collocations {
-        let n_tokens = n_tokens as u32;
+        let baseline = if self.has_range {
+            self.scopes_of(self.scope_tokens, kind, &included)
+        } else {
+            let mut all = RoaringBitmap::new();
+            for ed in &included {
+                all |= &ed.scopes[scope_index(kind)];
+            }
+            all
+        };
+        let target_scopes = self.scopes_of(self.occ, kind, &included);
+
         let mut cooc: HashMap<u16, Cooc> = HashMap::new();
+        let mut members = RoaringBitmap::new();
         let mut seen: Vec<u16> = Vec::new();
-        for token in self.occ.iter() {
-            let Some(ed) = self.witness_of(token) else {
-                continue;
-            };
-            let unit = self.mapped.token_text_unit(token);
+        for sid in target_scopes.iter() {
+            members.clear();
+            self.mapped.scope_tokens_into(kind, sid, &mut members);
             seen.clear();
-            let lo = token.saturating_sub(n_tokens).max(ed.lo);
-            let hi = (token + n_tokens + 1).min(ed.hi);
-            for neighbour in lo..hi {
-                if neighbour == token || self.mapped.token_text_unit(neighbour) != unit {
-                    continue;
-                }
-                let key = self.key_of(neighbour);
+            for token in members.iter() {
+                let key = self.key_of(token);
                 if key == 0 || key == self.key_vid || seen.contains(&key) {
                     continue;
                 }
                 seen.push(key);
-                self.note(neighbour, cooc.entry(key).or_default());
+                self.note(token, cooc.entry(key).or_default());
             }
         }
+        let f_w = target_scopes.len() as u32;
+        let n = baseline.len() as u32;
 
-        // Windows are token positions here: the target opens 2n slots per
-        // occurrence, and a collocate's baseline is its token frequency.
-        let n = self.scope_tokens.len() as u32;
-        let f_w = ((self.occ.len() as u32).saturating_mul(2 * n_tokens)).min(n);
         let mut candidates: Vec<(u16, Cooc)> = cooc.into_iter().collect();
         candidates.sort_by(|a, b| b.1.count.cmp(&a.1.count));
         candidates.truncate(CANDIDATE_COLLOCATES);
@@ -1599,13 +1603,14 @@ impl<'a> Ctx<'a> {
                 let key_string = self.key_string(key)?;
                 let f_c = self
                     .mapped
-                    .feature_tokens("lexeme_normalized", key_string)
-                    .map(|b| b.intersection_len(self.scope_tokens) as u32)
-                    .unwrap_or(info.count)
+                    .feature_scopes(kind, "lexeme_normalized", key_string)
+                    .map(|scopes| scopes.intersection_len(&baseline) as u32)
+                    .unwrap_or(0)
                     .max(info.count);
-                let reference = self.lexeme_ref(key, info);
+                let reference = self.lexeme_ref(key, &info);
                 Some(Collocate {
                     lexeme: reference.lexeme,
+                    key: reference.key,
                     part_of_speech: reference.part_of_speech,
                     gloss: reference.gloss,
                     count: info.count,
@@ -1618,8 +1623,10 @@ impl<'a> Ctx<'a> {
         items.truncate(limit);
 
         Collocations {
-            window: format!("{n_tokens}"),
-            windows: self.occ.len() as u32,
+            window: window.label().to_string(),
+            editions,
+            excluded,
+            windows: f_w,
             total_windows: n,
             items,
             skipped: None,
@@ -1627,29 +1634,18 @@ impl<'a> Ctx<'a> {
     }
 
     fn related(&self) -> RelatedLexemes {
-        let root = self.tables.fi_root.and_then(|fi| {
-            let vid = self.dominant_vid(fi)?;
-            let root = self.docs.feature_value(fi, vid)?;
-            let mut tokens = self.mapped.feature_tokens("consonantal_root", root)?;
-            tokens &= self.scope_tokens;
-            let lexemes = self.group_by_key(&tokens, MAX_ROOT_FAMILY);
-            (!lexemes.is_empty()).then(|| RootFamily {
-                root: root.to_string(),
-                lexemes,
-            })
-        });
-
-        let domains = match self.tables.fi_ln {
-            Some(fi) => self
-                .domain_codes(fi, MAX_DOMAIN_CODES)
+        let domains = match self.tables.domain_feature(self.language) {
+            Some((fi, sep)) => self
+                .domain_codes(fi, sep, MAX_DOMAIN_CODES)
                 .into_iter()
                 .filter_map(|code| {
                     // A cell is a list of codes, so every cell naming this
                     // code contributes; the postings are keyed by whole cell.
+                    let feature = self.docs.feature_name(fi)?;
                     let mut tokens = RoaringBitmap::new();
                     for (_, cell) in self.docs.feature_values(fi) {
-                        if cell.split_whitespace().any(|c| c == code.value) {
-                            if let Some(posting) = self.mapped.feature_tokens("louw_nida", cell) {
+                        if cell.split(sep).any(|c| c.trim() == code.value) {
+                            if let Some(posting) = self.mapped.feature_tokens(feature, cell) {
                                 tokens |= posting;
                             }
                         }
@@ -1665,6 +1661,9 @@ impl<'a> Ctx<'a> {
             None => Vec::new(),
         };
 
-        RelatedLexemes { root, domains }
+        RelatedLexemes {
+            family: self.family(),
+            domains,
+        }
     }
 }

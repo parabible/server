@@ -359,7 +359,8 @@ pub struct LexemeSummary {
     pub part_of_speech: Vec<CountedValue>,
     /// Token glosses, as the sources tagged them. A gloss range, not a sense list.
     pub glosses: Vec<CountedValue>,
-    /// Louw-Nida codes on the lexeme's tokens (Greek only).
+    /// Semantic domain codes on the lexeme's tokens: Louw-Nida for Greek,
+    /// SDBH domains for Hebrew.
     pub domains: Vec<CountedValue>,
 }
 
@@ -425,12 +426,20 @@ pub struct FacetCell {
     pub count: u32,
 }
 
+/// Every count here is reproducible with `/v1/search`: `searchEditions` set to
+/// `editions`, `scope` set to `window`, the same `range`, and the two keys as
+/// `lexeme_normalized` terms. Witnesses lacking the window are left out rather
+/// than counted with a coarser one, so the section answers a query a client
+/// can actually pose.
 #[derive(Serialize, ToSchema)]
 pub struct Collocations {
-    /// The window actually used. Witnesses without syntax data fall back to
-    /// `verse` when a syntactic window is requested.
+    /// One of the search scopes: phrase, clause, sentence, verse.
     pub window: String,
-    /// Windows (scopes or occurrences) that contained the lexeme.
+    /// Witnesses aggregated: those in the population with data at this window.
+    pub editions: Vec<String>,
+    /// Witnesses in the population left out, and why.
+    pub excluded: Vec<ExcludedEdition>,
+    /// Windows that contained the lexeme.
     pub windows: u32,
     /// Windows available in scope; the association baseline.
     pub total_windows: u32,
@@ -439,9 +448,18 @@ pub struct Collocations {
     pub skipped: Option<String>,
 }
 
+#[derive(Serialize, ToSchema, Clone)]
+pub struct ExcludedEdition {
+    pub edition: String,
+    pub reason: String,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct Collocate {
+    /// Display label (New Testament spelling first).
     pub lexeme: String,
+    /// Identity key, for a `lexeme_normalized` search term.
+    pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_of_speech: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -456,30 +474,53 @@ pub struct Collocate {
 
 #[derive(Serialize, ToSchema)]
 pub struct LexemeRef {
+    /// Display label (New Testament spelling first).
     pub lexeme: String,
+    /// Identity key, for a `lexeme_normalized` search term.
+    pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_of_speech: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gloss: Option<String>,
+    /// Tokens.
     pub count: u32,
+    /// Distinct verses: what a verse-scope search for this row returns.
+    pub verses: u32,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct RelatedLexemes {
-    /// Other lexemes with the same consonantal skeleton (Hebrew). The BHSA's
-    /// `consonantal_root` is the lexeme stripped of vowels, so this groups
-    /// homographs and same-root formations (דבר speak, דָּבָר word, דֶּבֶר plague)
-    /// rather than a derivational root family.
+    /// Words related by form: what this word derives from, what derives from
+    /// it, and what shares a base with it. Greek from Strong's derivation
+    /// notes plus a preverb heuristic for verbs Strong's lacks; Hebrew from
+    /// Strong's Hebrew. Only words occurring in the population are listed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub root: Option<RootFamily>,
-    /// Other lexemes tagged with the same Louw-Nida code (Greek).
+    pub family: Option<WordFamily>,
+    /// Words related by meaning: the same Louw-Nida code (Greek) or the same
+    /// SDBH semantic domain (Hebrew).
     pub domains: Vec<DomainSiblings>,
 }
 
 #[derive(Serialize, ToSchema)]
-pub struct RootFamily {
-    pub root: String,
-    pub lexemes: Vec<LexemeRef>,
+pub struct WordFamily {
+    pub bases: Vec<FamilyMember>,
+    pub derivatives: Vec<FamilyMember>,
+    /// Other words derived from the same base.
+    pub siblings: Vec<FamilyMember>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FamilyMember {
+    pub lexeme: String,
+    pub key: String,
+    /// Occurrences in scope, as tokens.
+    pub count: u32,
+    /// Distinct verses: what a verse-scope search for the key returns.
+    pub verses: u32,
+    /// `compound`, `derivative`, or for siblings the shared base's key.
+    pub relation: String,
+    /// `strongs` or `preverb-heuristic`.
+    pub source: String,
 }
 
 #[derive(Serialize, ToSchema)]

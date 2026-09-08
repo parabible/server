@@ -9,11 +9,12 @@ use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, BookDistribution, ChapterDistribution, Collocate, Collocations,
     CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
-    EditionsResponse, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
+    EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
     LexemeProfileResponse, LexemeRef, LexemeSummary, Population, Spelling,
     LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
     LexiconHeadwordsResponse, LexiconsResponse, NoteResponse, RangeInfo, Resource,
-    RelatedLexemes, ResourcesResponse, RootFamily, SearchResponse, TextResponse, TokenResponse,
+    RelatedLexemes, ResourcesResponse, SearchResponse, TextResponse, TokenResponse, WordFamily,
+    FamilyMember,
 };
 use crate::models::search::SearchScope;
 
@@ -73,8 +74,10 @@ use crate::models::search::SearchScope;
         FacetAxis,
         Collocations,
         Collocate,
+        ExcludedEdition,
         RelatedLexemes,
-        RootFamily,
+        WordFamily,
+        FamilyMember,
         DomainSiblings,
         LexemeRef,
         NoteResponse,

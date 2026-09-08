@@ -5,11 +5,13 @@
 //! arrays, so reference resolution costs microseconds rather than round trips.
 
 pub mod docs;
+pub mod families;
 pub mod hydrate;
 pub mod lexicon;
 pub mod range;
 
 pub use docs::DocsIndex;
+pub use families::FamiliesIndex;
 pub use hydrate::HydrateIndex;
 pub use lexicon::LexiconIndex;
 pub use range::RangeIndex;
@@ -25,6 +27,7 @@ pub struct Artifacts {
     pub hydrate: HydrateIndex,
     pub docs: DocsIndex,
     pub lexicon: LexiconIndex,
+    pub families: FamiliesIndex,
     pub schema_version: u32,
 }
 
@@ -60,6 +63,7 @@ impl Artifacts {
             hydrate: HydrateIndex::open(dir)?,
             docs: DocsIndex::open(dir)?,
             lexicon: LexiconIndex::open(dir)?,
+            families: FamiliesIndex::open(dir)?,
             schema_version,
         })
     }

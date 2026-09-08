@@ -33,6 +33,7 @@ impl AppState {
                     tracing::info!(
                         artifact_dir = dir,
                         schema_version = loaded.schema_version,
+                        family_edges = loaded.families.edges(),
                         "Loaded serving artifacts"
                     );
                     Some(Arc::new(loaded))
