@@ -112,6 +112,7 @@ Stores footnotes and apparatus entries.
 | `/v1/editions/{slug}/tokens/{id}` | GET | Get full token data |
 | `/v1/editions/{slug}/notes/{id}` | GET | Get footnote content |
 | `/v1/search` | GET | Advanced multi-term search |
+| `/v1/lexemes/{lexeme}` | GET | Usage profile of a lexeme across the texts in its language: distribution, paradigm heatmaps, collocations |
 
 ### 4.2 Reference Format
 

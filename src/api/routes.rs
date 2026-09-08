@@ -7,10 +7,13 @@ use crate::api::handlers;
 use crate::api::state::AppState;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
-    Book, CorporaResponse, Corpus, Edition, EditionContent, EditionsResponse, Feature,
+    Book, BookDistribution, ChapterDistribution, Collocate, Collocations,
+    CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
+    EditionsResponse, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
+    LexemeProfileResponse, LexemeRef, LexemeSummary, Population, Spelling,
     LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
     LexiconHeadwordsResponse, LexiconsResponse, NoteResponse, RangeInfo, Resource,
-    ResourcesResponse, SearchResponse, TextResponse, TokenResponse,
+    RelatedLexemes, ResourcesResponse, RootFamily, SearchResponse, TextResponse, TokenResponse,
 };
 use crate::models::search::SearchScope;
 
@@ -27,6 +30,7 @@ use crate::models::search::SearchScope;
         handlers::editions::get_editions,
         handlers::text::get_text,
         handlers::tokens::get_token,
+        handlers::lexemes::get_lexeme_profile,
         handlers::notes::get_note,
         handlers::search::search,
         handlers::lexicon::get_lexicons,
@@ -53,6 +57,26 @@ use crate::models::search::SearchScope;
         EditionContent,
         TokenResponse,
         Feature,
+        // Lexeme profile
+        LexemeProfileResponse,
+        LexemeSummary,
+        LexemeDistribution,
+        BookDistribution,
+        ChapterDistribution,
+        FeatureBreakdown,
+        CountedValue,
+        CorpusCount,
+        Population,
+        Spelling,
+        Facet,
+        FacetCell,
+        FacetAxis,
+        Collocations,
+        Collocate,
+        RelatedLexemes,
+        RootFamily,
+        DomainSiblings,
+        LexemeRef,
         NoteResponse,
         SearchResponse,
         SearchScope,
@@ -102,6 +126,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Search
         .route("/v1/search", get(handlers::search::search))
         // Lexicon
+        .route(
+            "/v1/lexemes/{lexeme}",
+            get(handlers::lexemes::get_lexeme_profile),
+        )
         .route("/v1/lexicons", get(handlers::lexicon::get_lexicons))
         .route(
             "/v1/lexicons/entries",

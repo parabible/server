@@ -1,6 +1,7 @@
 pub mod corpora;
 pub mod editions;
 pub mod health;
+pub mod lexemes;
 pub mod lexicon;
 pub mod notes;
 pub mod resources;

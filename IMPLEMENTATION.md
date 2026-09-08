@@ -1652,6 +1652,46 @@ curl "http://localhost:3000/v1/lexicons/lexicon.sdbg/entries/2456"
 
 ---
 
+## Phase 7: Lexeme Profiles
+
+**Goal**: An analytical view of a word beyond its morphology: how often, where, in which paradigm cells, with which neighbours.
+
+**File**: `src/services/lexeme_service.rs`, `src/api/handlers/lexemes.rs`
+
+The subject is the word in a language; editions are *witnesses* to a corpus. By default the population is every word-level edition in the lexeme's language with one witness per book (variant texts such as `bible.rahlfs_lxx.jdg_a` are excluded unless named in `witnesses`), narrowed by `range`. Rank, density and distribution are relative to that population, which is what "how is this word used in Paul" asks.
+
+Artifact-only (needs `ARTIFACT_DIR`). Nothing is precomputed on disk: the spellings' posting bitmaps are intersected with the population's tokens (and with the range mask) and every section is a pass over that set. Startup tables, built once on first request: token -> (book, chapter) per edition using the edition's own tradition, token totals per chapter (the density denominator), scope-id sets per syntactic level, per-lexeme counts, and normalized-form -> spellings per edition.
+
+**Identity.** The profile is keyed on `lexeme_normalized`, the identity key the data pipeline computes (`data3/lib/lexicon_normalization.py::lexeme_key`): diacritics stripped, except for *contested* homographs (εἰς/εἷς, οὐ/οὗ, τίς/τις) which keep theirs; voice variants of one verb merged (φοβέομαι/φοβέω) and Macula's parenthesis lemmas reconciled via `data3/lib/lexeme_reconciliation.json`; Hebrew keyed on the pointed lexeme. The key is never shown. Each edition keeps the lemma its readers know; where one `label` is needed the New Testament tagger's spelling wins, then the LXX's, then the Apostolic Fathers'. The path segment may be any spelling in the cluster, the key itself, or an unaccented form (resolved diacritic-blind when unambiguous). The response lists `spellings` (every spelling sharing the key, per witness); several inside one witness are tagging noise worth fixing upstream.
+
+`GET /v1/lexemes/{lexeme}` parameters:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `language` | `grc` or `hbo`; inferred from the lexeme's script when omitted. |
+| `range` | Same vocabulary as `/v1/search`: corpora, books, chapter ranges. Restricts every section; whole-population figures in `summary` stay whole-population. |
+| `witnesses` | Comma-separated editions to stand for the language, replacing the default selection. |
+| `include` | `summary,distribution,morphology,paradigm,collocations,related,lexicon,forms`; default all but `forms`. |
+| `by` | Distribution depth: `corpus`, `book`, `chapter` (default). |
+| `facet` | Up to three features to cross-tabulate (`stem,tense`). |
+| `window` | Collocation window: `phrase`, `clause` (default), `sentence`, `verse`, or `1`-`20` tokens either side. Witnesses without syntax data fall back to `verse` in their own lane. |
+| `limit` | Collocates returned, 1-100, default 30. |
+
+Sections: `summary` (counts, density per 10k, rank and percentile among lexemes in scope, per-corpus densities, POS, gloss range, Louw-Nida codes), `distribution` (per corpus, per book in reading order, every chapter so a sparkline has its axis), `morphology` (value counts per feature), `paradigm` (heatmap-ready cross-tabs chosen by POS and language: tense×mood, person×number, tense×voice for Greek verbs; stem×form, person×number for Hebrew verbs; case×number and case×gender for nominals; axes in paradigm order), `facets` (caller's cross-tabs), `collocations` (counted once per window, scored by signed log-likelihood; skipped above 80k occurrences), `related` (Hebrew consonantal siblings, Greek Louw-Nida siblings), `lexicon` (entries for any counted spelling), `forms` (surface forms, opt-in).
+
+Chapters are witness-local (LXX Psalm 118, not 119) so cells stack across editions only at book level. Any grouping of books (Pauline letters) is a client-side sum over the cells.
+
+### Verification
+
+```bash
+curl "http://localhost:3000/v1/lexemes/λόγος"
+curl "http://localhost:3000/v1/lexemes/δικαιοσύνη?range=ROM,1CO,2CO,GAL,EPH,PHP,COL,1TH,2TH,1TI,2TI,TIT,PHM&include=summary,distribution&by=book"
+curl "http://localhost:3000/v1/lexemes/ברא?window=phrase&facet=stem,verbal_form"
+curl "http://localhost:3000/v1/lexemes/λόγος?witnesses=bible.rahlfs_lxx,bible.rahlfs_lxx.jdg_a&include=collocations&window=3"
+```
+
+---
+
 ## Complete Route Summary
 
 | Route | Handler | Description |
@@ -1663,6 +1703,7 @@ curl "http://localhost:3000/v1/lexicons/lexicon.sdbg/entries/2456"
 | `GET /v1/editions/:slug/tokens/:id` | `tokens::get_token` | Get token data; `?include=lexicon` for entry refs |
 | `GET /v1/editions/:slug/notes/:id` | `notes::get_note` | Get footnote |
 | `GET /v1/search` | `search::search` | Multi-term search |
+| `GET /v1/lexemes/:lexeme` | `lexemes::get_lexeme_profile` | Usage profile of a lexeme across its language; `?range=`, `?witnesses=`, `?facet=`, `?window=` |
 | `GET /v1/lexicons` | `lexicon::get_lexicons` | List lexicon slugs |
 | `GET /v1/lexicons/:slug/entries/:id` | `lexicon::get_lexicon_entry` | Full entry with HTML |
 

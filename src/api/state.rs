@@ -5,7 +5,7 @@ use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::db::client::DbClient;
 use crate::services::{
-    EditionService, LexiconService, ResourceService, SearchService, TextService,
+    EditionService, LexemeService, LexiconService, ResourceService, SearchService, TextService,
 };
 
 pub struct AppState {
@@ -15,6 +15,7 @@ pub struct AppState {
     pub search_service: SearchService,
     pub edition_service: EditionService,
     pub lexicon_service: LexiconService,
+    pub lexeme_service: LexemeService,
     pub resource_service: ResourceService,
 }
 
@@ -44,6 +45,7 @@ impl AppState {
             text_service: TextService::with_artifacts(db.clone(), artifacts.clone()),
             search_service: SearchService::with_artifacts(db.clone(), artifacts.clone()),
             lexicon_service: LexiconService::with_artifacts(db.clone(), artifacts.clone()),
+            lexeme_service: LexemeService::with_artifacts(artifacts.clone()),
             edition_service: EditionService::with_artifacts(db.clone(), artifacts.clone()),
             resource_service: ResourceService::with_artifacts(db.clone(), artifacts.clone()),
             artifacts,

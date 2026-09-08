@@ -246,3 +246,244 @@ pub struct SearchResponse {
     pub page_size: u32,
     pub results: Vec<SearchResultRow>,
 }
+
+// === Lexeme Profile ===
+
+/// How one lexeme is used across a population of texts: every word-level
+/// edition in its language by default, narrowed by `range`. Editions are
+/// witnesses to the corpus, not the subject, so counts, ranks and densities
+/// are relative to the population requested.
+#[derive(Serialize, ToSchema)]
+pub struct LexemeProfileResponse {
+    /// The lexeme as requested.
+    pub lexeme: String,
+    /// The spelling shown for this word wherever one label is needed: the New
+    /// Testament tagger's where the word occurs there, else the LXX's, else
+    /// the Apostolic Fathers'.
+    pub label: String,
+    /// The identity key (`lexeme_normalized`) the profile was computed for.
+    /// Not meant for display; it is what search terms can filter on.
+    pub key: String,
+    pub language: String,
+    /// The range the profile was restricted to, as requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    pub population: Population,
+    /// Every spelling that shares the key, per witness, with whole-edition
+    /// counts. Several spellings inside one witness are tagging noise worth
+    /// fixing upstream (λεγω beside λέγω).
+    pub spellings: Vec<Spelling>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LexemeSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<LexemeDistribution>,
+    /// One breakdown per morphological feature the lexeme's tokens carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morphology: Option<Vec<FeatureBreakdown>>,
+    /// Heatmap-ready cross-tabs chosen by part of speech and language: tense
+    /// by mood and person by number for Greek verbs, stem by form for Hebrew
+    /// verbs, case by number for nominals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paradigm: Option<Vec<Facet>>,
+    /// Cross-tabulations requested with `facet`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facets: Option<Vec<Facet>>,
+    /// Surface forms, most frequent first. Opt-in via `include=forms`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forms: Option<Vec<CountedValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collocations: Option<Collocations>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related: Option<RelatedLexemes>,
+    /// Lexicon entries for any of the counted spellings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexicon_entries: Option<Vec<LexiconEntryRef>>,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct Population {
+    /// Editions whose tokens make up the population, one per book by default.
+    pub witnesses: Vec<String>,
+    /// Word-level editions in the language left out because they are variant
+    /// texts of a witness (Judges A beside Rahlfs). Select them with `witnesses`.
+    pub excluded_variants: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct Spelling {
+    pub edition: String,
+    pub lexeme: String,
+    /// Tokens in the whole edition, before any range.
+    pub count: u32,
+    /// Whether this is the string the caller asked for.
+    pub exact: bool,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct CountedValue {
+    pub value: String,
+    pub count: u32,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct CorpusCount {
+    pub corpus: String,
+    pub count: u32,
+    /// Population tokens in this corpus.
+    pub tokens: u32,
+    pub per_10k: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LexemeSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexeme_normalized: Option<String>,
+    /// Occurrences inside the range (or the whole population without one).
+    pub occurrences: u32,
+    /// Distinct text units (verses) those occurrences fall in.
+    pub verses: u32,
+    /// Population tokens inside the same range; the density denominator.
+    pub tokens_in_scope: u32,
+    pub per_10k: f64,
+    /// Whole-population figures, unaffected by `range`.
+    pub population_occurrences: u32,
+    pub population_tokens: u32,
+    /// 1 is the most frequent lexeme in scope, ranked among identity keys.
+    pub rank: u32,
+    /// Distinct lexemes (identity keys) in scope.
+    pub lexeme_types: u32,
+    /// Share of lexeme types that occur less often than this one, 0-100.
+    pub percentile: f64,
+    /// Occurrences, tokens and density per corpus in scope.
+    pub by_corpus: Vec<CorpusCount>,
+    pub part_of_speech: Vec<CountedValue>,
+    /// Token glosses, as the sources tagged them. A gloss range, not a sense list.
+    pub glosses: Vec<CountedValue>,
+    /// Louw-Nida codes on the lexeme's tokens (Greek only).
+    pub domains: Vec<CountedValue>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LexemeDistribution {
+    /// `corpus`, `book` or `chapter`: the finest level present.
+    pub by: String,
+    pub corpora: Vec<CorpusCount>,
+    /// Books in reading order (OT, deuterocanon, NT, Apostolic Fathers), only
+    /// those with occurrences. Empty when `by=corpus`.
+    pub books: Vec<BookDistribution>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BookDistribution {
+    /// The reference token for the book, e.g. `ROM` or `1Clem`.
+    pub book: String,
+    pub corpus: String,
+    pub count: u32,
+    /// Population tokens in this book.
+    pub tokens: u32,
+    pub per_10k: f64,
+    /// Every chapter of the book, zeros included, so a sparkline has its axis.
+    /// Chapter labels are the witness's own (LXX Psalm 118, not 119).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<Vec<ChapterDistribution>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ChapterDistribution {
+    pub chapter: String,
+    pub count: u32,
+    pub tokens: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FeatureBreakdown {
+    pub feature: String,
+    pub values: Vec<CountedValue>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Facet {
+    pub features: Vec<String>,
+    /// One axis per feature, values in paradigm order (nom, gen, dat, acc,
+    /// voc; sg, pl; pres, impf, fut, aor, perf, plupf) where the feature has
+    /// one, otherwise by frequency. Only values that occur are listed, and `-`
+    /// stands for "unset".
+    pub axes: Vec<FacetAxis>,
+    /// Cells with at least one token, largest first.
+    pub cells: Vec<FacetCell>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FacetAxis {
+    pub feature: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FacetCell {
+    pub values: Vec<String>,
+    pub count: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Collocations {
+    /// The window actually used. Witnesses without syntax data fall back to
+    /// `verse` when a syntactic window is requested.
+    pub window: String,
+    /// Windows (scopes or occurrences) that contained the lexeme.
+    pub windows: u32,
+    /// Windows available in scope; the association baseline.
+    pub total_windows: u32,
+    pub items: Vec<Collocate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Collocate {
+    pub lexeme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of_speech: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    /// Windows containing both lexemes.
+    pub count: u32,
+    /// Windows containing the collocate at all.
+    pub frequency: u32,
+    /// Signed log-likelihood (G²); larger means more strongly associated.
+    pub score: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LexemeRef {
+    pub lexeme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of_speech: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    pub count: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RelatedLexemes {
+    /// Other lexemes with the same consonantal skeleton (Hebrew). The BHSA's
+    /// `consonantal_root` is the lexeme stripped of vowels, so this groups
+    /// homographs and same-root formations (דבר speak, דָּבָר word, דֶּבֶר plague)
+    /// rather than a derivational root family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootFamily>,
+    /// Other lexemes tagged with the same Louw-Nida code (Greek).
+    pub domains: Vec<DomainSiblings>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RootFamily {
+    pub root: String,
+    pub lexemes: Vec<LexemeRef>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DomainSiblings {
+    pub code: String,
+    pub lexemes: Vec<LexemeRef>,
+}
