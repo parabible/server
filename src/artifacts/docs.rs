@@ -82,6 +82,9 @@ pub struct DocsIndex {
     /// Feature names in id order, with the per-feature value dictionaries.
     feature_names: Vec<String>,
     feature_values: Vec<Vec<String>>,
+    /// value -> id, per feature. The lexeme profile looks values up by string
+    /// (the requested lexeme, a collocate's posting key) as often as by id.
+    feature_value_ids: Vec<HashMap<String, u16>>,
 }
 
 impl DocsIndex {
@@ -109,6 +112,17 @@ impl DocsIndex {
         let feature_values = (0..feature_names.len())
             .map(|fi| read_lines(dir, &format!("featdict.{fi}.txt")))
             .collect::<Result<Vec<_>, _>>()?;
+        let feature_value_ids = feature_values
+            .iter()
+            .map(|values| {
+                values
+                    .iter()
+                    .enumerate()
+                    .filter(|(id, value)| *id > 0 && !value.is_empty())
+                    .map(|(id, value)| (value.clone(), id as u16))
+                    .collect()
+            })
+            .collect();
 
         Ok(Self {
             meta,
@@ -122,7 +136,67 @@ impl DocsIndex {
             surfaces: read_lines(dir, "surfaces.txt")?,
             feature_names,
             feature_values,
+            feature_value_ids,
         })
+    }
+
+    // --- Token-level access by artifact token number -------------------------
+    //
+    // The search bitmaps number tokens the same way `tokfeat.u16` and
+    // `tok2surf.u32` do, so a posting can be described without going back
+    // through (edition, local id).
+
+    pub fn feature_count(&self) -> usize {
+        self.feature_names.len()
+    }
+
+    pub fn feature_index(&self, name: &str) -> Option<usize> {
+        self.feature_names.iter().position(|n| n == name)
+    }
+
+    pub fn feature_name(&self, fi: usize) -> Option<&str> {
+        self.feature_names.get(fi).map(String::as_str)
+    }
+
+    /// Value id of a feature value, or `None` when no token carries it.
+    pub fn feature_value_id(&self, fi: usize, value: &str) -> Option<u16> {
+        self.feature_value_ids.get(fi)?.get(value).copied()
+    }
+
+    pub fn feature_value(&self, fi: usize, vid: u16) -> Option<&str> {
+        if vid == 0 {
+            return None;
+        }
+        self.feature_values.get(fi)?.get(vid as usize).map(String::as_str)
+    }
+
+    /// Every value of a feature with its id, for scans that match on substrings
+    /// (Louw-Nida cells are space-separated lists of codes).
+    pub fn feature_values(&self, fi: usize) -> impl Iterator<Item = (u16, &str)> + '_ {
+        self.feature_values
+            .get(fi)
+            .into_iter()
+            .flat_map(|values| values.iter().enumerate())
+            .filter(|(id, value)| *id > 0 && !value.is_empty())
+            .map(|(id, value)| (id as u16, value.as_str()))
+    }
+
+    /// Feature value id of one token; 0 means the column was NULL.
+    pub fn token_feature_id(&self, token: u32, fi: usize) -> u16 {
+        let width = self.feature_names.len();
+        let base = token as usize * width * 2 + fi * 2;
+        self.tok_feat
+            .get(base..base + 2)
+            .and_then(|b| b.try_into().ok())
+            .map(u16::from_le_bytes)
+            .unwrap_or(0)
+    }
+
+    pub fn token_surface(&self, token: u32) -> Option<&str> {
+        let base = token as usize * 4;
+        let surface_id =
+            u32::from_le_bytes(self.tok2surf.get(base..base + 4)?.try_into().ok()?);
+        self.surfaces.get(surface_id as usize).map(String::as_str)
     }
 
     pub fn note(&self, source: &str, note_id: &str) -> Option<Note> {

@@ -231,7 +231,7 @@ impl SearchService {
         Ok(mask)
     }
 
-    async fn index(&self) -> Result<Arc<SearchIndex>, AppError> {
+    pub async fn index(&self) -> Result<Arc<SearchIndex>, AppError> {
         self.index
             .get_or_try_init(|| async { self.build_index().await.map(Arc::new) })
             .await

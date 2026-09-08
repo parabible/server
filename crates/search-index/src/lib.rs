@@ -110,6 +110,14 @@ impl TextUnitMask {
         self.bitmap.is_empty()
     }
 
+    pub fn contains(&self, id: TextUnitId) -> bool {
+        self.bitmap.contains(id.0)
+    }
+
+    pub fn text_units(&self) -> &RoaringBitmap {
+        &self.bitmap
+    }
+
     /// Widen this mask to cover `other` as well. A cached token bitmap survives
     /// only when both sides carry one; otherwise the search recomputes it from
     /// the text units, which is what it does for a spine-built mask anyway.
@@ -479,6 +487,17 @@ impl SearchIndex {
 
     pub fn is_mapped(&self) -> bool {
         self.mapped.is_some()
+    }
+
+    /// The compiled artifacts, when this index reads them. Lexeme profiles walk
+    /// the token tables directly rather than going through a search.
+    pub fn mapped(&self) -> Option<&mapped::MappedIndex> {
+        self.mapped.as_ref()
+    }
+
+    /// Tokens covered by a text-unit mask.
+    pub fn token_mask(&self, mask: &TextUnitMask) -> RoaringBitmap {
+        self.token_mask_for_text_units(mask)
     }
 
     pub fn edition_id(&self, slug: &str) -> Option<EditionId> {
