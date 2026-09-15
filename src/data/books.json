@@ -1123,21 +1123,27 @@
     },
     {
       "id": 3001,
-      "display_name": "De opificio mundi",
+      "display_name": "On the Creation of the World",
       "abbrev": "Opif",
       "aliases": [
+        "creation",
         "de opificio mundi",
+        "on the creation of the world",
         "opif",
         "opif.",
         "opificio",
-        "opificio mundi"
+        "opificio mundi",
+        "world"
       ]
     },
     {
       "id": 3002,
-      "display_name": "Legum allegoriae",
+      "display_name": "Allegorical Interpretation",
       "abbrev": "Leg",
       "aliases": [
+        "allegorical",
+        "allegorical interpretation",
+        "interpretation",
         "leg",
         "leg.",
         "legum",
@@ -1146,195 +1152,242 @@
     },
     {
       "id": 3003,
-      "display_name": "De cherubim",
+      "display_name": "On the Cherubim",
       "abbrev": "Cher",
       "aliases": [
         "cher",
         "cher.",
         "cherubim",
-        "de cherubim"
+        "de cherubim",
+        "on the cherubim"
       ]
     },
     {
       "id": 3004,
-      "display_name": "De sacrificiis Abelis et Caini",
+      "display_name": "On the Sacrifices of Cain and Abel",
       "abbrev": "Sacr",
       "aliases": [
+        "abel",
+        "cain",
         "de sacrificiis abelis et caini",
+        "on the sacrifices of cain and abel",
         "sacr",
         "sacr.",
+        "sacrifices",
         "sacrificiis",
         "sacrificiis abelis caini"
       ]
     },
     {
       "id": 3005,
-      "display_name": "Quod deterius potiori insidiari soleat",
+      "display_name": "That the Worse Attacks the Better",
       "abbrev": "Det",
       "aliases": [
+        "attacks",
+        "better",
         "det",
         "det.",
         "deterius",
         "deterius potiori insidiari soleat",
-        "quod deterius potiori insidiari soleat"
+        "quod deterius potiori insidiari soleat",
+        "that the worse attacks the better",
+        "worse"
       ]
     },
     {
       "id": 3006,
-      "display_name": "De posteritate Caini",
+      "display_name": "On the Posterity of Cain",
       "abbrev": "Post",
       "aliases": [
+        "cain",
         "de posteritate caini",
+        "on the posterity of cain",
         "post",
         "post.",
         "posteritate",
-        "posteritate caini"
+        "posteritate caini",
+        "posterity"
       ]
     },
     {
       "id": 3007,
-      "display_name": "De gigantibus",
+      "display_name": "On Giants",
       "abbrev": "Gig",
       "aliases": [
         "de gigantibus",
+        "giants",
         "gig",
         "gig.",
-        "gigantibus"
+        "gigantibus",
+        "on giants"
       ]
     },
     {
       "id": 3008,
-      "display_name": "Quod Deus sit immutabilis",
+      "display_name": "That God Is Unchangeable",
       "abbrev": "Deus",
       "aliases": [
         "deus",
         "deus immutabilis",
         "deus.",
-        "quod deus sit immutabilis"
+        "god",
+        "quod deus sit immutabilis",
+        "that god is unchangeable",
+        "unchangeable"
       ]
     },
     {
       "id": 3009,
-      "display_name": "De agricultura",
+      "display_name": "On Agriculture",
       "abbrev": "Agr",
       "aliases": [
         "agr",
         "agr.",
         "agricultura",
-        "de agricultura"
+        "agriculture",
+        "de agricultura",
+        "on agriculture"
       ]
     },
     {
       "id": 3010,
-      "display_name": "De plantatione",
+      "display_name": "On Planting",
       "abbrev": "Plant",
       "aliases": [
         "de plantatione",
+        "on planting",
         "plant",
         "plant.",
-        "plantatione"
+        "plantatione",
+        "planting"
       ]
     },
     {
       "id": 3011,
-      "display_name": "De ebrietate",
+      "display_name": "On Drunkenness",
       "abbrev": "Ebr",
       "aliases": [
         "de ebrietate",
+        "drunkenness",
         "ebr",
         "ebr.",
-        "ebrietate"
+        "ebrietate",
+        "on drunkenness"
       ]
     },
     {
       "id": 3012,
-      "display_name": "De sobrietate",
+      "display_name": "On Sobriety",
       "abbrev": "Sobr",
       "aliases": [
         "de sobrietate",
+        "on sobriety",
         "sobr",
         "sobr.",
-        "sobrietate"
+        "sobrietate",
+        "sobriety"
       ]
     },
     {
       "id": 3013,
-      "display_name": "De confusione linguarum",
+      "display_name": "On the Confusion of Tongues",
       "abbrev": "Conf",
       "aliases": [
         "conf",
         "conf.",
+        "confusion",
         "confusione",
         "confusione linguarum",
-        "de confusione linguarum"
+        "de confusione linguarum",
+        "on the confusion of tongues",
+        "tongues"
       ]
     },
     {
       "id": 3014,
-      "display_name": "De migratione Abrahami",
+      "display_name": "On the Migration of Abraham",
       "abbrev": "Migr",
       "aliases": [
+        "abraham",
         "de migratione abrahami",
         "migr",
         "migr.",
+        "migration",
         "migratione",
-        "migratione abrahami"
+        "migratione abrahami",
+        "on the migration of abraham"
       ]
     },
     {
       "id": 3015,
-      "display_name": "Quis rerum divinarum heres sit",
+      "display_name": "Who Is the Heir of Divine Things?",
       "abbrev": "Her",
       "aliases": [
+        "divine",
+        "heir",
         "her",
         "her.",
         "quis rerum divinarum heres sit",
         "rerum",
-        "rerum divinarum heres"
+        "rerum divinarum heres",
+        "things",
+        "who is the heir of divine things",
+        "who is the heir of divine things?"
       ]
     },
     {
       "id": 3016,
-      "display_name": "De congressu eruditionis gratia",
+      "display_name": "On the Preliminary Studies",
       "abbrev": "Congr",
       "aliases": [
         "congr",
         "congr.",
         "congressu",
         "congressu eruditionis gratia",
-        "de congressu eruditionis gratia"
+        "de congressu eruditionis gratia",
+        "on the preliminary studies",
+        "preliminary",
+        "studies"
       ]
     },
     {
       "id": 3017,
-      "display_name": "De fuga et inventione",
+      "display_name": "On Flight and Finding",
       "abbrev": "Fug",
       "aliases": [
         "de fuga et inventione",
+        "finding",
+        "flight",
         "fug",
         "fug.",
         "fuga",
-        "fuga inventione"
+        "fuga inventione",
+        "on flight and finding"
       ]
     },
     {
       "id": 3018,
-      "display_name": "De mutatione nominum",
+      "display_name": "On the Change of Names",
       "abbrev": "Mut",
       "aliases": [
+        "change",
         "de mutatione nominum",
         "mut",
         "mut.",
         "mutatione",
-        "mutatione nominum"
+        "mutatione nominum",
+        "names",
+        "on the change of names"
       ]
     },
     {
       "id": 3019,
-      "display_name": "De somniis",
+      "display_name": "On Dreams",
       "abbrev": "Somn",
       "aliases": [
         "de somniis",
+        "dreams",
+        "on dreams",
         "somn",
         "somn.",
         "somniis"
@@ -1342,164 +1395,203 @@
     },
     {
       "id": 3020,
-      "display_name": "De Abrahamo",
+      "display_name": "On the Life of Abraham",
       "abbrev": "Abr",
       "aliases": [
         "abr",
         "abr.",
+        "abraham",
         "abrahamo",
-        "de abrahamo"
+        "de abrahamo",
+        "life",
+        "on the life of abraham"
       ]
     },
     {
       "id": 3021,
-      "display_name": "De Iosepho",
+      "display_name": "On the Life of Joseph",
       "abbrev": "Ios",
       "aliases": [
         "de iosepho",
         "ios",
         "ios.",
-        "iosepho"
+        "iosepho",
+        "joseph",
+        "life",
+        "on the life of joseph"
       ]
     },
     {
       "id": 3022,
-      "display_name": "De vita Mosis",
+      "display_name": "On the Life of Moses",
       "abbrev": "Mos",
       "aliases": [
         "de vita mosis",
+        "life",
         "mos",
         "mos.",
+        "moses",
+        "on the life of moses",
         "vita",
         "vita mosis"
       ]
     },
     {
       "id": 3023,
-      "display_name": "De decalogo",
+      "display_name": "On the Decalogue",
       "abbrev": "Decal",
       "aliases": [
         "de decalogo",
         "decal",
         "decal.",
-        "decalogo"
+        "decalogo",
+        "decalogue",
+        "on the decalogue"
       ]
     },
     {
       "id": 3024,
-      "display_name": "De specialibus legibus",
+      "display_name": "On the Special Laws",
       "abbrev": "Spec",
       "aliases": [
         "de specialibus legibus",
+        "laws",
+        "on the special laws",
         "spec",
         "spec.",
+        "special",
         "specialibus",
         "specialibus legibus"
       ]
     },
     {
       "id": 3025,
-      "display_name": "De virtutibus",
+      "display_name": "On the Virtues",
       "abbrev": "Virt",
       "aliases": [
         "de virtutibus",
+        "on the virtues",
         "virt",
         "virt.",
+        "virtues",
         "virtutibus"
       ]
     },
     {
       "id": 3026,
-      "display_name": "De praemiis et poenis",
+      "display_name": "On Rewards and Punishments",
       "abbrev": "Praem",
       "aliases": [
         "de praemiis et poenis",
+        "on rewards and punishments",
         "praem",
         "praem.",
         "praemiis",
-        "praemiis poenis"
+        "praemiis poenis",
+        "punishments",
+        "rewards"
       ]
     },
     {
       "id": 3027,
-      "display_name": "Quod omnis probus liber sit",
+      "display_name": "That Every Good Person Is Free",
       "abbrev": "Prob",
       "aliases": [
+        "free",
+        "good",
         "omnis",
         "omnis probus liber",
+        "person",
         "prob",
         "prob.",
-        "quod omnis probus liber sit"
+        "quod omnis probus liber sit",
+        "that every good person is free"
       ]
     },
     {
       "id": 3028,
-      "display_name": "De vita contemplativa",
+      "display_name": "On the Contemplative Life",
       "abbrev": "Contempl",
       "aliases": [
         "contempl",
         "contempl.",
+        "contemplative",
         "de vita contemplativa",
+        "life",
+        "on the contemplative life",
         "vita",
         "vita contemplativa"
       ]
     },
     {
       "id": 3029,
-      "display_name": "De aeternitate mundi",
+      "display_name": "On the Eternity of the World",
       "abbrev": "Aet",
       "aliases": [
         "aet",
         "aet.",
         "aeternitate",
         "aeternitate mundi",
-        "de aeternitate mundi"
+        "de aeternitate mundi",
+        "eternity",
+        "on the eternity of the world",
+        "world"
       ]
     },
     {
       "id": 3030,
-      "display_name": "In Flaccum",
+      "display_name": "Against Flaccus",
       "abbrev": "Flacc",
       "aliases": [
+        "against",
+        "against flaccus",
         "flacc",
         "flacc.",
         "flaccum",
+        "flaccus",
         "in flaccum"
       ]
     },
     {
       "id": 3031,
-      "display_name": "Legatio ad Gaium",
+      "display_name": "On the Embassy to Gaius",
       "abbrev": "Legat",
       "aliases": [
+        "embassy",
+        "gaius",
         "legat",
         "legat.",
         "legatio",
         "legatio ad gaium",
-        "legatio gaium"
+        "legatio gaium",
+        "on the embassy to gaius"
       ]
     },
     {
       "id": 4001,
-      "display_name": "Antiquitates Judaicae",
+      "display_name": "Jewish Antiquities",
       "abbrev": "AJ",
       "aliases": [
         "a.j.",
         "aj",
         "aj.",
         "ant",
+        "ant.",
         "antiquitates",
         "antiquitates judaicae",
         "antiquities",
+        "jewish",
+        "jewish antiquities",
         "josephus ant"
       ]
     },
     {
       "id": 4002,
-      "display_name": "Vita",
+      "display_name": "The Life",
       "abbrev": "Vita",
       "aliases": [
         "life",
+        "the life",
         "vit",
         "vit.",
         "vita",
@@ -1508,9 +1600,13 @@
     },
     {
       "id": 4003,
-      "display_name": "Contra Apionem",
+      "display_name": "Against Apion",
       "abbrev": "CAp",
       "aliases": [
+        "ag ap",
+        "ag. ap.",
+        "ag.ap.",
+        "against",
         "against apion",
         "ap",
         "apion",
@@ -1523,7 +1619,7 @@
     },
     {
       "id": 4004,
-      "display_name": "Bellum Judaicum",
+      "display_name": "Jewish War",
       "abbrev": "BJ",
       "aliases": [
         "b.j.",
@@ -1532,7 +1628,10 @@
         "bellum judaicum",
         "bj",
         "bj.",
+        "j.w.",
+        "jewish",
         "jewish war",
+        "jw",
         "war"
       ]
     }
