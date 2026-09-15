@@ -292,7 +292,9 @@ fn corpus_rank(corpus: &str) -> u8 {
         "dc" => 1,
         "nt" => 2,
         "af" => 3,
-        _ => 4,
+        "philo" => 4,
+        "josephus" => 5,
+        _ => 6,
     }
 }
 
@@ -303,7 +305,8 @@ fn label_priority(first_corpus_rank: u8) -> u8 {
         2 => 0,
         0 | 1 => 1,
         3 => 2,
-        _ => 3,
+        4 | 5 => 3,
+        _ => 4,
     }
 }
 

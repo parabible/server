@@ -20,6 +20,8 @@ pub enum Corpus {
     NewTestament,
     Apocrypha,
     ApostolicFathers,
+    Philo,
+    Josephus,
     Bible,
 }
 
@@ -30,6 +32,8 @@ impl Corpus {
             Corpus::NewTestament => vec![(40, 67)],
             Corpus::Apocrypha => vec![(67, 108)],
             Corpus::ApostolicFathers => vec![(1001, 1016)],
+            Corpus::Philo => vec![(3001, 3032)],
+            Corpus::Josephus => vec![(4001, 4005)],
             Corpus::Bible => vec![(1, 67)],
         }
     }
@@ -40,6 +44,8 @@ impl Corpus {
             "nt" | "newtestament" | "new_testament" => Some(Corpus::NewTestament),
             "dc" | "apoc" | "apocrypha" | "deuterocanonical" => Some(Corpus::Apocrypha),
             "af" | "apostolicfathers" | "apostolic_fathers" => Some(Corpus::ApostolicFathers),
+            "philo" => Some(Corpus::Philo),
+            "josephus" => Some(Corpus::Josephus),
             "bible" => Some(Corpus::Bible),
             _ => None,
         }
@@ -51,6 +57,8 @@ impl Corpus {
             Corpus::NewTestament => "nt",
             Corpus::Apocrypha => "dc",
             Corpus::ApostolicFathers => "af",
+            Corpus::Philo => "philo",
+            Corpus::Josephus => "josephus",
             Corpus::Bible => "bible",
         }
     }
@@ -63,6 +71,8 @@ impl Corpus {
             Corpus::NewTestament => vec!["nt"],
             Corpus::Apocrypha => vec!["dc"],
             Corpus::ApostolicFathers => vec!["af"],
+            Corpus::Philo => vec!["philo"],
+            Corpus::Josephus => vec!["josephus"],
             Corpus::Bible => vec!["ot", "nt"],
         }
     }
@@ -73,6 +83,8 @@ impl Corpus {
             Corpus::NewTestament => "New Testament",
             Corpus::Apocrypha => "Apocrypha",
             Corpus::ApostolicFathers => "Apostolic Fathers",
+            Corpus::Philo => "Philo of Alexandria",
+            Corpus::Josephus => "Josephus",
             Corpus::Bible => "Bible",
         }
     }
@@ -285,13 +297,15 @@ pub fn corpus_rank(corpus: &str) -> u8 {
         "nt" => 1,
         "dc" => 2,
         "af" => 3,
+        "philo" => 4,
+        "josephus" => 5,
         _ => 255,
     }
 }
 
 pub fn corpus_rank_sql(column: &str) -> String {
     format!(
-        "CASE {} WHEN 'ot' THEN 0 WHEN 'nt' THEN 1 WHEN 'dc' THEN 2 WHEN 'af' THEN 3 ELSE 255 END",
+        "CASE {} WHEN 'ot' THEN 0 WHEN 'nt' THEN 1 WHEN 'dc' THEN 2 WHEN 'af' THEN 3 WHEN 'philo' THEN 4 WHEN 'josephus' THEN 5 ELSE 255 END",
         column
     )
 }
@@ -598,7 +612,7 @@ fn split_verse_token(token: &str) -> Vec<String> {
 }
 
 fn split_fallback_tail(book: &BookSpec, tokens: &[&str]) -> Vec<String> {
-    if !is_apostolic_fathers_book(book) {
+    if !is_dotted_reference_book(book) {
         return tokens.iter().map(|token| token.to_string()).collect();
     }
 
@@ -609,8 +623,10 @@ fn split_fallback_tail(book: &BookSpec, tokens: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn is_apostolic_fathers_book(book: &BookSpec) -> bool {
-    (1001..2000).contains(&book.id)
+/// Works cited with dotted references (1Clem 5.2, Opif 12, AJ 1.12) rather
+/// than chapter:verse: everything outside the biblical id range.
+fn is_dotted_reference_book(book: &BookSpec) -> bool {
+    book.id >= 1001
 }
 
 fn lookup_book_optional(input: &str) -> Option<BookSpec> {

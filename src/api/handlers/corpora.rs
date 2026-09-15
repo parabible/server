@@ -50,6 +50,8 @@ pub async fn get_corpora(
     let mut nt_books = Vec::new();
     let mut dc_books = Vec::new();
     let mut af_books = Vec::new();
+    let mut philo_books = Vec::new();
+    let mut josephus_books = Vec::new();
 
     for book in books {
         if book.id >= 1 && book.id <= 39 {
@@ -58,8 +60,12 @@ pub async fn get_corpora(
             nt_books.push(book);
         } else if book.id >= 67 && book.id <= 107 {
             dc_books.push(book);
-        } else if book.id >= 1001 && book.id <= 1015 {
+        } else if book.id >= 1001 && book.id <= 1999 {
             af_books.push(book);
+        } else if book.id >= 3001 && book.id <= 3999 {
+            philo_books.push(book);
+        } else if book.id >= 4001 && book.id <= 4999 {
+            josephus_books.push(book);
         }
     }
 
@@ -94,6 +100,22 @@ pub async fn get_corpora(
             id: "af".into(),
             name: "Apostolic Fathers".into(),
             books: af_books,
+        });
+    }
+
+    if !philo_books.is_empty() {
+        corpora.push(Corpus {
+            id: "philo".into(),
+            name: "Philo of Alexandria".into(),
+            books: philo_books,
+        });
+    }
+
+    if !josephus_books.is_empty() {
+        corpora.push(Corpus {
+            id: "josephus".into(),
+            name: "Josephus".into(),
+            books: josephus_books,
         });
     }
 
