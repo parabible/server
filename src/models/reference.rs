@@ -493,8 +493,13 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
         )));
     }
 
-    let book = lookup_book(tokens[0])?;
-    let tail = split_fallback_tail(&book, &tokens[1..]);
+    // The book may span several tokens (`Ag. Ap. 2.5`, `1 Cor 1.1`): take the
+    // longest known name that still leaves a reference behind it.
+    let (book, rest) = (1..tokens.len())
+        .rev()
+        .find_map(|k| lookup_book_optional(&tokens[..k].join(" ")).map(|book| (book, &tokens[k..])))
+        .ok_or_else(|| AppError::InvalidReference(format!("Unknown book: {}", tokens[0])))?;
+    let tail = split_fallback_tail(&book, rest);
 
     Ok(ParsedReference {
         input: input.to_string(),
@@ -715,6 +720,14 @@ mod tests {
                 assert_eq!(book.abbrev, "CAp");
                 assert_eq!(start_tail, vec!["2", "52"]);
                 assert_eq!(end_tail, vec!["2", "53"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        let dotted = parse_reference("Ag. Ap. 2.52").unwrap();
+        match dotted.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(tail, vec!["2", "52"]);
             }
             other => panic!("unexpected selector: {:?}", other),
         }
