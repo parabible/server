@@ -495,15 +495,11 @@ impl RangeIndex {
         } = clause
         {
             for (edition, tradition) in spines {
-                let start = self.first_position_of_any(edition, tradition, start_references);
-                let end = self.first_position_of_any(edition, tradition, end_references);
-                let (Some(start), Some(end)) = (start, end) else {
-                    continue;
-                };
-                let (Some(start_id), Some(end_id)) = (
-                    self.verse_id_at(edition, tradition, start),
-                    self.verse_id_at(edition, tradition, end),
-                ) else {
+                // Either endpoint may be a split verse with several rows; run from
+                // the start verse's first row to the end verse's last.
+                let start = self.verse_id_span_of_any(edition, tradition, start_references);
+                let end = self.verse_id_span_of_any(edition, tradition, end_references);
+                let (Some((start_id, _)), Some((_, end_id))) = (start, end) else {
                     continue;
                 };
                 if start_id > end_id {
@@ -934,17 +930,64 @@ impl RangeIndex {
             .collect()
     }
 
-    /// Resolve any of a set of candidate references to the earliest matching
-    /// position. Callers pass several spellings of the same verse.
-    pub fn first_position_of_any(
+    /// Every position labelled exactly `reference`, in spine order.
+    ///
+    /// `position_of` knows one position per label, which is all the refpos table
+    /// stores. A displayed verse occupies several rows when its builder split it
+    /// into more than one alignable unit -- bible.brenton's 1 Kings 2:35 is
+    /// org.1kgs.2.35 followed by lxx.1kgs.2.35.a, and its Job 2:9 is six units --
+    /// and a request for that verse means all of them. The scan is bounded by the
+    /// chapter's prefix span (a whole-spine scan if the label has no chapter key)
+    /// and compares the row's interned ref id, so it costs a few hundred u32 reads.
+    pub fn positions_of_reference(
+        &self,
+        edition: &str,
+        tradition: &str,
+        reference: &[String],
+    ) -> Vec<u32> {
+        let Some(meta) = self.meta.get(&(edition.to_string(), tradition.to_string())) else {
+            return Vec::new();
+        };
+        let Some(&ref_id) = self.ref_ids.get(&reference.join("|")) else {
+            return Vec::new();
+        };
+        if meta.len == 0 {
+            return Vec::new();
+        }
+        let last = meta.len - 1;
+        let (lo, hi) = reference
+            .get(..2)
+            .and_then(|prefix| self.prefix_span(edition, tradition, prefix))
+            .map(|(lo, hi)| (lo as usize, (hi as usize).min(last)))
+            .unwrap_or((0, last));
+        (lo..=hi)
+            .filter(|pos| self.row_ref_id(meta, *pos) == Some(ref_id))
+            .map(|pos| pos as u32)
+            .collect()
+    }
+
+    /// Lowest and highest verse_id carried by any position labelled with one of
+    /// `candidates`. This is what a range endpoint needs: a range that ends on a
+    /// split verse must run to that verse's last unit, not stop at its first.
+    pub fn verse_id_span_of_any(
         &self,
         edition: &str,
         tradition: &str,
         candidates: &[Vec<String>],
-    ) -> Option<u32> {
+    ) -> Option<(u32, u32)> {
         candidates
             .iter()
-            .filter_map(|reference| self.position_of(edition, tradition, reference))
-            .min()
+            .flat_map(|reference| self.positions_of_reference(edition, tradition, reference))
+            .filter_map(|pos| self.verse_id_at(edition, tradition, pos))
+            .fold(None, |span, id| match span {
+                None => Some((id, id)),
+                Some((lo, hi)) => Some((lo.min(id), hi.max(id))),
+            })
+    }
+
+    fn row_ref_id(&self, meta: &SpineMeta, pos: usize) -> Option<u32> {
+        let base = (meta.row_base + pos) * ROW_BYTES;
+        let rec = self.rows.get(base..base + 4)?;
+        Some(u32::from_le_bytes(rec.try_into().ok()?))
     }
 }
