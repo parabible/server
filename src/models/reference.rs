@@ -375,7 +375,10 @@ fn format_tail(parts: &[String], d1: &str, d2: &str) -> String {
 
 pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
     static BIBLE_REF_REGEX: Lazy<Regex> = Lazy::new(|| {
-        Regex::new(r"^([A-Za-z0-9]+)\s+(\d+)(?::(\d+[A-Za-z]?)(?:-(?:(\d+):)?(\d+[A-Za-z]?))?)?$")
+        // The book may be a code (`MAT`), an SBL abbreviation with periods
+        // (`Ant.`, `Ag. Ap.`) or a spaced name (`Against Apion`, `1 Cor`); it
+        // is matched lazily so the chapter is the first number after it.
+        Regex::new(r"^([A-Za-z0-9][A-Za-z0-9. ]*?)\s+(\d+)(?::(\d+[A-Za-z]?)(?:-(?:(\d+):)?(\d+[A-Za-z]?))?)?$")
             .unwrap()
     });
 
@@ -384,7 +387,13 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
         return Err(AppError::InvalidReference("Empty reference".into()));
     }
 
-    if let Some(caps) = BIBLE_REF_REGEX.captures(input) {
+    // A spaced book that is not a known name (`Didache prologue 1`) is a book
+    // followed by a named chapter, handled below.
+    let bible_caps = BIBLE_REF_REGEX.captures(input).filter(|caps| {
+        let book = caps.get(1).unwrap().as_str();
+        lookup_book_optional(book).is_some() || !book.contains(' ')
+    });
+    if let Some(caps) = bible_caps {
         let book = lookup_book(caps.get(1).unwrap().as_str())?;
         let chapter: u32 = caps.get(2).unwrap().as_str().parse().unwrap();
 
@@ -685,6 +694,35 @@ mod tests {
             ReferenceSelector::Exact { book, tail } => {
                 assert_eq!(book.abbrev, "GEN");
                 assert_eq!(tail, vec!["31", "50", "a"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_sbl_abbreviations_with_periods_and_spaces() {
+        let ant = parse_reference("Ant. 18:62").unwrap();
+        match ant.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "AJ");
+                assert_eq!(tail, vec!["18", "62"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        let apion = parse_reference("Ag. Ap. 2:52-53").unwrap();
+        match apion.selector {
+            ReferenceSelector::Range { book, start_tail, end_tail } => {
+                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(start_tail, vec!["2", "52"]);
+                assert_eq!(end_tail, vec!["2", "53"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        let spaced = parse_reference("Against Apion 2").unwrap();
+        match spaced.selector {
+            ReferenceSelector::Chapter { book, chapter } => {
+                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(chapter, 2);
             }
             other => panic!("unexpected selector: {:?}", other),
         }
