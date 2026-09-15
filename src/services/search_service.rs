@@ -13,7 +13,6 @@ use crate::db::models::{EditionSlugRow, TraditionOrderingRow};
 use crate::error::AppError;
 use crate::models::reference::{RangeClause as ParsedRangeClause, RangeFilter, ReferenceSelector};
 use crate::models::search::{SearchScope, SearchTerm};
-use crate::services::TextService;
 use parabible_search_index::mapped::MappedIndex;
 use parabible_search_index::{
     RangeClause, RangeReferenceRecord, ScopeKind, SearchIndex, SearchIndexBuilder, SearchQuery,
@@ -187,15 +186,19 @@ impl SearchService {
             .map(index_range_clause)
             .collect::<Result<Vec<_>, _>>()?;
 
+        let artifacts = self
+            .artifacts
+            .as_ref()
+            .ok_or_else(|| AppError::Internal("range search needs artifacts".into()))?;
         let spines: Vec<(&str, &str)> = editions
             .iter()
             .map(|edition| {
-                (
-                    edition.as_str(),
-                    TextService::order_tradition_slug_for(edition),
-                )
+                artifacts
+                    .order_tradition(edition)
+                    .map(|tradition| (edition.as_str(), tradition))
+                    .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         // Resolution belongs to the spine, which already answers exactly this
         // for /v1/text; the search index only has to turn slugs into a mask.

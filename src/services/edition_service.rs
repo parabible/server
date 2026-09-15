@@ -155,7 +155,7 @@ impl EditionService {
         let query = "SELECT edition_slug, title, shortname, description, language, \
                      CAST(reading_direction AS String) AS reading_direction, \
                      license, copyright_holders, url_labels, url_urls, ref_delimiters, spine_edition, \
-                     corpora, has_word_level_data, has_apparatus, has_syntax_data \
+                     order_tradition, corpora, has_word_level_data, has_apparatus, has_syntax_data \
                      FROM textual_editions ORDER BY edition_slug";
 
         self.db.query_fetch_all(query).await.map_err(AppError::from)
@@ -183,6 +183,7 @@ impl From<TextualEditionRow> for Edition {
             copyright_holders: row.copyright_holders,
             urls,
             corpora: row.corpora,
+            order_tradition: row.order_tradition,
             has_word_level_data: row.has_word_level_data != 0,
             has_apparatus: row.has_apparatus != 0,
             has_syntax_data: row.has_syntax_data != 0,

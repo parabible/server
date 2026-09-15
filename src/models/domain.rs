@@ -42,6 +42,8 @@ pub struct Edition {
     pub copyright_holders: Vec<String>,
     pub urls: Vec<EditionUrl>,
     pub corpora: Vec<String>,
+    /// Reading order the edition follows: `default`, `bhs` or `lxx`.
+    pub order_tradition: String,
     pub has_word_level_data: bool,
     pub has_apparatus: bool,
     pub has_syntax_data: bool,
@@ -486,6 +488,10 @@ pub struct LexemeRef {
     pub count: u32,
     /// Distinct verses: what a verse-scope search for this row returns.
     pub verses: u32,
+    /// The word's occurrences in scope where `count` is only those inside a
+    /// set (a semantic domain): "69 of 73".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -526,5 +532,17 @@ pub struct FamilyMember {
 #[derive(Serialize, ToSchema)]
 pub struct DomainSiblings {
     pub code: String,
+    /// The profiled word's occurrences in scope carrying this code.
+    pub count: u32,
+    /// `count` over all of the word's occurrences in scope, so a client can
+    /// tell a word's main sense from a domain it enters twice.
+    pub share: f64,
+    /// Words the dictionary lists as synonyms of the sense in this domain
+    /// (SDBH; Louw-Nida has none). Not repeated in `lexemes`.
+    pub synonyms: Vec<LexemeRef>,
+    pub antonyms: Vec<LexemeRef>,
+    /// Other words tagged with this code, ranked by association with it
+    /// (log-likelihood against the scope) rather than raw frequency, with
+    /// `count` their tokens carrying the code and `total` all their tokens.
     pub lexemes: Vec<LexemeRef>,
 }

@@ -72,6 +72,9 @@ pub struct TextualEditionRow {
     pub url_urls: Vec<String>,
     pub ref_delimiters: Vec<String>,
     pub spine_edition: Option<String>,
+    /// Reading order the edition follows (`default`, `bhs`, `lxx`), declared by
+    /// its builder. Navigation and search hit ordering are keyed by it.
+    pub order_tradition: String,
     pub corpora: Vec<String>,
     pub has_word_level_data: u8,
     pub has_apparatus: u8,

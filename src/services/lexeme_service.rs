@@ -45,7 +45,6 @@ use crate::models::domain::{
     LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSummary, Population,
     RelatedLexemes, Spelling, WordFamily,
 };
-use crate::services::TextService;
 
 /// Above this many occurrences the collocation pass is skipped: the result for
 /// a word that frequent is noise, and the pass would walk a sizeable share of
@@ -720,7 +719,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         let Some(slug) = mapped.edition_slug(id) else {
             continue;
         };
-        let tradition = TextService::order_tradition_slug_for(slug);
+        let tradition = artifacts.order_tradition(slug).ok_or_else(|| {
+            AppError::Internal(format!("edition {slug} has tokens but no declared order_tradition"))
+        })?;
 
         // Spine order gives the edition's own book and chapter sequence.
         let mut unit_loc: HashMap<u32, (u16, u16)> = HashMap::new();
@@ -996,6 +997,7 @@ impl<'a> Ctx<'a> {
             lexeme: self.tables.label(self.docs, key),
             key: self.key_string(key).unwrap_or_default().to_string(),
             verses: info.units.len() as u32,
+            total: None,
             part_of_speech: self
                 .tables
                 .fi_pos
@@ -1024,8 +1026,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Words in a token set other than the target, grouped with counts.
-    fn group_by_key(&self, tokens: &RoaringBitmap, limit: usize) -> Vec<LexemeRef> {
+    /// Words in a token set other than the target, with counts and verses.
+    fn group_counts(&self, tokens: &RoaringBitmap) -> HashMap<u16, Cooc> {
         let mut groups: HashMap<u16, Cooc> = HashMap::new();
         for token in tokens.iter() {
             let key = self.key_of(token);
@@ -1038,13 +1040,57 @@ impl<'a> Ctx<'a> {
                 entry.units.insert(unit.get());
             }
         }
-        let mut out: Vec<LexemeRef> = groups
+        groups
+    }
+
+    /// Words in a token set other than the target, ranked by how strongly
+    /// they belong to the set rather than by raw frequency: Dunning's
+    /// log-likelihood of (in the set, is the word) over the scope. A word most
+    /// of whose occurrences fall in the set outranks a frequent word found
+    /// everywhere, so a domain row leads with its characteristic members.
+    /// `counts` are scope-wide key counts (`scope_counts`); each row carries
+    /// its own as `total`.
+    fn group_by_key_scored(&self, tokens: &RoaringBitmap, counts: &[u32], limit: usize) -> Vec<LexemeRef> {
+        let n = self.scope_tokens.len() as u32;
+        let f_c = tokens.len() as u32;
+        let mut scored: Vec<(f64, LexemeRef)> = self
+            .group_counts(tokens)
             .into_iter()
-            .map(|(key, info)| self.lexeme_ref(key, &info))
+            .map(|(key, info)| {
+                let f_w = counts.get(key as usize).copied().unwrap_or(info.count).max(info.count);
+                let mut item = self.lexeme_ref(key, &info);
+                item.total = Some(f_w);
+                (log_likelihood(info.count, f_w, f_c, n), item)
+            })
             .collect();
-        out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
-        out.truncate(limit);
-        out
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.1.count.cmp(&a.1.count))
+                .then_with(|| a.1.lexeme.cmp(&b.1.lexeme))
+        });
+        scored.truncate(limit);
+        scored.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// A word by key with its occurrences in scope, or None when it has none
+    /// there (the reproducibility rule: nothing is listed that a search in
+    /// the same scope would not find).
+    fn ref_for_key(&self, key: &str) -> Option<LexemeRef> {
+        let vid = self.docs.feature_value_id(self.tables.fi_key, key)?;
+        let mut tokens = self.mapped.feature_tokens("lexeme_normalized", key)?;
+        tokens &= self.scope_tokens;
+        if tokens.is_empty() {
+            return None;
+        }
+        let mut info = Cooc::default();
+        for token in tokens.iter() {
+            self.note(token, &mut info);
+            if let Some(unit) = self.mapped.token_text_unit(token) {
+                info.units.insert(unit.get());
+            }
+        }
+        Some(self.lexeme_ref(vid, &info))
     }
 
     /// Key counts over the scope and population tokens per corpus in scope.
@@ -1633,31 +1679,79 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Words the dictionary lists with `relation` against this word's sense in
+    /// `domain`, in scope, without repeats.
+    fn listed_in_domain(&self, relation: &str, domain: &str) -> Vec<LexemeRef> {
+        let mut seen: Vec<&str> = Vec::new();
+        self.families
+            .relations(self.key)
+            .iter()
+            .filter(|r| r.relation == relation && r.domain == domain)
+            .filter(|r| {
+                if seen.contains(&r.key.as_str()) {
+                    false
+                } else {
+                    seen.push(r.key.as_str());
+                    true
+                }
+            })
+            .filter_map(|r| self.ref_for_key(&r.key))
+            .collect()
+    }
+
     fn related(&self) -> RelatedLexemes {
+        let occurrences = self.occ.len() as u32;
         let domains = match self.tables.domain_feature(self.language) {
-            Some((fi, sep)) => self
-                .domain_codes(fi, sep, MAX_DOMAIN_CODES)
-                .into_iter()
-                .filter_map(|code| {
-                    // A cell is a list of codes, so every cell naming this
-                    // code contributes; the postings are keyed by whole cell.
-                    let feature = self.docs.feature_name(fi)?;
-                    let mut tokens = RoaringBitmap::new();
-                    for (_, cell) in self.docs.feature_values(fi) {
-                        if cell.split(sep).any(|c| c.trim() == code.value) {
-                            if let Some(posting) = self.mapped.feature_tokens(feature, cell) {
-                                tokens |= posting;
+            Some((fi, sep)) => {
+                let codes = self.domain_codes(fi, sep, MAX_DOMAIN_CODES);
+                let (counts, _) = if codes.is_empty() {
+                    (Vec::new(), HashMap::new())
+                } else {
+                    self.scope_counts()
+                };
+                codes
+                    .into_iter()
+                    .filter_map(|code| {
+                        // A cell is a list of codes, so every cell naming this
+                        // code contributes; the postings are keyed by whole cell.
+                        let feature = self.docs.feature_name(fi)?;
+                        let mut tokens = RoaringBitmap::new();
+                        for (_, cell) in self.docs.feature_values(fi) {
+                            if cell.split(sep).any(|c| c.trim() == code.value) {
+                                if let Some(posting) = self.mapped.feature_tokens(feature, cell) {
+                                    tokens |= posting;
+                                }
                             }
                         }
-                    }
-                    tokens &= self.scope_tokens;
-                    let lexemes = self.group_by_key(&tokens, MAX_DOMAIN_SIBLINGS);
-                    (!lexemes.is_empty()).then(|| DomainSiblings {
-                        code: code.value,
-                        lexemes,
+                        tokens &= self.scope_tokens;
+                        let synonyms = self.listed_in_domain("synonym", &code.value);
+                        let antonyms = self.listed_in_domain("antonym", &code.value);
+                        let listed: Vec<&str> = synonyms
+                            .iter()
+                            .chain(antonyms.iter())
+                            .map(|l| l.key.as_str())
+                            .collect();
+                        let lexemes: Vec<LexemeRef> = self
+                            .group_by_key_scored(&tokens, &counts, MAX_DOMAIN_SIBLINGS + listed.len())
+                            .into_iter()
+                            .filter(|l| !listed.contains(&l.key.as_str()))
+                            .take(MAX_DOMAIN_SIBLINGS)
+                            .collect();
+                        (!lexemes.is_empty() || !synonyms.is_empty()).then(|| DomainSiblings {
+                            share: if occurrences == 0 {
+                                0.0
+                            } else {
+                                (code.count as f64 / occurrences as f64 * 1000.0).round() / 1000.0
+                            },
+                            count: code.count,
+                            code: code.value,
+                            synonyms,
+                            antonyms,
+                            lexemes,
+                        })
                     })
-                })
-                .collect(),
+                    .collect()
+            }
             None => Vec::new(),
         };
 

@@ -82,15 +82,23 @@ pub struct TextService {
     /// textual_editions holds 23 rows and never changes at runtime, so the
     /// per-request delimiter lookup is pure overhead.
     ref_delimiters_cache: RwLock<HashMap<String, Vec<String>>>,
+    /// edition -> declared reading order, for the ClickHouse path (artifacts
+    /// carry it in meta.json and need no cache).
+    order_tradition_cache: RwLock<HashMap<String, String>>,
     /// When present, reference resolution reads the spine instead of issuing
     /// ref_ordering queries. Absent keeps the ClickHouse path.
     artifacts: Option<Arc<Artifacts>>,
 }
 
+#[derive(Debug, Clone, clickhouse::Row, serde::Deserialize)]
+struct OrderTraditionRow {
+    order_tradition: String,
+}
+
 #[derive(Debug, Clone)]
 struct DriverContext {
     edition: String,
-    order_tradition: &'static str,
+    order_tradition: String,
     verses: Vec<OrderedVerse>,
 }
 
@@ -125,6 +133,7 @@ impl TextService {
             db,
             chapter_rows_cache: RwLock::new(None),
             ref_delimiters_cache: RwLock::new(HashMap::new()),
+            order_tradition_cache: RwLock::new(HashMap::new()),
             artifacts,
         }
     }
@@ -169,32 +178,50 @@ impl TextService {
                 .inspect(|prefix| accepted.push(prefix.clone()))
                 .filter_map(|prefix| index.prefix_span(edition, tradition, &prefix))
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
-            ReferenceSelector::Exact { .. } => reference
-                .exact_references()
-                .iter()
-                .filter_map(|candidate| index.position_of(edition, tradition, candidate))
-                .min()
-                .map(|pos| (pos, pos)),
+            ReferenceSelector::Exact { .. } => {
+                // A displayed verse can occupy several spine rows when its builder
+                // split it into more than one alignable unit (Brenton's Job 2:9 is
+                // six). Every row labelled with the verse is the answer, so take
+                // the positions directly rather than a single-position span.
+                let mut positions: Vec<u32> = reference
+                    .exact_references()
+                    .iter()
+                    .flat_map(|candidate| index.positions_of_reference(edition, tradition, candidate))
+                    .collect();
+                positions.sort_unstable();
+                positions.dedup();
+                let verses = positions
+                    .into_iter()
+                    .filter_map(|pos| index.verse_at(edition, tradition, pos))
+                    .map(|verse| OrderedVerse {
+                        textual_edition_slug: edition.to_string(),
+                        order_tradition_slug: tradition.to_string(),
+                        verse_id: verse.verse_id,
+                        verse_reference: verse.verse_reference,
+                        text_unit_slugs: verse.text_unit_slugs,
+                        corpus: verse.corpus,
+                        corpus_rank: verse.corpus_rank,
+                        order_in_tradition: verse.order_in_tradition,
+                    })
+                    .collect();
+                return Ok(Some(verses));
+            }
             ReferenceSelector::Range { .. } => {
                 let (start_candidates, end_candidates) = reference
                     .range_reference_candidates()
                     .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
-                let start = index.first_position_of_any(edition, tradition, &start_candidates);
-                let end = index.first_position_of_any(edition, tradition, &end_candidates);
-                let (Some(start), Some(end)) = (start, end) else {
-                    // A missing endpoint means this edition does not carry the
-                    // reference; the caller tries the next candidate edition and
-                    // reports NotFound only if every one comes up empty.
-                    return Ok(Some(Vec::new()));
-                };
                 // Bound by verse_id, not by position: an edition's label order and
                 // its reading order can disagree (bible.brenton carries LXX labels
                 // under the `default` tradition), and the caller asked for a span of
-                // labels.
-                let (Some(start_id), Some(end_id)) = (
-                    index.verse_id_at(edition, tradition, start),
-                    index.verse_id_at(edition, tradition, end),
-                ) else {
+                // labels. Each endpoint may be a split verse spanning several rows;
+                // the range runs from the first row of the start verse to the last
+                // row of the end verse.
+                let start = index.verse_id_span_of_any(edition, tradition, &start_candidates);
+                let end = index.verse_id_span_of_any(edition, tradition, &end_candidates);
+                let (Some((start_id, _)), Some((_, end_id))) = (start, end) else {
+                    // A missing endpoint means this edition does not carry the
+                    // reference; the caller tries the next candidate edition and
+                    // reports NotFound only if every one comes up empty.
                     return Ok(Some(Vec::new()));
                 };
                 if start_id > end_id {
@@ -253,38 +280,39 @@ impl TextService {
         ))
     }
 
-    /// Which ordering tradition an edition reads in.
-    ///
-    /// The rule is "does this edition carry LXX versification?", which is exactly
-    /// `textual_editions.spine_edition = 'LXX'`. Comparing the two across all 23
-    /// editions, the previous explicit list agreed everywhere except two LXX-spine
-    /// editions it had simply omitted:
-    ///
-    ///   bible.brenton            read in Hebrew order, so EXO 39:2 landed after
-    ///                            39:1 instead of before 37:1 (147 label-order
-    ///                            inversions under lxx vs 154 under default)
-    ///   bible.rahlfs_lxx.tob_s   no observable effect today -- Tobit's orderings
-    ///                            are identical under all three traditions -- but
-    ///                            inconsistent with its sibling variants
-    ///
-    /// Matching the rahlfs_lxx family by prefix rather than enumerating it is what
-    /// stops the next variant being missed the same way.
-    ///
-    /// Note that `bhs` and `default` currently produce identical orderings for
-    /// every edition; the distinction is kept because it is meaningful, not because
-    /// it is load-bearing today.
-    pub fn order_tradition_slug_for(primary_edition: &str) -> &'static str {
-        match primary_edition {
-            "bible.bhsa" | "bible.jps" => "bhs",
-            edition
-                if edition.starts_with("bible.rahlfs_lxx")
-                    || edition == "bible.brenton"
-                    || edition == "bible.en_lxx" =>
-            {
-                "lxx"
-            }
-            _ => "default",
+    /// The reading order an edition follows, as its builder declared it in
+    /// metadata.json (`textual_editions.order_tradition`). Nothing about the slug
+    /// decides this: the JPS maps through the ENG spine yet reads in Hebrew canon
+    /// order, so the declaration is the only source.
+    pub async fn order_tradition_for(&self, edition: &str) -> Result<String, AppError> {
+        if let Some(artifacts) = &self.artifacts {
+            return artifacts
+                .order_tradition(edition)
+                .map(str::to_string)
+                .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")));
         }
+        {
+            let cache = self.order_tradition_cache.read().await;
+            if let Some(tradition) = cache.get(edition) {
+                return Ok(tradition.clone());
+            }
+        }
+        let sql = format!(
+            "SELECT order_tradition FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
+            escape_sql_string(edition)
+        );
+        let rows: Vec<OrderTraditionRow> = self.db.query_fetch_all(&sql).await?;
+        let tradition = rows
+            .into_iter()
+            .next()
+            .map(|row| row.order_tradition)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")))?;
+        self.order_tradition_cache
+            .write()
+            .await
+            .insert(edition.to_string(), tradition.clone());
+        Ok(tradition)
     }
 
     /// Books and chapter labels covered by `editions`, merged in the order the
@@ -378,51 +406,84 @@ impl TextService {
             order_tradition,
             verses: driver_verses,
         } = driver_context;
+        let order_tradition = order_tradition.as_str();
 
         let driver_slot_groups = collect_driver_slot_groups(&driver_verses);
-        let first_driver_slot = driver_slot_groups
-            .first()
+        if driver_slot_groups.is_empty() {
+            return Err(AppError::Internal("Resolved reference without ordered verses".into()));
+        }
+
+        // The passage is what the ordering tradition says it is, read off the
+        // tradition's reference edition (fixtures/traditions.json). The base edition
+        // decides the order, the labels and the navigation, and fills the rows it
+        // has; a fragmentary base (a Qumran scroll with three verses of Leviticus 4)
+        // no longer shrinks the chapter to those three verses, nor glues the rest of
+        // the chapter onto its last one.
+        let passage_verses = self
+            .resolve_passage_in_reference_edition(&primary_edition, order_tradition, reference)
+            .await?;
+        let passage_slot_groups = collect_driver_slot_groups(&passage_verses);
+        let first_slot = driver_slot_groups
+            .iter()
+            .chain(passage_slot_groups.iter())
             .map(|group| group.slot)
-            .ok_or_else(|| {
-                AppError::Internal("Resolved reference without ordered verses".into())
-            })?;
-        let last_driver_slot = driver_slot_groups
-            .last()
+            .min()
+            .expect("driver groups are non-empty");
+        let last_slot = driver_slot_groups
+            .iter()
+            .chain(passage_slot_groups.iter())
             .map(|group| group.slot)
-            .ok_or_else(|| {
-                AppError::Internal("Resolved reference without ordered verses".into())
-            })?;
-        let driver_slug_set = unique_slugs(
+            .max()
+            .expect("driver groups are non-empty");
+        // Whose verse ends the passage: the reference edition's when it reaches
+        // as far as the base does (its next slot is the next verse, where a
+        // fragmentary base's next slot may be chapters away), otherwise the
+        // base's own. `max_by_key` keeps the last of equal maxima, so the
+        // reference edition is listed last.
+        let tail_verse = driver_verses
+            .iter()
+            .chain(passage_verses.iter())
+            .max_by_key(|verse| verse.slot())
+            .cloned()
+            .expect("driver verses are non-empty");
+        let window_slugs = unique_slugs(
             driver_slot_groups
                 .iter()
+                .chain(passage_slot_groups.iter())
                 .flat_map(|group| group.text_unit_slugs.iter().cloned()),
         );
         // These three do not depend on each other: the delimiters are a property of the
-        // driver edition, the upper bound of the last driver slot, and the slug-overlap
-        // verses of the driver slug set. Previously they ran as three serial round trips.
+        // driver edition, the upper bound of the passage's last slot, and the slug-overlap
+        // verses of the window slug set. Previously they ran as three serial round trips.
         let (delimiters, next_slot, overlap_verses) = tokio::try_join!(
             self.get_ref_delimiters(&primary_edition),
-            self.fetch_next_ordered_slot(&primary_edition, order_tradition, last_driver_slot),
-            self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &driver_slug_set),
+            self.fetch_next_ordered_slot(&tail_verse.textual_edition_slug, order_tradition, last_slot),
+            self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &window_slugs),
         )?;
 
-        // When the driver has nothing after the requested range -- the last chapter
-        // of its last book -- the window must still stop at the driver's last slot.
-        // Leaving it unbounded swept in every later slot from the other display
-        // editions: MAL 3:24 with bhsa+net returned 1.8 MB containing the entire
-        // New Testament, and REV 22 with an LXX edition alongside returned 7 MB.
+        // When nothing follows the passage -- the last chapter of the last book --
+        // the window must still stop at its last slot. Leaving it unbounded swept in
+        // every later slot from the other display editions: MAL 3:24 with bhsa+net
+        // returned 1.8 MB containing the entire New Testament, and REV 22 with an
+        // LXX edition alongside returned 7 MB.
         let upper_bound = next_slot.or(Some(OrderSlot {
-            corpus_rank: last_driver_slot.corpus_rank,
-            order_in_tradition: last_driver_slot.order_in_tradition.saturating_add(1),
+            corpus_rank: last_slot.corpus_rank,
+            order_in_tradition: last_slot.order_in_tradition.saturating_add(1),
         }));
 
         let mut display_verses = self
-            .fetch_display_verses(editions, order_tradition, first_driver_slot, upper_bound)
+            .fetch_display_verses(editions, order_tradition, first_slot, upper_bound)
             .await?;
 
-        if let Some(last_driver_verse) = driver_verses.last() {
-            trim_beyond_driver_tail(&mut display_verses, last_driver_slot, last_driver_verse);
-        }
+        trim_beyond_passage_tail(&mut display_verses, last_slot, &tail_verse);
+
+        // Every unit some displayed edition has inside the passage but the base
+        // does not gets a row of its own, with the base's cell empty, in the
+        // tradition's order. Only verses that came through the window make rows:
+        // an overlap verse was fetched for the units it shares with the passage
+        // (the SP's 26:35 carries MT 30:1-10, so Exodus 30 pulls it in), and its
+        // other units belong to the passage it was read from, not this one.
+        let row_groups = extend_groups_with_unmatched_verses(&driver_slot_groups, &display_verses);
 
         display_verses.extend(overlap_verses);
         display_verses = dedupe_verses_by_tradition(display_verses, order_tradition);
@@ -448,8 +509,7 @@ impl TextService {
                 &delimiters,
             ),
         )?;
-        let rows =
-            self.assemble_text_rows(editions, &driver_slot_groups, &display_verses, &text_units);
+        let rows = self.assemble_text_rows(editions, &row_groups, &display_verses, &text_units);
 
         let first_ref = driver_verses.first().unwrap().verse_reference.clone();
         let last_ref = driver_verses.last().unwrap().verse_reference.clone();
@@ -472,22 +532,54 @@ impl TextService {
         // Resolve every candidate edition concurrently. `choose_driver_context` still
         // picks the first edition with content in the caller's order, so the outcome is
         // unchanged; only the round trips overlap.
-        let resolutions = futures::future::join_all(editions.iter().map(|edition| {
-            let order_tradition = Self::order_tradition_slug_for(edition);
-            async move {
-                let resolution = self
-                    .resolve_reference(edition, order_tradition, reference)
-                    .await;
-                (edition.clone(), order_tradition, resolution)
-            }
+        let resolutions = futures::future::join_all(editions.iter().map(|edition| async move {
+            let order_tradition = match self.order_tradition_for(edition).await {
+                Ok(tradition) => tradition,
+                Err(err) => return (edition.clone(), String::new(), Err(err)),
+            };
+            let resolution = self
+                .resolve_reference(edition, &order_tradition, reference)
+                .await;
+            (edition.clone(), order_tradition, resolution)
         }))
         .await;
 
         Self::choose_driver_context(resolutions, &reference.input)
     }
 
+    /// The requested passage as the ordering tradition's reference edition reads
+    /// it. Empty when the tradition declares no reference edition, when the base
+    /// is the reference edition itself, or when the reference edition does not
+    /// carry the reference (a corpus it lacks): the base's own extent then stands.
+    async fn resolve_passage_in_reference_edition(
+        &self,
+        primary_edition: &str,
+        order_tradition: &str,
+        reference: &ParsedReference,
+    ) -> Result<Vec<OrderedVerse>, AppError> {
+        let Some(artifacts) = &self.artifacts else {
+            return Ok(vec![]);
+        };
+        let Some(reference_edition) = artifacts.reference_edition(order_tradition) else {
+            return Ok(vec![]);
+        };
+        if reference_edition == primary_edition
+            || !artifacts.range.has_spine(reference_edition, order_tradition)
+        {
+            return Ok(vec![]);
+        }
+        match self
+            .resolve_reference(reference_edition, order_tradition, reference)
+            .await
+        {
+            Ok(verses) => Ok(verses),
+            Err(AppError::NotFound(_)) | Err(AppError::BadRequest(_)) => Ok(vec![]),
+            Err(err) => Err(err),
+        }
+    }
+
     fn choose_driver_context(
-        candidates: Vec<(String, &'static str, Result<Vec<OrderedVerse>, AppError>)>,
+        candidates: Vec<(String, String, Result<Vec<OrderedVerse>, AppError>)>,
         input_reference: &str,
     ) -> Result<DriverContext, AppError> {
         for (edition, order_tradition, resolution) in candidates {
@@ -543,9 +635,9 @@ impl TextService {
         ref_editions.extend(hidden_match_editions.iter().cloned());
 
         // Fetch ref_lookup rows for all display editions that overlap with hit slugs
-        let order_tradition = Self::order_tradition_slug_for(primary_edition);
+        let order_tradition = self.order_tradition_for(primary_edition).await?;
         let display_refs = self
-            .fetch_display_refs_by_slugs(&ref_editions, order_tradition, &all_hit_slugs)
+            .fetch_display_refs_by_slugs(&ref_editions, &order_tradition, &all_hit_slugs)
             .await?;
 
         // Fetch text_unit content for all slugs across all display editions
@@ -718,43 +810,40 @@ impl TextService {
                     .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
                 // Both endpoints are independent point lookups; a range reference
                 // previously cost three serial round trips per candidate edition.
+                // A split verse has several rows: the range runs from the first
+                // row of the start verse to the last row of the end verse.
                 let (start, end) = tokio::try_join!(
-                    self.fetch_exact_verse(primary_edition, order_tradition, &start_candidates),
-                    self.fetch_exact_verse(primary_edition, order_tradition, &end_candidates),
+                    self.fetch_exact_verses(primary_edition, order_tradition, &start_candidates),
+                    self.fetch_exact_verses(primary_edition, order_tradition, &end_candidates),
                 )?;
                 let not_found =
                     || AppError::NotFound(format!("Reference '{}' not found", reference.input));
-                let start = start.ok_or_else(not_found)?;
-                let end = end.ok_or_else(not_found)?;
+                let start_id = start.iter().map(|v| v.verse_id).min().ok_or_else(not_found)?;
+                let end_id = end.iter().map(|v| v.verse_id).max().ok_or_else(not_found)?;
 
-                if start.verse_id > end.verse_id {
+                if start_id > end_id {
                     return Err(AppError::InvalidReference(format!(
                         "Invalid range: {}",
                         reference.input
                     )));
                 }
 
-                let condition = format!(
-                    "ro.verse_id BETWEEN {} AND {}",
-                    start.verse_id, end.verse_id
-                );
+                let condition = format!("ro.verse_id BETWEEN {} AND {}", start_id, end_id);
                 self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
                     .await
             }
         }
     }
 
-    async fn fetch_exact_verse(
+    async fn fetch_exact_verses(
         &self,
         primary_edition: &str,
         order_tradition: &str,
         candidates: &[VerseReference],
-    ) -> Result<Option<OrderedVerse>, AppError> {
+    ) -> Result<Vec<OrderedVerse>, AppError> {
         let condition = exact_reference_condition("ro.verse_reference", candidates);
-        let rows = self
-            .fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-            .await?;
-        Ok(rows.into_iter().next())
+        self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
+            .await
     }
 
     async fn fetch_ordered_verses_by_condition(
@@ -1234,15 +1323,14 @@ impl TextService {
     async fn fetch_sections_for_book(
         &self,
         edition: &str,
-        _order_tradition: &str,
+        order_tradition: &str,
         book_tokens: &[String],
     ) -> Result<Vec<String>, AppError> {
         // The spine is already ordered, so "distinct labels by first appearance"
         // is one pass rather than a GROUP BY with a min().
         if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
-            let tradition = Self::order_tradition_slug_for(edition);
-            if spine.has_spine(edition, tradition) {
-                return Ok(spine.chapter_labels_for_book(edition, tradition, book_tokens));
+            if spine.has_spine(edition, order_tradition) {
+                return Ok(spine.chapter_labels_for_book(edition, order_tradition, book_tokens));
             }
         }
 
@@ -1504,37 +1592,61 @@ fn filter_slugs_for_group(verse: &OrderedVerse, group: &DriverSlotGroup) -> Vec<
         .collect()
 }
 
-/// Drop display verses that sit after the driver's last slot unless they share
+/// Drop display verses that sit after the passage's last slot unless they share
 /// its chapter.
 ///
-/// The display window runs to the driver's *next* slot so that material the
-/// driver lacks -- an extra verse partway through the chapter -- still appears.
-/// Past the driver's last slot that is too generous: whatever sits in the gap
-/// belongs to no requested verse. bible.bhsa ends Psalms at 150:6 and the LXX
-/// editions carry Psalm 151 in the gap before Proverbs, so PSA 150 returned all
-/// seven verses of 151 attached to the last row; bible.brenton goes straight
-/// from WIS 19:22 to SIR 1:1 while bible.rahlfs_lxx has the 36-verse prologue
-/// to Sirach in between, so WIS 19 ended with the prologue glued to 19:22.
-/// Keep only what the driver's last verse still names: LXX EST 10:3a-l stay on
-/// EST 10:3 because they share its chapter, Psalm 151 and the prologue do not.
-fn trim_beyond_driver_tail(
+/// The display window runs to the *next* slot after the passage so that
+/// tradition-specific units inside it still appear: LXX EST 10:3a-l follow
+/// org.est.10.3, the last unit of the chapter. Past that slot the window is too
+/// generous: bible.bhsa ends Psalms at 150:6 and the LXX editions carry Psalm
+/// 151 in the gap before Proverbs; bible.brenton goes straight from WIS 19:22 to
+/// SIR 1:1 while bible.rahlfs_lxx has the 36-verse prologue to Sirach in
+/// between. Keep only what still belongs to the requested chapter: EST 10:3a-l
+/// stay, Psalm 151 and the prologue do not.
+fn trim_beyond_passage_tail(
     display_verses: &mut Vec<OrderedVerse>,
-    last_driver_slot: OrderSlot,
-    last_driver_verse: &OrderedVerse,
+    last_slot: OrderSlot,
+    tail_verse: &OrderedVerse,
 ) {
-    let tail_chapter: Vec<String> = last_driver_verse
-        .verse_reference
-        .iter()
-        .take(2)
-        .cloned()
-        .collect();
+    let tail_chapter: Vec<String> = tail_verse.verse_reference.iter().take(2).cloned().collect();
     display_verses.retain(|verse| {
-        if verse.slot() <= last_driver_slot {
+        if verse.slot() <= last_slot {
             return true;
         }
         verse.verse_reference.len() >= tail_chapter.len()
             && verse.verse_reference[..tail_chapter.len()] == tail_chapter[..]
     });
+}
+
+/// The row skeleton: the base edition's verse groups, plus one group per
+/// alignable unit that some displayed edition has and no base group covers.
+/// A row is a unit: the SP's Exod 26:35, which carries MT 30:1-10, gives ten
+/// rows beside an empty MT cell, exactly as it fills ten MT rows when Exodus 30
+/// is requested. Nothing is ever folded into a neighbouring row.
+fn extend_groups_with_unmatched_verses(
+    driver_slot_groups: &[DriverSlotGroup],
+    display_verses: &[OrderedVerse],
+) -> Vec<DriverSlotGroup> {
+    let mut groups: Vec<DriverSlotGroup> = driver_slot_groups.to_vec();
+    let mut covered: HashSet<String> = groups
+        .iter()
+        .flat_map(|group| group.text_unit_slugs.iter().cloned())
+        .collect();
+    // Units in the order the displayed editions read them; a unit two editions
+    // share is one row. `sort_by_key` below is stable, so units of one verse that
+    // share a slot keep their reading order.
+    for verse in display_verses {
+        for slug in &verse.text_unit_slugs {
+            if covered.insert(slug.clone()) {
+                groups.push(DriverSlotGroup {
+                    slot: verse.slot(),
+                    text_unit_slugs: vec![slug.clone()],
+                });
+            }
+        }
+    }
+    groups.sort_by_key(|group| group.slot);
+    groups
 }
 
 fn partition_display_verses_by_driver_groups(
@@ -1557,32 +1669,14 @@ fn partition_display_verses_by_driver_groups(
             })
             .collect();
 
-        if !matching_rows.is_empty() {
-            for (index, slugs) in matching_rows {
-                let mut split_verse = verse.clone();
-                split_verse.text_unit_slugs = slugs;
-                rows[index].push(split_verse);
-            }
-            continue;
-        }
-
-        let target_row = driver_slot_groups
-            .iter()
-            .enumerate()
-            .find_map(|(index, group)| {
-                let next_slot = driver_slot_groups.get(index + 1).map(|next| next.slot);
-                let verse_slot = verse.slot();
-                if verse_slot < group.slot {
-                    return None;
-                }
-                match next_slot {
-                    Some(next_slot) if verse_slot >= next_slot => None,
-                    _ => Some(index),
-                }
-            });
-
-        if let Some(index) = target_row {
-            rows[index].push(verse.clone());
+        // A verse lands in every row whose group shares a unit with it, split by
+        // unit. A verse sharing no unit with any group is not shown: the groups
+        // are built from the display verses (extend_groups_with_unmatched_verses),
+        // so this is a verse without units, which has nothing to display.
+        for (index, slugs) in matching_rows {
+            let mut split_verse = verse.clone();
+            split_verse.text_unit_slugs = slugs;
+            rows[index].push(split_verse);
         }
     }
 
@@ -1998,59 +2092,7 @@ mod tests {
     }
 
     #[test]
-    fn every_lxx_spine_edition_reads_in_lxx_order() {
-        // textual_editions.spine_edition = 'LXX' for exactly these.
-        for edition in [
-            "bible.rahlfs_lxx",
-            "bible.rahlfs_lxx.dan_og",
-            "bible.rahlfs_lxx.jdg_a",
-            "bible.rahlfs_lxx.jos_a",
-            "bible.rahlfs_lxx.tob_s",
-            "bible.brenton",
-        ] {
-            assert_eq!(
-                TextService::order_tradition_slug_for(edition),
-                "lxx",
-                "{edition} carries LXX versification and must read in LXX order"
-            );
-        }
-        // Non-LXX spines must not be swept up by the prefix match.
-        for edition in ["bible.net", "bible.bsb", "bible.sblgnt", "af.grc", "bible.ust"] {
-            assert_eq!(TextService::order_tradition_slug_for(edition), "default");
-        }
-        assert_eq!(TextService::order_tradition_slug_for("bible.bhsa"), "bhs");
-        assert_eq!(TextService::order_tradition_slug_for("bible.jps"), "bhs");
-    }
-
-    #[test]
-    fn order_tradition_mapping_matches_plan() {
-        assert_eq!(TextService::order_tradition_slug_for("bible.bhsa"), "bhs");
-        assert_eq!(TextService::order_tradition_slug_for("bible.jps"), "bhs");
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.rahlfs_lxx"),
-            "lxx"
-        );
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.rahlfs_lxx.dan_og"),
-            "lxx"
-        );
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.rahlfs_lxx.jdg_a"),
-            "lxx"
-        );
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.rahlfs_lxx.jos_a"),
-            "lxx"
-        );
-        assert_eq!(TextService::order_tradition_slug_for("bible.en_lxx"), "lxx");
-        assert_eq!(
-            TextService::order_tradition_slug_for("bible.net"),
-            "default"
-        );
-    }
-
-    #[test]
-    fn trim_beyond_driver_tail_drops_next_books_material_after_the_last_driver_verse() {
+    fn trim_beyond_passage_tail_drops_next_books_material_after_the_last_driver_verse() {
         // bible.brenton goes from WIS 19:22 (slot 1025) straight to SIR 1:1
         // (slot 1062); the LXX carries the Sirach prologue in between.
         let last = ordered_verse("bible.brenton", 24130, &["WIS", "19", "22"], 2, 1025);
@@ -2062,7 +2104,7 @@ mod tests {
             ordered_verse("bible.rahlfs_lxx", 24299, &["SIR", "prologue", "36"], 2, 1061),
         ];
 
-        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+        trim_beyond_passage_tail(&mut display, last.slot(), &last);
 
         assert_eq!(
             verse_refs(&display),
@@ -2071,7 +2113,7 @@ mod tests {
     }
 
     #[test]
-    fn trim_beyond_driver_tail_drops_psalm_151_but_keeps_same_chapter_additions() {
+    fn trim_beyond_passage_tail_drops_psalm_151_but_keeps_same_chapter_additions() {
         // bible.bhsa ends Psalms at 150:6; the LXX has Psalm 151 before Proverbs.
         let last = ordered_verse("bible.bhsa", 16680, &["PSA", "150", "6"], 0, 16680);
         let mut display = vec![
@@ -2080,7 +2122,7 @@ mod tests {
             ordered_verse("bible.rahlfs_lxx", 20001, &["PSA", "151", "1"], 0, 16681),
             ordered_verse("bible.rahlfs_lxx", 20007, &["PSA", "151", "7"], 0, 16687),
         ];
-        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+        trim_beyond_passage_tail(&mut display, last.slot(), &last);
         assert_eq!(
             verse_refs(&display),
             refs(&[&["PSA", "150", "6"], &["PSA", "150", "6"]])
@@ -2095,7 +2137,7 @@ mod tests {
             ordered_verse("bible.rahlfs_lxx", 15002, &["EST", "10", "3", "b"], 0, 13002),
             ordered_verse("bible.rahlfs_lxx", 15013, &["JOB", "1", "1"], 0, 13013),
         ];
-        trim_beyond_driver_tail(&mut display, last.slot(), &last);
+        trim_beyond_passage_tail(&mut display, last.slot(), &last);
         assert_eq!(
             verse_refs(&display),
             refs(&[
@@ -2108,34 +2150,110 @@ mod tests {
     }
 
     #[test]
-    fn partition_display_verses_attaches_intermediate_slots_to_previous_driver_row() {
+    fn units_the_base_lacks_become_rows_of_their_own() {
+        // NET 1KI 2:45-46 beside the LXX, which carries 2:46a-l after 2:46. The
+        // additions used to be folded into the 2:46 row; each is now a row with
+        // the base's cell empty, in the tradition's order.
         let driver_verses = vec![
             ordered_verse("bible.net", 1, &["1KI", "2", "45"], 1, 8853),
             ordered_verse("bible.net", 2, &["1KI", "2", "46"], 1, 8854),
         ];
+        let mut lxx_46 = ordered_verse("bible.rahlfs_lxx", 3, &["1KI", "2", "46"], 1, 8854);
+        lxx_46.text_unit_slugs = vec!["slug.2".into()]; // aligned: shares the base's unit
         let display_verses = vec![
             ordered_verse("bible.net", 1, &["1KI", "2", "45"], 1, 8853),
             ordered_verse("bible.net", 2, &["1KI", "2", "46"], 1, 8854),
-            ordered_verse("bible.rahlfs_lxx", 3, &["1KI", "2", "46"], 1, 8854),
+            lxx_46,
             ordered_verse("bible.rahlfs_lxx", 4, &["1KI", "2", "46", "a"], 1, 8855),
             ordered_verse("bible.rahlfs_lxx", 5, &["1KI", "2", "46", "l"], 1, 8865),
         ];
 
-        let rows = partition_display_verses_by_driver_groups(
+        let groups = extend_groups_with_unmatched_verses(
             &collect_driver_slot_groups(&driver_verses),
             &display_verses,
         );
+        let rows = partition_display_verses_by_driver_groups(&groups, &display_verses);
 
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 4);
         assert_eq!(verse_refs(&rows[0]), refs(&[&["1KI", "2", "45"]]));
+        assert_eq!(verse_refs(&rows[1]), refs(&[&["1KI", "2", "46"], &["1KI", "2", "46"]]));
+        assert_eq!(verse_refs(&rows[2]), refs(&[&["1KI", "2", "46", "a"]]));
+        assert_eq!(verse_refs(&rows[3]), refs(&[&["1KI", "2", "46", "l"]]));
+    }
+
+    #[test]
+    fn a_verse_carrying_several_units_the_base_lacks_becomes_one_row_per_unit() {
+        // The SP numbers MT Exod 30:1-3 inside its 26:35; beside the MT's 26:35 it
+        // gives three extra rows, one per unit, in reading order.
+        let mut mt = ordered_verse("bible.bhsa", 1, &["EXO", "26", "35"], 0, 2000);
+        mt.text_unit_slugs = vec!["org.exod.26.35".into()];
+        let mut sp = ordered_verse("bible.sp", 7, &["EXO", "26", "35"], 0, 2000);
+        sp.text_unit_slugs = vec![
+            "org.exod.26.35".into(),
+            "org.exod.30.1".into(),
+            "org.exod.30.2".into(),
+            "org.exod.30.3".into(),
+        ];
+        let groups = extend_groups_with_unmatched_verses(
+            &collect_driver_slot_groups(&[mt.clone()]),
+            &[mt, sp],
+        );
+        let slugs: Vec<Vec<String>> = groups.iter().map(|g| g.text_unit_slugs.clone()).collect();
         assert_eq!(
-            verse_refs(&rows[1]),
-            refs(&[
-                &["1KI", "2", "46"],
-                &["1KI", "2", "46"],
-                &["1KI", "2", "46", "a"],
-                &["1KI", "2", "46", "l"],
-            ])
+            slugs,
+            vec![
+                vec!["org.exod.26.35".to_string()],
+                vec!["org.exod.30.1".to_string()],
+                vec!["org.exod.30.2".to_string()],
+                vec!["org.exod.30.3".to_string()],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fragmentary_base_fills_only_the_rows_it_has() {
+        // 11QpaleoLevᵃ preserves Lev 4:24-26; the passage (from the tradition's
+        // reference edition) is 4:23-27 here. Rows 23 and 27 exist with the
+        // scroll's cell empty; nothing is glued to 4:26.
+        let scroll = |id, v, slot| {
+            let mut verse = ordered_verse("bible.dss.11q1", id, &["LEV", "4", v], 0, slot);
+            verse.text_unit_slugs = vec![format!("org.lev.4.{v}")];
+            verse
+        };
+        let bhsa = |id, v, slot| {
+            let mut verse = ordered_verse("bible.bhsa", id, &["LEV", "4", v], 0, slot);
+            verse.text_unit_slugs = vec![format!("org.lev.4.{v}")];
+            verse
+        };
+        let driver_verses = vec![scroll(1, "24", 24), scroll(2, "25", 25), scroll(3, "26", 26)];
+        let display_verses = vec![
+            bhsa(10, "23", 23),
+            bhsa(11, "24", 24),
+            scroll(1, "24", 24),
+            bhsa(12, "25", 25),
+            scroll(2, "25", 25),
+            bhsa(13, "26", 26),
+            scroll(3, "26", 26),
+            bhsa(14, "27", 27),
+        ];
+        let groups = extend_groups_with_unmatched_verses(
+            &collect_driver_slot_groups(&driver_verses),
+            &display_verses,
+        );
+        let rows = partition_display_verses_by_driver_groups(&groups, &display_verses);
+        let editions_per_row: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(|v| v.textual_edition_slug.as_str()).collect())
+            .collect();
+        assert_eq!(
+            editions_per_row,
+            vec![
+                vec!["bible.bhsa"],
+                vec!["bible.bhsa", "bible.dss.11q1"],
+                vec!["bible.bhsa", "bible.dss.11q1"],
+                vec!["bible.bhsa", "bible.dss.11q1"],
+                vec!["bible.bhsa"],
+            ]
         );
     }
 
@@ -2146,12 +2264,16 @@ mod tests {
             ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 200),
             ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 201),
         ];
+        let mut jps_13 = ordered_verse("bible.jps", 4, &["PSA", "145", "13"], 1, 200);
+        jps_13.text_unit_slugs = vec!["slug.1".into()]; // the same unit as LXX 144:13
+        let mut jps_14 = ordered_verse("bible.jps", 5, &["PSA", "145", "14"], 1, 201);
+        jps_14.text_unit_slugs = vec!["slug.3".into()];
         let display_verses = vec![
             ordered_verse("bible.rahlfs_lxx", 1, &["PSA", "144", "13"], 1, 200),
             ordered_verse("bible.rahlfs_lxx", 2, &["PSA", "144", "13", "a"], 1, 200),
-            ordered_verse("bible.jps", 4, &["PSA", "145", "13"], 1, 200),
+            jps_13,
             ordered_verse("bible.rahlfs_lxx", 3, &["PSA", "144", "14"], 1, 201),
-            ordered_verse("bible.jps", 5, &["PSA", "145", "14"], 1, 201),
+            jps_14,
         ];
 
         let rows = partition_display_verses_by_driver_groups(
@@ -2381,15 +2503,15 @@ mod tests {
     fn choose_driver_context_skips_empty_and_not_found_editions() {
         let context = TextService::choose_driver_context(
             vec![
-                ("bible.sblgnt".into(), "default", Ok(vec![])),
+                ("bible.sblgnt".into(), "default".to_string(), Ok(vec![])),
                 (
                     "bible.bhsa".into(),
-                    "bhs",
+                    "bhs".to_string(),
                     Err(AppError::NotFound("missing".into())),
                 ),
                 (
                     "af.grc".into(),
-                    "default",
+                    "default".to_string(),
                     Ok(vec![OrderedVerse {
                         textual_edition_slug: "af.grc".into(),
                         order_tradition_slug: "default".into(),
@@ -2417,7 +2539,7 @@ mod tests {
         let err = TextService::choose_driver_context(
             vec![(
                 "af.grc".into(),
-                "default",
+                "default".to_string(),
                 Err(AppError::InvalidReference("bad range".into())),
             )],
             "Did 3-2",

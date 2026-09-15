@@ -209,6 +209,25 @@ WHERE t.edition_slug IN ('bible.sblgnt', 'bible.net', 'bible.niv')
 ORDER BY b.sort_order, t.edition_slug;
 ```
 
+#### What makes a row (current behaviour)
+
+The base (first requested) edition decides the ordering tradition, the labels,
+the navigation and the `range`; it does not decide which rows exist.
+
+* **The passage is what the ordering tradition says it is.** It is read off the
+  tradition's *reference edition* (`fixtures/traditions.json` in data3, carried
+  in `meta.json`: `bhs` -> bible.bhsa, `lxx` -> bible.rahlfs_lxx, `default` ->
+  bible.bsb). A fragmentary base -- 11QpaleoLevᵃ preserves three verses of
+  Leviticus 4 -- still yields every row of the chapter, filling only the rows
+  it has. When the tradition has no reference edition, or it lacks the
+  reference, the base's own extent stands.
+* **A unit the base lacks is a row of its own**, with the base's cell empty:
+  BHSA Lev 4:27-35 beside the scroll, LXX Est 10:3a-l beside the MT. Nothing is
+  ever folded into a neighbouring row (`extend_groups_with_unmatched_verses`).
+* **Past the passage's last unit** only material sharing its chapter is kept
+  (`trim_beyond_passage_tail`): Est 10:3a-l stay, LXX Psalm 151 after Ps 150
+  and the Sirach prologue after Wis 19 do not.
+
 ### 5.2 Multi-Term Search Pattern
 
 Find syntactic units matching multiple criteria using aggregation:
