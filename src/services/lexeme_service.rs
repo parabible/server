@@ -37,13 +37,15 @@ use tokio::sync::OnceCell;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::artifacts::align::Relation;
 use crate::artifacts::Artifacts;
 use crate::error::AppError;
 use crate::models::domain::{
     BookDistribution, ChapterDistribution, Collocate, Collocations, CorpusCount, CountedValue,
-    DomainSiblings, ExcludedEdition, Facet, FacetAxis, FacetCell, FamilyMember, FeatureBreakdown,
-    LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSummary, Population,
-    RelatedLexemes, Spelling, WordFamily,
+    DomainSiblings, EditionEquivalents, EditionRenderings, EquivalentLexeme, ExcludedEdition,
+    Facet, FacetAxis, FacetCell, FamilyMember,
+    FeatureBreakdown, LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSummary,
+    Population, RelatedLexemes, Spelling, WordFamily, RenderingGroup,
 };
 
 /// Above this many occurrences the collocation pass is skipped: the result for
@@ -59,6 +61,10 @@ const MAX_FACET_FEATURES: usize = 3;
 const MAX_FAMILY_MEMBERS: usize = 60;
 const MAX_DOMAIN_CODES: usize = 8;
 const MAX_DOMAIN_SIBLINGS: usize = 30;
+const MAX_RENDERINGS: usize = 60;
+/// Renderings listed within one group.
+const MAX_VARIANTS: usize = 30;
+const MAX_EQUIVALENTS: usize = 40;
 
 /// Features that describe the lexeme rather than the token's inflection, or
 /// that are shown elsewhere in the profile.
@@ -160,6 +166,10 @@ pub struct ProfileSections {
     pub collocations: bool,
     pub related: bool,
     pub lexicon: bool,
+    /// How aligned translations render the word.
+    pub renderings: bool,
+    /// Lemma-level equivalents in aligned editions that have word-level data.
+    pub equivalents: bool,
 }
 
 impl ProfileSections {
@@ -173,6 +183,8 @@ impl ProfileSections {
             collocations: true,
             related: true,
             lexicon: true,
+            renderings: true,
+            equivalents: true,
         }
     }
 
@@ -186,6 +198,8 @@ impl ProfileSections {
             collocations: false,
             related: false,
             lexicon: false,
+            renderings: false,
+            equivalents: false,
         };
         for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             match name.to_ascii_lowercase().as_str() {
@@ -197,6 +211,8 @@ impl ProfileSections {
                 "collocations" => sections.collocations = true,
                 "related" => sections.related = true,
                 "lexicon" => sections.lexicon = true,
+                "renderings" => sections.renderings = true,
+                "equivalents" => sections.equivalents = true,
                 "all" => sections = Self::all(),
                 other => {
                     return Err(AppError::BadRequest(format!(
@@ -619,8 +635,10 @@ impl LexemeService {
 
         let ctx = Ctx {
             mapped,
+            artifacts: artifacts.as_ref(),
             docs,
             families: &artifacts.families,
+            align: &artifacts.align,
             tables: &tables,
             language: &population.language,
             witnesses: &witnesses,
@@ -651,6 +669,11 @@ impl LexemeService {
             .collocations
             .then(|| ctx.collocations(window, limit));
         let related = sections.related.then(|| ctx.related());
+        let renderings = sections.renderings.then(|| ctx.renderings()).filter(|r| !r.is_empty());
+        let equivalents = sections
+            .equivalents
+            .then(|| ctx.equivalents())
+            .filter(|e| !e.is_empty());
 
         Ok(LexemeProfileResponse {
             lexeme: lexeme.to_string(),
@@ -671,6 +694,8 @@ impl LexemeService {
             forms,
             collocations,
             related,
+            renderings,
+            equivalents,
             lexicon_entries: None,
         })
     }
@@ -865,8 +890,10 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
 /// Everything one profile request needs, so the section builders stay small.
 struct Ctx<'a> {
     mapped: &'a MappedIndex,
+    artifacts: &'a Artifacts,
     docs: &'a crate::artifacts::DocsIndex,
     families: &'a crate::artifacts::FamiliesIndex,
+    align: &'a crate::artifacts::AlignIndex,
     tables: &'a ProfileTables,
     language: &'a str,
     witnesses: &'a [&'a EditionTables],
@@ -985,8 +1012,13 @@ impl<'a> Ctx<'a> {
 
     /// Most frequent non-null value id of a feature across the occurrences.
     fn dominant_vid(&self, fi: usize) -> Option<u16> {
+        self.dominant_vid_in(self.occ, fi)
+    }
+
+    /// Most frequent non-null value id of a feature across a set of tokens.
+    fn dominant_vid_in(&self, tokens: &RoaringBitmap, fi: usize) -> Option<u16> {
         let mut counts: HashMap<u16, u32> = HashMap::new();
-        for token in self.occ.iter() {
+        for token in tokens.iter() {
             let vid = self.docs.token_feature_id(token, fi);
             if vid > 0 {
                 *counts.entry(vid).or_default() += 1;
@@ -1221,32 +1253,34 @@ impl<'a> Ctx<'a> {
         sorted_counts(counts, limit)
     }
 
-    /// Occurrences of a key inside the scope, as (tokens, distinct verses).
-    fn key_count_in_scope(&self, key: &str) -> (u32, u32) {
-        let Some(mut tokens) = self.mapped.feature_tokens("lexeme_normalized", key) else {
-            return (0, 0);
-        };
+    /// A key's tokens inside the scope; None when it has none there.
+    fn key_tokens_in_scope(&self, key: &str) -> Option<RoaringBitmap> {
+        let mut tokens = self.mapped.feature_tokens("lexeme_normalized", key)?;
         tokens &= self.scope_tokens;
+        (!tokens.is_empty()).then_some(tokens)
+    }
+
+    fn family_member(&self, key: &str, relation: &str, source: &str) -> Option<FamilyMember> {
+        let tokens = self.key_tokens_in_scope(key)?;
         let mut units = RoaringBitmap::new();
         for token in tokens.iter() {
             if let Some(unit) = self.mapped.token_text_unit(token) {
                 units.insert(unit.get());
             }
         }
-        (tokens.len() as u32, units.len() as u32)
-    }
-
-    fn family_member(&self, key: &str, relation: &str, source: &str) -> Option<FamilyMember> {
-        let (count, verses) = self.key_count_in_scope(key);
-        if count == 0 {
-            return None;
-        }
         let vid = self.docs.feature_value_id(self.tables.fi_key, key)?;
+        // The gloss most of its tokens carry, read the same way as for collocates and domain lexemes.
+        let gloss = self
+            .tables
+            .fi_gloss
+            .and_then(|fi| self.dominant_vid_in(&tokens, fi).and_then(|g| self.docs.feature_value(fi, g)))
+            .map(str::to_string);
         Some(FamilyMember {
             lexeme: self.tables.label(self.docs, vid),
             key: key.to_string(),
-            count,
-            verses,
+            gloss,
+            count: tokens.len() as u32,
+            verses: units.len() as u32,
             relation: relation.to_string(),
             source: source.to_string(),
         })
@@ -1528,18 +1562,13 @@ impl<'a> Ctx<'a> {
 
     /// Surface forms with the punctuation the source left attached stripped,
     /// so `λόγον,` and `λόγον` count as one form.
+    /// The word's spellings, folded the way a search compares them
+    /// (`SurfaceTable`): punctuation off, cantillation off, case lowered. A
+    /// form is then one search, `surface=<form>` beside the lemma.
     fn forms(&self) -> Vec<CountedValue> {
         let mut counts: HashMap<String, u32> = HashMap::new();
         for token in self.occ.iter() {
-            if let Some(surface) = self.docs.token_surface(token) {
-                let form = surface.trim_matches(|c: char| {
-                    c.is_ascii_punctuation()
-                        || matches!(
-                            c,
-                            '\u{00B7}' | '\u{0387}' | '—' | '–' | '“' | '”' | '‘' | '’' | '«' | '»'
-                                | '׃' | '־' | '׀'
-                        )
-                });
+            if let Some(form) = self.artifacts.surfaces.token_folded(self.docs, token) {
                 if form.is_empty() {
                     continue;
                 }
@@ -1547,6 +1576,263 @@ impl<'a> Ctx<'a> {
             }
         }
         sorted_counts(counts, MAX_FORMS)
+    }
+
+    /// The words aligned to this occurrence, in every edition but its own,
+    /// each with how it stands to the word: `renders` (the occurrence renders
+    /// it), `rendered_by`, or `parallel` (both render one original). The walk
+    /// is `AlignIndex::family`, the same one the search predicate `aligned.*`
+    /// uses, so every count built on it is a search away. Words of the
+    /// profiled word's own edition are left out, so a Hebrew word rendered by
+    /// two Greek words does not report the other Greek word as its own
+    /// equivalent.
+    fn aligned_family(&self, token: u32) -> Vec<(u32, &'static str)> {
+        let own = self.docs.token_edition(token);
+        self.align
+            .family(token)
+            .into_iter()
+            .filter(|(member, _)| self.docs.token_edition(*member) != own)
+            .map(|(member, relation)| {
+                let relation = match relation {
+                    Relation::Renders => "renders",
+                    Relation::RenderedBy => "rendered_by",
+                    Relation::Parallel => "parallel",
+                };
+                (member, relation)
+            })
+            .collect()
+    }
+
+    /// Lemma-level equivalents in every aligned edition that has word-level
+    /// data: the Greek lemmas the Septuagint renders a Hebrew word with, the
+    /// Hebrew lemmas a Septuagint word stands for, and the lemmas of any other
+    /// witness aligned to the same original.
+    ///
+    /// Counted once per occurrence of the profiled word per lemma, so an
+    /// occurrence rendered by two words of one lemma does not count twice and
+    /// the items sum to at most `aligned`. The label is the spelling the
+    /// aligned tokens themselves carry most often, which is how a Greek lemma
+    /// comes out accented without any cross-language table.
+    ///
+    /// Every row is one search: the profiled key as a term with
+    /// `aligned.lexeme_normalized=<row key>` and `aligned.edition=<edition>`,
+    /// over the same witnesses and range. The search prunes the term's tokens
+    /// by the same family walk, so its token count is `count` and its total at
+    /// parallel scope is `verses`; `search_service::alignment_tests` holds it to that.
+    fn equivalents(&self) -> Vec<EditionEquivalents> {
+        if self.align.is_empty() {
+            return Vec::new();
+        }
+        #[derive(Default)]
+        struct Acc {
+            /// key value id -> (occurrences, their verses, spelling counts, gloss counts)
+            by_key: HashMap<u16, (u32, RoaringBitmap, HashMap<u16, u32>, HashMap<u16, u32>)>,
+            aligned: u32,
+            /// Editions of the profiled word that carried these alignments.
+            via: Vec<String>,
+        }
+        let mut per: HashMap<(String, &'static str), Acc> = HashMap::new();
+        let occ_by_edition = self.occurrences_by_edition();
+        for token in self.occ.iter() {
+            // One occurrence contributes one count per lemma per edition.
+            let mut seen: HashMap<(String, &'static str), Vec<u16>> = HashMap::new();
+            for (partner, relation) in self.aligned_family(token) {
+                let Some(edition) = self.docs.token_edition(partner) else {
+                    continue;
+                };
+                // 0 means the column is null, or the edition has no word-level data.
+                let key = self.docs.token_feature_id(partner, self.tables.fi_key);
+                if key == 0 {
+                    continue;
+                }
+                let slot = (edition.to_string(), relation);
+                let entry = per.entry(slot.clone()).or_default();
+                let row = entry.by_key.entry(key).or_default();
+                *row.2
+                    .entry(self.docs.token_feature_id(partner, self.tables.fi_lexeme))
+                    .or_default() += 1;
+                if let Some(fi) = self.tables.fi_gloss {
+                    let gloss = self.docs.token_feature_id(partner, fi);
+                    if gloss != 0 {
+                        *row.3.entry(gloss).or_default() += 1;
+                    }
+                }
+                let keys = seen.entry(slot).or_default();
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            let unit = self.mapped.token_text_unit(token).map(|u| u.get());
+            let own = self.docs.token_edition(token);
+            for (slot, keys) in seen {
+                let entry = per.entry(slot).or_default();
+                entry.aligned += 1;
+                if let Some(own) = own {
+                    if !entry.via.iter().any(|e| e == own) {
+                        entry.via.push(own.to_string());
+                    }
+                }
+                for key in keys {
+                    let row = entry.by_key.entry(key).or_default();
+                    row.0 += 1;
+                    if let Some(u) = unit {
+                        row.1.insert(u);
+                    }
+                }
+            }
+        }
+        // The value most tokens carried, ties to the lower id so the choice is stable.
+        let best = |counts: &HashMap<u16, u32>, fi: usize| -> Option<String> {
+            counts
+                .iter()
+                .max_by_key(|(vid, count)| (*count, std::cmp::Reverse(**vid)))
+                .and_then(|(vid, _)| self.docs.feature_value(fi, *vid))
+                .map(str::to_string)
+        };
+        let mut out: Vec<EditionEquivalents> = per
+            .into_iter()
+            .map(|((edition, direction), acc)| {
+                let mut items: Vec<EquivalentLexeme> = acc
+                    .by_key
+                    .into_iter()
+                    .filter_map(|(key, (count, units, spellings, glosses))| {
+                        let key_string =
+                            self.docs.feature_value(self.tables.fi_key, key)?.to_string();
+                        Some(EquivalentLexeme {
+                            lexeme: best(&spellings, self.tables.fi_lexeme)
+                                .unwrap_or_else(|| key_string.clone()),
+                            key: key_string,
+                            gloss: self.tables.fi_gloss.and_then(|fi| best(&glosses, fi)),
+                            count,
+                            verses: units.len() as u32,
+                        })
+                    })
+                    .collect();
+                items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
+                items.truncate(MAX_EQUIVALENTS);
+                let mut via = acc.via;
+                via.sort();
+                EditionEquivalents {
+                    edition,
+                    direction: direction.to_string(),
+                    aligned: acc.aligned,
+                    unaligned: Self::covered(&occ_by_edition, &via).saturating_sub(acc.aligned),
+                    via,
+                    items,
+                }
+            })
+            .filter(|e| !e.items.is_empty())
+            .collect();
+        out.sort_by(|a, b| b.aligned.cmp(&a.aligned).then_with(|| a.edition.cmp(&b.edition)));
+        out
+    }
+
+    /// How each aligned edition words the occurrences in scope, as folded
+    /// phrases (`Artifacts::renderings_of`): the words aligned to one
+    /// occurrence, in reading order, make one rendering. Renderings that are
+    /// one word inflected or phrased -- "said", "and said", "he said" -- are
+    /// one group under their core word (`Artifacts::grouping`), each
+    /// still listed as a variant; "fell" stays apart from "fall". Editions
+    /// with word-level data are reported here too; `equivalents` reads the
+    /// same alignments as lemmas.
+    ///
+    /// Every row is one search: the profiled key as a term with
+    /// `aligned.edition=<edition>` and `aligned.rendering_group=<group key>`,
+    /// or `aligned.rendering=<variant>` for one variant; the search prunes the
+    /// term by the same functions, so its token count is the row's `count`.
+    ///
+    /// `unaligned` is counted only over the profiled word's editions that
+    /// carried an alignment to this one (`via`): of BHSA, the Samaritan
+    /// Pentateuch and the scrolls only BHSA is aligned to any translation, so
+    /// an occurrence in the Pentateuch says nothing about how NET renders the
+    /// word and would only swell the count.
+    fn renderings(&self) -> Vec<EditionRenderings> {
+        if self.align.is_empty() {
+            return Vec::new();
+        }
+        // edition -> (rendering -> count, occurrences aligned, editions of the profiled word they came from)
+        let mut per_edition: HashMap<String, (HashMap<String, u32>, u32, Vec<String>)> = HashMap::new();
+        let occ_by_edition = self.occurrences_by_edition();
+        for token in self.occ.iter() {
+            let own = self.docs.token_edition(token);
+            for rendering in self.artifacts.renderings_of(token) {
+                let entry = per_edition.entry(rendering.edition.to_string()).or_default();
+                *entry.0.entry(rendering.phrase).or_default() += 1;
+                entry.1 += 1;
+                if let Some(own) = own {
+                    if !entry.2.iter().any(|e| e == own) {
+                        entry.2.push(own.to_string());
+                    }
+                }
+            }
+        }
+        let by_count = |a: &CountedValue, b: &CountedValue| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value));
+        let mut out: Vec<EditionRenderings> = per_edition
+            .into_iter()
+            .map(|(edition, (counts, aligned, mut via))| {
+                via.sort();
+                // Grouped before the cut, so a group's count is whole and
+                // every occurrence is in exactly one listed or unlisted group.
+                // Grouped over every occurrence of the lemma, not only those
+                // in scope, so a narrowed profile and the searches launched
+                // from it group alike.
+                let grouping = self.artifacts.grouping(&edition, self.key_vid, || {
+                    self.mapped
+                        .feature_tokens("lexeme_normalized", self.key)
+                        .map(|tokens| tokens.iter().collect())
+                        .unwrap_or_default()
+                });
+                let mut groups: HashMap<String, (u32, Vec<CountedValue>)> = HashMap::new();
+                for (rendering, count) in counts {
+                    let key = grouping.key(&rendering).to_string();
+                    let group = groups.entry(key).or_default();
+                    group.0 += count;
+                    group.1.push(CountedValue { value: rendering, count });
+                }
+                let mut items: Vec<RenderingGroup> = groups
+                    .into_iter()
+                    .map(|(key, (count, mut variants))| {
+                        variants.sort_by(by_count);
+                        variants.truncate(MAX_VARIANTS);
+                        let wordings: Vec<&str> = variants.iter().map(|v| v.value.as_str()).collect();
+                        RenderingGroup {
+                            value: self.artifacts.rendering_label(&edition, &key, &wordings),
+                            key,
+                            count,
+                            variants,
+                        }
+                    })
+                    .collect();
+                items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+                items.truncate(MAX_RENDERINGS);
+                EditionRenderings {
+                    edition,
+                    aligned,
+                    unaligned: Self::covered(&occ_by_edition, &via).saturating_sub(aligned),
+                    via,
+                    items,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.aligned.cmp(&a.aligned).then_with(|| a.edition.cmp(&b.edition)));
+        out
+    }
+
+    /// The occurrences in scope, by the edition each is in.
+    fn occurrences_by_edition(&self) -> HashMap<String, u32> {
+        let mut out: HashMap<String, u32> = HashMap::new();
+        for token in self.occ.iter() {
+            if let Some(edition) = self.docs.token_edition(token) {
+                *out.entry(edition.to_string()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// The occurrences that fall in `editions`: what an alignment reaching
+    /// only those editions can have aligned or left unaligned.
+    fn covered(occ_by_edition: &HashMap<String, u32>, editions: &[String]) -> u32 {
+        editions.iter().map(|e| occ_by_edition.get(e).copied().unwrap_or(0)).sum()
     }
 
     /// Scope ids of `tokens` at `kind` within the given witnesses.

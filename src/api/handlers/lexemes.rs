@@ -32,7 +32,7 @@ pub struct LexemeProfileParams {
     #[param(example = "bible.rahlfs_lxx,bible.rahlfs_lxx.jdg_a")]
     pub witnesses: Option<String>,
     /// Comma-separated sections: summary, distribution, morphology, paradigm,
-    /// collocations, related, lexicon, forms. Default is all but `forms`.
+    /// collocations, related, renderings, equivalents, lexicon, forms. Default is all but `forms`.
     #[param(example = "summary,distribution")]
     pub include: Option<String>,
     /// Distribution depth: corpus, book, or chapter (default).
