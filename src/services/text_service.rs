@@ -1987,6 +1987,14 @@ fn inject_temp_markers(
 
     for ec in editions_content.iter_mut() {
         let Some(raw) = ec.content_json.as_ref() else {
+            // An edition served as markup (a translation aligned word by word)
+            // carries its words as `<span data-w="…">`; a hit in it is marked
+            // there, since there is no token list to mark.
+            if let Some(html) = ec.content_html.as_deref() {
+                if let Some(marked) = mark_html_words(html, &ec.edition, &hot_set, &warm_set) {
+                    ec.content_html = Some(marked);
+                }
+            }
             continue;
         };
         let Ok(mut json) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
@@ -2019,6 +2027,76 @@ fn inject_temp_markers(
             }
         }
     }
+}
+
+/// The markup with `class="hot"` / `class="warm"` on every `data-w` word whose
+/// edition-qualified id is in the sets; `None` when nothing was marked. The
+/// class is added to an existing `class` attribute or opened as a new one, so
+/// the client's `.hot` rule and its `.hot[data-h]` alignment banding apply to
+/// these words exactly as to a token list's.
+fn mark_html_words(
+    html: &str,
+    edition: &str,
+    hot: &HashSet<&str>,
+    warm: &HashSet<&str>,
+) -> Option<String> {
+    const ATTR: &str = "data-w=\"";
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut copied = 0;
+    let mut pos = 0;
+    while let Some(found) = html[pos..].find(ATTR) {
+        let attr = pos + found;
+        let id_start = attr + ATTR.len();
+        let Some(id_len) = html[id_start..].find('"') else {
+            break;
+        };
+        let id = &html[id_start..id_start + id_len];
+        let key = format!("{edition}:{id}");
+        let marker = if hot.contains(key.as_str()) {
+            Some("hot")
+        } else if warm.contains(key.as_str()) {
+            Some("warm")
+        } else {
+            None
+        };
+        let Some(marker) = marker else {
+            pos = id_start + id_len;
+            continue;
+        };
+        let tag_start = html[..attr].rfind('<').unwrap_or(attr);
+        let Some(tag_len) = html[attr..].find('>') else {
+            break;
+        };
+        let tag_end = attr + tag_len + 1;
+        let tag = &html[tag_start..tag_end];
+        out.push_str(&html[copied..tag_start]);
+        match tag.find(" class=\"") {
+            Some(at) => {
+                let at = at + " class=\"".len();
+                out.push_str(&tag[..at]);
+                out.push_str(marker);
+                out.push(' ');
+                out.push_str(&tag[at..]);
+            }
+            None => {
+                let name_end = tag
+                    .find(|c: char| c.is_whitespace() || c == '>')
+                    .unwrap_or(tag.len());
+                out.push_str(&tag[..name_end]);
+                out.push_str(" class=\"");
+                out.push_str(marker);
+                out.push('"');
+                out.push_str(&tag[name_end..]);
+            }
+        }
+        copied = tag_end;
+        pos = tag_end;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&html[copied..]);
+    Some(out)
 }
 
 /// Wrap an already-serialized JSON fragment without building a `Value` DOM.
@@ -2133,6 +2211,35 @@ mod tests {
             .iter()
             .map(|parts| parts.iter().map(|part| (*part).into()).collect())
             .collect()
+    }
+
+    #[test]
+    fn inject_temp_markers_marks_markup_words_by_data_w() {
+        let mut content = vec![EditionContent {
+            edition: "bible.bsb".into(),
+            display_ref: vec!["GEN".into(), "40".into(), "7".into()],
+            content_type: "main".into(),
+            offset: 0,
+            content_html: Some(
+                r#"<span data-w="1" data-h="h9">So</span> <span class="x" data-w="2">he</span> <span data-w="3">asked</span> <span data-w="4">the</span>"#
+                    .into(),
+            ),
+            content_json: None,
+        }];
+        inject_temp_markers(
+            &mut content,
+            &["bible.bsb:2".into(), "bible.bsb:3".into(), "bible.net:4".into()],
+            &["bible.bsb:1".into()],
+        );
+        assert_eq!(
+            content[0].content_html.as_deref(),
+            Some(
+                r#"<span class="warm" data-w="1" data-h="h9">So</span> <span class="hot x" data-w="2">he</span> <span class="hot" data-w="3">asked</span> <span data-w="4">the</span>"#
+            )
+        );
+        // Nothing to mark leaves the markup as it was.
+        let untouched = mark_html_words(r#"<span data-w="5">x</span>"#, "bible.bsb", &HashSet::new(), &HashSet::new());
+        assert!(untouched.is_none());
     }
 
     #[test]

@@ -476,6 +476,14 @@ Search results include highlighting markers in the token stream:
 
 This enables the frontend to visually distinguish matched terms from context.
 
+An edition served as markup rather than a token list (a translation aligned
+word by word, whose words are `<span data-w="…" data-h="…">`) gets the same
+markers as a class on the word: `<span class="hot" data-w="…">`, added to any
+class the span already has (`mark_html_words` in `text_service.rs`). The
+client's `.hot` rule and its `.hot[data-h]` alignment banding then treat the
+word exactly as a token-list word, which is what lets a search for a surface
+form in such an edition light its hits.
+
 ## 7. Performance Considerations
 
 ### 7.1 Caching Strategy
