@@ -167,10 +167,103 @@ Search terms are passed as query parameters with dot notation:
 t.{index}.{field}={value}
 t.{index}.inverted={true|false}
 t.{index}.features.{feature}={value}
+t.{index}.features.surface={form}
+t.{index}.aligned.{feature}={value}
+t.{index}.aligned.surface={form}
+t.{index}.aligned.rendering={phrase}
+t.{index}.aligned.rendering_group={form}
+t.{index}.aligned.edition={slug,...}
+t.{index}.unaligned.{feature}={value}
+t.{index}.unaligned.edition={slug,...}
 
 Example:
 ?t.0.features.part_of_speech=noun&t.0.features.case=nom&t.1.features.part_of_speech=verb&t.1.features.tense=aor
 ```
+
+**Alignment predicates.** `aligned.*` restricts a term to occurrences aligned
+to a word like the one described: the `aligned.*` features hold of one partner
+word (as a term's features hold of one word), and `aligned.edition` says where
+it may come from (any edition with alignment data when omitted). `unaligned.*`
+is the same description negated. Two words are aligned when their coordinate
+sets intersect -- directly, or through the original both render -- which is
+the same test the client's `data-h` highlighting applies and the same walk
+(`AlignIndex::family`) the lexeme profile's equivalents and renderings use, so
+a figure in the profile is one search here:
+
+```
+?t.0.features.lexeme_normalized=שׁמע&t.0.aligned.lexeme_normalized=ακουω&t.0.aligned.edition=bible.rahlfs_lxx
+```
+
+finds the occurrences of שׁמע the Septuagint renders with ἀκούω (not the
+verses where both merely occur), and `unaligned` in its place the ones it
+renders otherwise. The predicate is a filter on one term's tokens, resolved in
+`SearchService` against the alignment artifacts before the engine runs, so the
+engine sees a smaller term and nothing else changes: scopes, inverted terms,
+ranges, ordering and the Hall shortcut all apply as usual, and a partner in the
+next verse (a translation running two verses together) is still found because
+it is reached through the alignment, not the scope. Partner words come back
+hot alongside the term's own; when their edition is not displayed it is named
+in `hidden_match_editions`. Needs the artifact index; the ClickHouse fallback
+answers 400.
+
+**Surface forms and renderings.** `surface` is a feature without postings:
+the artifacts store every token's surface but 291k spellings would not fit
+the two-byte value ids, and most differ only by punctuation. So surfaces are
+*folded* -- punctuation trimmed, Hebrew cantillation dropped, case lowered
+(`artifacts/surfaces.rs`) -- into a table built at startup, and a query for a
+form scans the searched editions' surfaces against one folded id: a few
+milliseconds for a million-word translation, no artifact to build. It works
+as a term's own feature (`t.0.features.surface=downcast` over `bible.bsb`:
+every verse the BSB has the word), and as a partner's (`aligned.surface=said`:
+occurrences one of whose aligned words is "said"). `aligned.rendering=he said`
+is different in kind: it names the phrase an anchor's aligned words in the
+edition form *together*, in reading order (`Artifacts::renderings_of`), and is
+tested anchor by anchor. The lexeme profile's `forms` and `renderings` use the
+same fold and the same function, so a form is one search (`lexeme_normalized`
++ `surface`) and a rendering row is one search (`aligned.edition` +
+`aligned.rendering`), token for token.
+
+**Rendering groups.** Renderings that are one word -- "said", "and said",
+"he said", "says", "saying" -- are one group in the profile, and
+`aligned.rendering_group=<form>` finds every occurrence in it, named by any
+member (`sent` or `send`, `falling` or `fall`). Three sources decide
+(`artifacts/renderings.rs`):
+
+- *A dictionary, where the language has one.* `lemmas.tsv`, written by
+  `pb3-compile` (`compile/src/lemmas.rs`) from WordNet 3.0 for English
+  (exception lists for the irregulars, detachment rules checked against the
+  index for the rest, plus the possessive) and from UniMorph tables for the
+  other languages that have one, one line per (language, folded form, part
+  of speech). The part of speech that picks the lemma is the
+  original word's: for a Hebrew noun "ground" is *ground*, for a Hebrew verb
+  *grind*. Where the dictionary is silent, the alignment decides: forms that
+  share a lemma which is a main rendering target of both (among the three
+  lemmas each renders most, two percent or more of each one's uses), are not
+  function words (render at most 150 distinct lemmas), and share a stem (a
+  common beginning of four letters or more, or all of the shorter form from
+  three, with at most three letters over; the shared ending in a prefixing
+  language) are one word -- Hausa's *bishara*, *bisharar*, *bisharata*.
+- *A phrase folds into its core word when the core is a word in its own
+  right, and stays whole when it is not.* Each rendering's meaning-bearing
+  words are brought to their bases (dictionary lemma as the original word's
+  part of speech, else the stem class's base form) with the word most
+  specific to the lemma as core; then, over the lemma's whole set of
+  renderings in the edition (built once and cached per edition and lemma),
+  a core that stands alone at least a fifth of the time takes its
+  companions as additions ("firstborn son" and "bring the firstborn" are
+  *firstborn*, "sent messengers" is *send*), and a core that hardly ever
+  stands alone makes a unit with them ("went up" and "came up" are *go up*
+  and *come up*, "chief priests" is *chief priest*). Function words drop out
+  first; a rendering of nothing but function words keeps its core word.
+- *The translation's own text* decides what is one unit. Two content words
+  that stand together in a third or more of one of them's occurrences
+  ("good news", "burnt offering") are a unit, learnt per language over every
+  edition in it; a rendering the aligner cut short ("news" alone) is
+  completed from the word beside it in the verse when the two are a unit.
+
+Groups partition the occurrences, so their counts are shares of `aligned`.
+`Artifacts::rendering_key` is the one function both sides use; the tests in
+`search_service::alignment_tests` hold a group's count to its search's.
 
 ### 4.5 Search Scope vs. Display Editions
 

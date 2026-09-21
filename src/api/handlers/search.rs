@@ -49,6 +49,20 @@ fn default_page_size() -> u32 {
     10
 }
 
+/// Search for words across editions.
+///
+/// Terms are numbered: `t.0.features.<feature>=<value>` (several features
+/// hold of one word) and `t.0.inverted=true` (the unit must not contain such
+/// a word). A term may also require its word to be aligned to a word like
+/// another: `t.0.aligned.<feature>=<value>` describes the partner and
+/// `t.0.aligned.edition=<slug,...>` limits where it may come from (any
+/// aligned edition when omitted); `t.0.unaligned.*` is the same description
+/// negated. Two words are aligned when they share a coordinate, directly or
+/// through the original both render, so `t.0.features.lexeme_normalized=שׁמע`
+/// with `t.0.aligned.lexeme_normalized=ακουω` finds the occurrences the
+/// Septuagint renders with ἀκούω, and `unaligned` the ones it does not.
+/// Partner words are highlighted alongside the term's own, and an edition
+/// they come from is named in `hidden_match_editions` when it is not displayed.
 #[utoipa::path(
     get,
     path = "/v1/search",
@@ -112,9 +126,22 @@ pub async fn search(
         None => None,
     };
 
-    let terms = parse_search_terms(&params.other);
+    let terms = parse_search_terms(&params.other)?;
     if terms.is_empty() {
         return Err(AppError::BadRequest("No search terms provided".into()));
+    }
+    // A partner edition is validated like a searched one; it need not be
+    // searched or displayed, since the partner is reached through alignment.
+    let partner_editions: Vec<String> = terms
+        .iter()
+        .flat_map(|term| term.aligned.iter().chain(term.unaligned.iter()))
+        .flat_map(|spec| spec.editions.iter().cloned())
+        .collect();
+    if !partner_editions.is_empty() {
+        state
+            .edition_service
+            .validate_existing_editions(&partner_editions)
+            .await?;
     }
 
     let terms_json = serde_json::to_string(&terms.iter().map(|t| &t.features).collect::<Vec<_>>())

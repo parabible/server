@@ -3,6 +3,8 @@ pub mod mapped;
 use roaring::RoaringBitmap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,10 +70,48 @@ pub struct TokenKey {
     pub token_id: u32,
 }
 
+/// Extra tokens to light alongside a hot token of a term. An alignment
+/// predicate supplies the partner words this way. Called only for the hot
+/// tokens of one page of hits, so it may walk an index the engine knows
+/// nothing about.
+pub type Partners = Arc<dyn Fn(u32) -> Vec<u32> + Send + Sync>;
+
+/// A restriction on which tokens a term may match, beyond its features.
+///
+/// The engine does not know what the restriction means. The caller resolves
+/// it -- "this word, where the Septuagint renders it with ἀκούω" -- to the set
+/// of tokens it admits, and the term simply matches fewer tokens. Scope
+/// projection, the Hall shortcut, verification, ordering and paging are all
+/// untouched, and because the mask is a set of token identities it says
+/// something about each occurrence, not about the unit it sits in.
+#[derive(Clone, Default)]
+pub struct TokenMask {
+    /// The tokens the term may match.
+    pub tokens: RoaringBitmap,
+    /// Names the restriction, so two terms with equal features and different
+    /// masks are two terms and not one term asked for twice.
+    pub signature: String,
+    /// Tokens to mark hot alongside each hot token of the term, with their
+    /// text units added to the hit's when they differ.
+    pub partners: Option<Partners>,
+}
+
+impl fmt::Debug for TokenMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenMask")
+            .field("tokens", &self.tokens.len())
+            .field("signature", &self.signature)
+            .field("partners", &self.partners.is_some())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SearchTerm {
     pub inverted: bool,
     pub features: BTreeMap<String, String>,
+    /// A caller-resolved restriction on the term's tokens; `None` is no restriction.
+    pub mask: Option<TokenMask>,
 }
 
 #[derive(Debug, Clone)]
@@ -500,6 +540,19 @@ impl SearchIndex {
         self.token_mask_for_text_units(mask)
     }
 
+    /// Tokens carrying a feature value, or `None` when the index has never
+    /// seen the value. What a term's feature resolves to, for a caller that
+    /// wants to build a `TokenMask` from the same postings.
+    pub fn feature_tokens(&self, key: &str, value: &str) -> Option<RoaringBitmap> {
+        self.feature_tokens_of(normalize_feature_key(key), value)
+            .map(Cow::into_owned)
+    }
+
+    /// Every token of these editions.
+    pub fn tokens_of_editions(&self, editions: &[EditionId]) -> RoaringBitmap {
+        self.edition_mask(editions)
+    }
+
     pub fn edition_id(&self, slug: &str) -> Option<EditionId> {
         match &self.mapped {
             Some(m) => m.edition_id(slug),
@@ -841,16 +894,26 @@ impl SearchIndex {
         let hits = page
             .into_iter()
             .map(|selected| {
-                let (hot_token_keys, warm_token_keys) = self.materialize_heat(
+                let (hot_token_keys, warm_token_keys, partner_units) = self.materialize_heat(
                     query.scope,
                     selected.scope_id,
+                    &query.terms,
                     &term_bitmaps,
                     &positive_groups,
                     range_token_mask.as_ref(),
                 );
+                // A partner found through alignment can sit in the next verse
+                // (a translation that runs two verses together); the row then
+                // shows both, as it does for a clause spanning two verses.
+                let mut text_units = selected.text_units;
+                for unit in partner_units {
+                    if !text_units.contains(&unit) {
+                        text_units.push(unit);
+                    }
+                }
                 SearchHit {
                     search_edition: selected.search_edition,
-                    text_units: selected.text_units,
+                    text_units,
                     hot_token_keys,
                     warm_token_keys,
                 }
@@ -1097,6 +1160,14 @@ impl SearchIndex {
         if let Some(range_token_mask) = range_token_mask {
             bitmap &= range_token_mask;
         }
+        // The mask is usually the smallest set in play, so it goes first and
+        // the feature intersections below run over little.
+        if let Some(mask) = &term.mask {
+            bitmap &= &mask.tokens;
+            if bitmap.is_empty() {
+                return bitmap;
+            }
+        }
 
         for (key, value) in &term.features {
             let Some(feature_bitmap) = self.feature_tokens_of(normalize_feature_key(key), value)
@@ -1119,6 +1190,12 @@ impl SearchIndex {
         term_bitmap: &RoaringBitmap,
         broad_multifeature: bool,
     ) -> RoaringBitmap {
+        // A masked term is already small -- the mask answers a question the
+        // scope postings cannot ask -- so its own tokens are the tightest and
+        // cheapest projection.
+        if term.mask.is_some() {
+            return self.project_to_scope(term_bitmap, scope);
+        }
         if term.features.len() == 1 || broad_multifeature {
             let mut candidate: Option<RoaringBitmap> = None;
             for (feature_key, feature_value) in &term.features {
@@ -1584,16 +1661,20 @@ impl SearchIndex {
         }
     }
 
+    /// Hot and warm tokens of one hit, and the text units of any partner
+    /// tokens that lie outside the hit's own.
     fn materialize_heat(
         &self,
         scope: ScopeKind,
         scope_id: u32,
+        terms: &[SearchTerm],
         term_bitmaps: &[RoaringBitmap],
         positive_groups: &[PositiveGroup],
         range_token_mask: Option<&RoaringBitmap>,
-    ) -> (Vec<TokenKey>, Vec<TokenKey>) {
+    ) -> (Vec<TokenKey>, Vec<TokenKey>, Vec<TextUnitId>) {
         let scope_tokens = self.scope_tokens(scope, scope_id);
         let mut hot = Vec::new();
+        let mut hot_uuids = Vec::new();
         let mut warm = Vec::new();
         for uuid in scope_tokens.iter() {
             if range_token_mask
@@ -1612,12 +1693,48 @@ impl SearchIndex {
                 .any(|group| term_bitmaps[group.term_index].contains(uuid))
             {
                 hot.push(token_key);
+                hot_uuids.push(uuid);
             }
             if scope.has_warm_tokens() {
                 warm.push(token_key);
             }
         }
-        (hot, warm)
+
+        // Partners are reached through the term's own hot tokens, not the
+        // scope, so they may lie in another edition or another text unit.
+        // Terms in one group share a signature and so a mask; the group's
+        // representative speaks for all of them.
+        let mut partner_units = Vec::new();
+        for group in positive_groups {
+            let Some(partners) = terms[group.term_index]
+                .mask
+                .as_ref()
+                .and_then(|mask| mask.partners.as_ref())
+            else {
+                continue;
+            };
+            let bitmap = &term_bitmaps[group.term_index];
+            for &uuid in &hot_uuids {
+                if !bitmap.contains(uuid) {
+                    continue;
+                }
+                for partner in partners(uuid) {
+                    let Some(key) = self.token_key_of(partner) else {
+                        continue;
+                    };
+                    if hot.contains(&key) {
+                        continue;
+                    }
+                    hot.push(key);
+                    if let Some(unit) = self.token_text_unit(partner) {
+                        if !partner_units.contains(&unit) {
+                            partner_units.push(unit);
+                        }
+                    }
+                }
+            }
+        }
+        (hot, warm, partner_units)
     }
 }
 
@@ -1656,6 +1773,11 @@ fn term_signature(term: &SearchTerm) -> String {
         out.push_str(normalize_feature_key(key));
         out.push('=');
         out.push_str(value);
+        out.push('\u{1f}');
+    }
+    if let Some(mask) = &term.mask {
+        out.push_str("mask:");
+        out.push_str(&mask.signature);
         out.push('\u{1f}');
     }
     out
@@ -1744,16 +1866,37 @@ mod tests {
                 .iter()
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect(),
+            mask: None,
         }
     }
 
     fn inverted(features: &[(&str, &str)]) -> SearchTerm {
         SearchTerm {
             inverted: true,
-            features: features
-                .iter()
-                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-                .collect(),
+            ..term(features)
+        }
+    }
+
+    fn masked(features: &[(&str, &str)], tokens: &[u32], signature: &str) -> SearchTerm {
+        SearchTerm {
+            mask: Some(TokenMask {
+                tokens: tokens.iter().copied().collect(),
+                signature: signature.to_string(),
+                partners: None,
+            }),
+            ..term(features)
+        }
+    }
+
+    fn query(scope: ScopeKind, edition: EditionId, terms: Vec<SearchTerm>) -> SearchQuery {
+        SearchQuery {
+            scope,
+            editions: vec![edition],
+            primary_edition: edition,
+            terms,
+            range: None,
+            page: 0,
+            page_size: 10,
         }
     }
 
@@ -1947,5 +2090,75 @@ mod tests {
             index.text_unit_slug(lxx_output.hits[0].text_units[0]).unwrap(),
             "org.test.1.2"
         );
+    }
+
+    #[test]
+    fn a_mask_restricts_a_term_to_its_tokens() {
+        let (index, edition) = tiny_index();
+        // Both verbs match the features; the mask admits only the second.
+        let output = index.search(&query(
+            ScopeKind::Sentence,
+            edition,
+            vec![masked(&[("part_of_speech", "verb")], &[3], "second")],
+        ));
+
+        assert_eq!(output.total, 1);
+        assert_eq!(output.hits[0].hot_token_keys.len(), 1);
+        assert_eq!(output.hits[0].hot_token_keys[0].token_id, 3);
+        let slug = index.text_unit_slug(output.hits[0].text_units[0]).unwrap();
+        assert_eq!(slug, "org.test.1.2");
+    }
+
+    #[test]
+    fn masks_tell_equal_terms_apart() {
+        let (index, edition) = tiny_index();
+        // Same features, different masks: two terms, one word each.
+        let distinct = index.search(&query(
+            ScopeKind::Sentence,
+            edition,
+            vec![
+                masked(&[("number", "sg")], &[1], "first"),
+                masked(&[("number", "sg")], &[2], "second"),
+            ],
+        ));
+        assert_eq!(distinct.total, 1);
+        assert_eq!(distinct.hits[0].hot_token_keys.len(), 2);
+
+        // Same mask twice: one term asked for twice, needing two distinct
+        // tokens the mask does not have.
+        let twice = index.search(&query(
+            ScopeKind::Sentence,
+            edition,
+            vec![
+                masked(&[("number", "sg")], &[1], "first"),
+                masked(&[("number", "sg")], &[1], "first"),
+            ],
+        ));
+        assert_eq!(twice.total, 0);
+    }
+
+    #[test]
+    fn partners_are_lit_and_bring_their_text_units() {
+        let (index, edition) = tiny_index();
+        let mut term = masked(&[("part_of_speech", "verb")], &[1], "with-partner");
+        // Token 3 stands to token 1 as a partner would: another unit entirely.
+        term.mask.as_mut().unwrap().partners =
+            Some(Arc::new(|uuid| if uuid == 1 { vec![3] } else { Vec::new() }));
+        let output = index.search(&query(ScopeKind::Sentence, edition, vec![term]));
+
+        assert_eq!(output.total, 1);
+        let hit = &output.hits[0];
+        let mut hot: Vec<u32> = hit.hot_token_keys.iter().map(|k| k.token_id).collect();
+        hot.sort_unstable();
+        assert_eq!(hot, vec![1, 3]);
+        let mut units: Vec<&str> = hit
+            .text_units
+            .iter()
+            .map(|u| index.text_unit_slug(*u).unwrap())
+            .collect();
+        units.sort_unstable();
+        assert_eq!(units, vec!["org.test.1.1", "org.test.1.2"]);
+        // Warm tokens are still the scope's own.
+        assert_eq!(hit.warm_token_keys.len(), 2);
     }
 }
