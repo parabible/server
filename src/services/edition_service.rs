@@ -117,22 +117,44 @@ impl EditionService {
 
         // meta.json holds the same 23 rows the query returns. Deserialising it
         // through the same row type keeps one definition of the shape.
-        let rows: Vec<TextualEditionRow> = if let Some(artifacts) = &self.artifacts {
-            serde_json::from_value(
-                artifacts
-                    .docs
-                    .meta
-                    .get("textual_editions")
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-            .map_err(|err| {
+        let mut editions: Vec<Edition> = if let Some(artifacts) = &self.artifacts {
+            let raw = artifacts
+                .docs
+                .meta
+                .get("textual_editions")
+                .cloned()
+                .unwrap_or_default();
+            let rows: Vec<TextualEditionRow> = serde_json::from_value(raw.clone()).map_err(|err| {
                 AppError::Internal(format!("meta.json textual_editions unreadable: {err}"))
-            })?
+            })?;
+            // Word coordinates exist only in the artifacts: the prefix an
+            // original-language edition's token ids carry, and the parents a
+            // translation is aligned to (lib/word_alignment.py).
+            let extras = raw.as_array().cloned().unwrap_or_default();
+            rows.into_iter()
+                .zip(extras)
+                .map(|(row, extra)| {
+                    let mut edition: Edition = row.into();
+                    edition.coordinate_prefix = extra
+                        .get("coordinate_prefix")
+                        .and_then(|v| v.as_str())
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string);
+                    edition.alignments = extra
+                        .get("alignments")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    edition
+                })
+                .collect()
         } else {
-            self.fetch_editions_from_db().await?
+            self.fetch_editions_from_db()
+                .await?
+                .into_iter()
+                .map(|row| row.into())
+                .collect()
         };
-        let mut editions: Vec<Edition> = rows.into_iter().map(|row| row.into()).collect();
         // The query ordered by slug and the response order is observable;
         // meta.json is in table order.
         editions.sort_by(|a, b| a.slug.cmp(&b.slug));
@@ -187,6 +209,8 @@ impl From<TextualEditionRow> for Edition {
             has_word_level_data: row.has_word_level_data != 0,
             has_apparatus: row.has_apparatus != 0,
             has_syntax_data: row.has_syntax_data != 0,
+            coordinate_prefix: None,
+            alignments: Vec::new(),
         }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::api::state::AppState;
 use crate::error::AppError;
-use crate::models::domain::{Feature, LexiconEntryRef, TokenResponse};
+use crate::models::domain::{Feature, LexiconEntryRef, ParentToken, TokenResponse};
 use crate::validation::{escape_sql_string, validate_editions};
 
 #[derive(Deserialize)]
@@ -223,6 +223,39 @@ pub async fn get_token(
         (None, None)
     };
 
+    // A translation's word renders original-language words; name them, with
+    // their lemma and gloss, so a click on "formless" can show תֹּהוּ.
+    let parents = state.artifacts.as_ref().and_then(|a| {
+        let token = a.docs.token_number(&slug, token_id)?;
+        let parents: Vec<ParentToken> = a
+            .align
+            .parents(token)
+            .into_iter()
+            .filter_map(|parent| {
+                let edition = a.docs.token_edition(parent)?.to_string();
+                let local = a.docs.token_local_id(parent)? as u64;
+                let detail = a.docs.token_detail(parent, local)?;
+                let mut lexeme = None;
+                let mut gloss = None;
+                for (key, value) in detail.features {
+                    match key.as_str() {
+                        "lexeme" => lexeme = Some(value),
+                        "gloss" => gloss = Some(value),
+                        _ => {}
+                    }
+                }
+                Some(ParentToken {
+                    edition,
+                    token_id: local,
+                    surface: detail.surface,
+                    lexeme,
+                    gloss,
+                })
+            })
+            .collect();
+        (!parents.is_empty()).then_some(parents)
+    });
+
     Ok(Json(TokenResponse {
         token_id,
         surface,
@@ -231,5 +264,6 @@ pub async fn get_token(
         features,
         lexicon_entries_by_token,
         lexicon_entries_by_lexeme,
+        parents,
     }))
 }
