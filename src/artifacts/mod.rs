@@ -4,19 +4,29 @@
 //! request: lookups are hash probes into small tables plus slices of mmap'd
 //! arrays, so reference resolution costs microseconds rather than round trips.
 
+pub mod align;
 pub mod docs;
 pub mod families;
 pub mod hydrate;
+pub mod lemmas;
 pub mod lexicon;
 pub mod range;
+pub mod renderings;
+pub mod surfaces;
 
+pub use align::AlignIndex;
 pub use docs::DocsIndex;
 pub use families::FamiliesIndex;
 pub use hydrate::HydrateIndex;
+pub use lemmas::LemmaTable;
 pub use lexicon::LexiconIndex;
 pub use range::RangeIndex;
+pub use renderings::{Grouping, Rendered, RenderingGroups};
+pub use surfaces::SurfaceTable;
 
+use std::borrow::Cow;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use std::collections::HashMap;
 
@@ -30,10 +40,22 @@ pub struct Artifacts {
     pub docs: DocsIndex,
     pub lexicon: LexiconIndex,
     pub families: FamiliesIndex,
+    pub align: AlignIndex,
+    /// Surface forms folded for comparison; built from `docs` at open.
+    pub surfaces: SurfaceTable,
+    /// Dictionary lemmas per language, where the compile had a lexicon.
+    pub lemmas: LemmaTable,
+    /// Which renderings are one word, per edition; derived from the alignment
+    /// on first use (`rendering_groups`), about a second.
+    rendering_groups: OnceLock<RenderingGroups>,
+    /// Groupings already worked out, by (rendering edition, lemma key): a
+    /// profile and the searches launched from it ask for the same ones.
+    groupings: Mutex<HashMap<(String, u16), Arc<Grouping>>>,
     pub schema_version: u32,
     /// edition slug -> the reading order its builder declared
     /// (`textual_editions.order_tradition`, carried in meta.json).
     order_traditions: HashMap<String, String>,
+    navigation_editions: HashMap<String, String>,
     /// tradition -> its reference edition (fixtures/traditions.json): the complete
     /// edition whose labels define what a passage is in that reading order.
     reference_editions: HashMap<String, String>,
@@ -61,6 +83,27 @@ pub fn reference_editions_from_meta(meta: &serde_json::Value) -> HashMap<String,
 /// `edition_slug -> order_tradition` from meta.json's `textual_editions`. Every
 /// edition must declare one; the ingest enforces it, so a row without one means
 /// the artifacts predate the column and the server should not guess.
+/// `corpus slug -> edition` for every corpus whose registry entry names a
+/// `navigation_edition`: the edition whose reference scheme subdivides the
+/// corpus's works for navigation (Whiston's chapters for Josephus, whose Niese
+/// books have no level between book and section). Declared in
+/// fixtures/corpora.json and carried in meta.json's `corpora`.
+pub fn navigation_editions_from_meta(meta: &serde_json::Value) -> HashMap<String, String> {
+    meta.get("corpora")
+        .and_then(|v| v.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let slug = entry.get("slug")?.as_str()?;
+                    let edition = entry.get("navigation_edition")?.as_str()?;
+                    (!edition.is_empty()).then(|| (slug.to_string(), edition.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn order_traditions_from_meta(meta: &serde_json::Value) -> Result<HashMap<String, String>, AppError> {
     let rows = meta
         .get("textual_editions")
@@ -89,7 +132,7 @@ pub fn order_traditions_from_meta(meta: &serde_json::Value) -> Result<HashMap<St
 /// Layout version the server understands. `pb3-compile` stamps the artifacts with
 /// its own; a mismatch means the reader would misinterpret the bytes, so refuse to
 /// start rather than serve nonsense.
-pub const SUPPORTED_SCHEMA_VERSION: u32 = 1;
+pub const SUPPORTED_SCHEMA_VERSION: u32 = 2;
 
 impl Artifacts {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
@@ -116,15 +159,23 @@ impl Artifacts {
         let docs = DocsIndex::open(dir)?;
         let order_traditions = order_traditions_from_meta(&docs.meta)?;
         let reference_editions = reference_editions_from_meta(&docs.meta);
+        let navigation_editions = navigation_editions_from_meta(&docs.meta);
+        let surfaces = SurfaceTable::build(docs.surfaces());
         Ok(Self {
             range: RangeIndex::open(dir)?,
             hydrate: HydrateIndex::open(dir)?,
             docs,
             lexicon: LexiconIndex::open(dir)?,
             families: FamiliesIndex::open(dir)?,
+            align: AlignIndex::open(dir)?,
+            surfaces,
+            lemmas: LemmaTable::open(dir)?,
+            rendering_groups: OnceLock::new(),
+            groupings: Mutex::new(HashMap::new()),
             schema_version,
             order_traditions,
             reference_editions,
+            navigation_editions,
         })
     }
 
@@ -133,10 +184,189 @@ impl Artifacts {
         self.reference_editions.get(tradition).map(String::as_str)
     }
 
+    /// The edition whose reference scheme subdivides a corpus's works for
+    /// navigation, if the corpus registry declares one.
+    pub fn navigation_edition(&self, corpus: &str) -> Option<&str> {
+        self.navigation_editions.get(corpus).map(String::as_str)
+    }
+
     /// The reading order an edition follows, as its builder declared it.
     pub fn order_tradition(&self, edition: &str) -> Option<&str> {
         self.order_traditions.get(edition).map(String::as_str)
     }
+
+    /// Which renderings are one word, derived on first call.
+    pub fn rendering_groups(&self) -> &RenderingGroups {
+        self.rendering_groups
+            .get_or_init(|| RenderingGroups::build(&self.docs, &self.align, &self.surfaces, &self.lemmas))
+    }
+
+    /// How `edition` groups the renderings of the lemma `key`, worked out
+    /// from every occurrence of the lemma (`occurrences`, supplied by the
+    /// caller from the search postings, since only the search index knows
+    /// where a lemma occurs) and cached: whether a core word stands alone
+    /// often enough to be a word in its own right is a fact about the whole
+    /// set, and the profile and the searches launched from it must agree.
+    /// What the profile's `renderings` groups by and `aligned.rendering_group` tests.
+    pub fn grouping(&self, edition: &str, key: u16, occurrences: impl FnOnce() -> Vec<u32>) -> Arc<Grouping> {
+        if let Some(found) = self.groupings.lock().ok().and_then(|cache| cache.get(&(edition.to_string(), key)).cloned()) {
+            return found;
+        }
+        let occurrences = occurrences();
+        // Per phrase: how often, and what its occurrences render. The
+        // edition's words are aligned to the *coordinate* -- for a Septuagint
+        // word, the Hebrew behind it -- so that is the lemma a word's
+        // specificity is measured against; the part of speech is the
+        // occurrence's own. Where occurrences of one phrase differ, the
+        // commonest coordinate lemma speaks for the phrase.
+        let mut counts: HashMap<String, (u32, HashMap<Option<u16>, u32>, Option<char>)> = HashMap::new();
+        for token in &occurrences {
+            let root = self.align.coordinates(*token).first().copied().unwrap_or(*token);
+            let own = self.rendered(*token);
+            let behind = self.rendered(root);
+            for rendering in self.renderings_of(*token) {
+                if rendering.edition == edition {
+                    let entry = counts.entry(rendering.phrase).or_insert((0, HashMap::new(), own.pos.or(behind.pos)));
+                    entry.0 += 1;
+                    *entry.1.entry(behind.lemma.or(own.lemma)).or_default() += 1;
+                }
+            }
+        }
+        let phrases: Vec<(&str, u32, Rendered)> = counts
+            .iter()
+            .map(|(phrase, (count, lemmas, pos))| {
+                let lemma = lemmas.iter().max_by_key(|(_, n)| **n).and_then(|(lemma, _)| *lemma);
+                (phrase.as_str(), *count, Rendered { lemma, pos: *pos })
+            })
+            .collect();
+        let grouping = Arc::new(self.rendering_groups().grouping(&self.surfaces, &self.lemmas, edition, &phrases));
+        if let Ok(mut cache) = self.groupings.lock() {
+            if cache.len() > 20_000 {
+                cache.clear();
+            }
+            cache.insert((edition.to_string(), key), Arc::clone(&grouping));
+        }
+        grouping
+    }
+
+    /// What a reader sees for a rendering group: its lemma when it is one
+    /// word, else the rendering that is the key, or the commonest, trimmed of
+    /// edge function words. `variants` come commonest first.
+    pub fn rendering_label(&self, edition: &str, key: &str, variants: &[&str]) -> String {
+        self.rendering_groups().label_for(&self.surfaces, edition, key, variants)
+    }
+
+    /// Every key a request naming `member` may mean, in an edition.
+    pub fn rendering_keys_named_by<'a>(&'a self, edition: &str, member: &'a str) -> Vec<Cow<'a, str>> {
+        self.rendering_groups()
+            .keys_named_by(&self.surfaces, &self.lemmas, edition, member)
+    }
+
+    /// What a token is, for grouping the words that render it: its identity
+    /// key and the dictionary class of its part of speech.
+    pub fn rendered(&self, token: u32) -> Rendered {
+        let key = self.docs.feature_index("lexeme_normalized").map(|fi| self.docs.token_feature_id(token, fi));
+        let pos = self
+            .docs
+            .feature_index("part_of_speech")
+            .and_then(|fi| self.docs.feature_value(fi, self.docs.token_feature_id(token, fi)))
+            .and_then(|value| match value {
+                "noun" | "nmpr" => Some('n'),
+                "verb" => Some('v'),
+                "adj" => Some('a'),
+                "adv" => Some('r'),
+                _ => None,
+            });
+        Rendered {
+            lemma: key.filter(|k| *k != 0),
+            pos,
+        }
+    }
+
+    /// A token's identity key (`lexeme_normalized`), or `None` where it has none.
+    pub fn lemma_key(&self, token: u32) -> Option<u16> {
+        self.rendered(token).lemma
+    }
+
+    /// How each aligned edition words this token: for every edition but its
+    /// own that has words in its alignment family, those words' folded forms
+    /// in reading order, joined by spaces, with the tokens they came from.
+    /// Token numbers run in reading order within an edition and `family` is
+    /// sorted by them, so one pass groups each edition's words and orders
+    /// them at once.
+    ///
+    /// Where the aligner cut a unit short -- "news" marked, the "good" beside
+    /// it not -- the rendering is completed from the word next to it in the
+    /// same verse when the two are a unit of the language (`RenderingGroups`),
+    /// one step to either side.
+    ///
+    /// This is what the lexeme profile lists under `renderings` and what the
+    /// search predicate `aligned.rendering=…` compares against, so a row in
+    /// the one is exactly a query in the other.
+    pub fn renderings_of(&self, token: u32) -> Vec<Rendering<'_>> {
+        let own = self.docs.token_edition(token);
+        let family: Vec<u32> = self.align.family(token).into_iter().map(|(member, _)| member).collect();
+        let groups = self.rendering_groups();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < family.len() {
+            let Some(edition) = self.docs.token_edition(family[i]) else {
+                i += 1;
+                continue;
+            };
+            let mut tokens: Vec<u32> = Vec::new();
+            while i < family.len() && self.docs.token_edition(family[i]) == Some(edition) {
+                tokens.push(family[i]);
+                i += 1;
+            }
+            if Some(edition) == own {
+                continue;
+            }
+            // Complete a unit the aligner cut short.
+            let word = |t: u32| self.surfaces.token_folded(&self.docs, t).filter(|w| !w.is_empty());
+            let same_verse = |a: u32, b: u32| {
+                self.docs.token_edition(b) == Some(edition) && self.docs.token_unit(a).is_some() && self.docs.token_unit(a) == self.docs.token_unit(b)
+            };
+            if let (Some(&first), Some(before)) = (tokens.first(), tokens.first().and_then(|t| t.checked_sub(1))) {
+                if same_verse(first, before) {
+                    if let (Some(a), Some(b)) = (word(before), word(first)) {
+                        if groups.is_unit(&self.surfaces, edition, a, b) {
+                            tokens.insert(0, before);
+                        }
+                    }
+                }
+            }
+            if let Some(&last) = tokens.last() {
+                let after = last + 1;
+                if same_verse(last, after) {
+                    if let (Some(a), Some(b)) = (word(last), word(after)) {
+                        if groups.is_unit(&self.surfaces, edition, a, b) {
+                            tokens.push(after);
+                        }
+                    }
+                }
+            }
+            let words: Vec<&str> = tokens.iter().filter_map(|t| word(*t)).collect();
+            if !words.is_empty() {
+                out.push(Rendering {
+                    edition,
+                    phrase: words.join(" "),
+                    tokens,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// One edition's wording of an occurrence.
+#[derive(Debug, Clone)]
+pub struct Rendering<'a> {
+    pub edition: &'a str,
+    /// The folded words in reading order, joined by spaces.
+    pub phrase: String,
+    /// The tokens the words came from, including any that completed a unit.
+    pub tokens: Vec<u32>,
 }
 
 #[cfg(test)]

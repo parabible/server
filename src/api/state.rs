@@ -36,7 +36,20 @@ impl AppState {
                         family_edges = loaded.families.edges(),
                         "Loaded serving artifacts"
                     );
-                    Some(Arc::new(loaded))
+                    let loaded = Arc::new(loaded);
+                    // Rendering groups take about half a second to derive from
+                    // the alignment; do it now rather than on the first profile.
+                    let warm = Arc::clone(&loaded);
+                    std::thread::spawn(move || {
+                        let started = std::time::Instant::now();
+                        let groups = warm.rendering_groups();
+                        tracing::info!(
+                            editions = groups.edition_count(),
+                            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                            "Derived rendering groups"
+                        );
+                    });
+                    Some(loaded)
                 }
                 Err(err) => panic!("ARTIFACT_DIR is set but the artifacts could not be loaded: {err}"),
             },

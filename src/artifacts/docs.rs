@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use memmap2::Mmap;
 
@@ -78,7 +79,29 @@ pub struct DocsIndex {
     tok_keys: Mmap,
     tok_feat: Mmap,
     tok2surf: Mmap,
+    tok2local: Mmap,
+    /// token -> text unit slug id (`tok2unit.u32`, written by the search
+    /// stage); 0 where a token has none. Lets a token's neighbours be judged
+    /// to be in the same verse without going through the search index.
+    tok2unit: Mmap,
     surfaces: Vec<String>,
+    /// edition id -> [lo, hi) token numbers, ascending by lo.
+    edition_ranges: Vec<(u16, u32, u32)>,
+    /// Index into `edition_ranges` of the last token looked up. Callers walk
+    /// tokens in order (a posting, an edition's range), so the next token is
+    /// almost always in the same edition and the binary search is skipped.
+    last_range: AtomicUsize,
+    edition_slugs: Vec<String>,
+    /// edition id -> row in tokfeat of its first token. Editions without
+    /// word-level data (aligned translations) have no rows: their tokens
+    /// have a surface and parents, nothing else, so `tokfeat` does not carry
+    /// seventy zero bytes for each of their words.
+    feat_base: HashMap<u16, u32>,
+    /// The compiler scans morphology-bearing editions first, so feature rows
+    /// are the token numbers below this bound and absent at or above it. The
+    /// hot lookup is then a compare, not a search; the map above is the
+    /// general case, kept for an artifact set laid out otherwise.
+    feat_identity_limit: Option<u32>,
     /// Feature names in id order, with the per-feature value dictionaries.
     feature_names: Vec<String>,
     feature_values: Vec<Vec<String>>,
@@ -124,20 +147,117 @@ impl DocsIndex {
             })
             .collect();
 
+        let mut edition_ranges = Vec::new();
+        for line in read_lines(dir, "edranges.idx")? {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 3 {
+                continue;
+            }
+            let (Ok(id), Ok(lo), Ok(hi)) = (parts[0].parse::<u16>(), parts[1].parse(), parts[2].parse()) else {
+                return Err(AppError::Internal(format!("bad edition range: {line}")));
+            };
+            edition_ranges.push((id, lo, hi));
+        }
+        edition_ranges.sort_unstable_by_key(|r| r.1);
+        let mut feat_base = HashMap::new();
+        for line in read_lines(dir, "featbase.idx")? {
+            let Some((id, base)) = line.split_once('\t') else {
+                continue;
+            };
+            let (Ok(id), Ok(base)) = (id.parse::<u16>(), base.parse::<u32>()) else {
+                return Err(AppError::Internal(format!("bad feature base: {line}")));
+            };
+            feat_base.insert(id, base);
+        }
+        let edition_slugs = read_lines(dir, "editions.txt")?;
+        // Identity layout: every edition with feature rows starts its rows at
+        // its own first token, and those editions are a prefix of the token
+        // numbering (no surface-only edition sits below one with features).
+        let feat_identity_limit = {
+            let identity = feat_base.iter().all(|(edition, base)| {
+                edition_ranges.iter().any(|r| r.0 == *edition && r.1 == *base)
+            });
+            let limit = edition_ranges
+                .iter()
+                .filter(|r| feat_base.contains_key(&r.0))
+                .map(|r| r.2)
+                .max()
+                .unwrap_or(0);
+            let prefix = edition_ranges
+                .iter()
+                .all(|r| feat_base.contains_key(&r.0) == (r.1 < limit));
+            (identity && prefix).then_some(limit)
+        };
+
         Ok(Self {
             meta,
             notes_keys: mmap(dir, "notes.idx")?,
             notes_blob: mmap(dir, "notes.bin")?,
             note_ids: index_of(&read_lines(dir, "noteids.txt")?),
-            edition_ids: index_of(&read_lines(dir, "editions.txt")?),
+            edition_ids: index_of(&edition_slugs),
             tok_keys: mmap(dir, "tokidx.bin")?,
             tok_feat: mmap(dir, "tokfeat.u16")?,
             tok2surf: mmap(dir, "tok2surf.u32")?,
+            tok2local: mmap(dir, "tok2local.u32")?,
+            tok2unit: mmap(dir, "tok2unit.u32")?,
             surfaces: read_lines(dir, "surfaces.txt")?,
+            edition_ranges,
+            last_range: AtomicUsize::new(0),
+            edition_slugs,
+            feat_base,
+            feat_identity_limit,
             feature_names,
             feature_values,
             feature_value_ids,
         })
+    }
+
+    /// The edition a token number belongs to, with its range.
+    fn edition_of(&self, token: u32) -> Option<(u16, u32, u32)> {
+        let last = self.last_range.load(Ordering::Relaxed);
+        if let Some(range) = self.edition_ranges.get(last) {
+            if token >= range.1 && token < range.2 {
+                return Some(*range);
+            }
+        }
+        let i = self.edition_ranges.partition_point(|r| r.1 <= token).checked_sub(1)?;
+        let range = *self.edition_ranges.get(i)?;
+        if token >= range.2 {
+            return None;
+        }
+        self.last_range.store(i, Ordering::Relaxed);
+        Some(range)
+    }
+
+    /// The row of `tokfeat` holding a token's feature ids, or None for a
+    /// token of a surface-only edition.
+    #[inline]
+    fn feature_row(&self, token: u32) -> Option<usize> {
+        if let Some(limit) = self.feat_identity_limit {
+            return (token < limit).then_some(token as usize);
+        }
+        let (edition, lo, _) = self.edition_of(token)?;
+        let base = *self.feat_base.get(&edition)?;
+        Some(base as usize + (token - lo) as usize)
+    }
+
+    /// Edition slug of a token number.
+    pub fn token_edition(&self, token: u32) -> Option<&str> {
+        let (edition, ..) = self.edition_of(token)?;
+        self.edition_slugs.get(edition as usize).map(String::as_str)
+    }
+
+    /// Edition-local token id of a token number.
+    pub fn token_local_id(&self, token: u32) -> Option<u32> {
+        let base = token as usize * 4;
+        Some(u32::from_le_bytes(self.tok2local.get(base..base + 4)?.try_into().ok()?))
+    }
+
+    /// Whether the edition's tokens carry morphology.
+    pub fn edition_has_features(&self, edition: &str) -> bool {
+        self.edition_ids
+            .get(edition)
+            .map_or(false, |id| self.feat_base.contains_key(&(*id as u16)))
     }
 
     // --- Token-level access by artifact token number -------------------------
@@ -181,10 +301,14 @@ impl DocsIndex {
             .map(|(id, value)| (id as u16, value.as_str()))
     }
 
-    /// Feature value id of one token; 0 means the column was NULL.
+    /// Feature value id of one token; 0 means the column was NULL, or the
+    /// token belongs to a surface-only edition.
     pub fn token_feature_id(&self, token: u32, fi: usize) -> u16 {
+        let Some(row) = self.feature_row(token) else {
+            return 0;
+        };
         let width = self.feature_names.len();
-        let base = token as usize * width * 2 + fi * 2;
+        let base = row * width * 2 + fi * 2;
         self.tok_feat
             .get(base..base + 2)
             .and_then(|b| b.try_into().ok())
@@ -193,10 +317,39 @@ impl DocsIndex {
     }
 
     pub fn token_surface(&self, token: u32) -> Option<&str> {
+        self.surfaces
+            .get(self.token_surface_id(token)? as usize)
+            .map(String::as_str)
+    }
+
+    /// The text unit a token belongs to, or `None` where it has none.
+    pub fn token_unit(&self, token: u32) -> Option<u32> {
         let base = token as usize * 4;
-        let surface_id =
-            u32::from_le_bytes(self.tok2surf.get(base..base + 4)?.try_into().ok()?);
-        self.surfaces.get(surface_id as usize).map(String::as_str)
+        let unit = u32::from_le_bytes(self.tok2unit.get(base..base + 4)?.try_into().ok()?);
+        (unit != 0).then_some(unit)
+    }
+
+    /// Index of a token's surface in `surfaces.txt`.
+    pub fn token_surface_id(&self, token: u32) -> Option<u32> {
+        let base = token as usize * 4;
+        Some(u32::from_le_bytes(self.tok2surf.get(base..base + 4)?.try_into().ok()?))
+    }
+
+    /// Every distinct surface, by id.
+    pub fn surfaces(&self) -> &[String] {
+        &self.surfaces
+    }
+
+    /// Every edition with tokens: its slug and its `[lo, hi)` token numbers.
+    pub fn editions(&self) -> impl Iterator<Item = (&str, u32, u32)> + '_ {
+        self.edition_ranges.iter().filter_map(|(id, lo, hi)| {
+            Some((self.edition_slugs.get(*id as usize)?.as_str(), *lo, *hi))
+        })
+    }
+
+    /// Tokens in the artifacts, every edition counted.
+    pub fn token_count(&self) -> u32 {
+        (self.tok2surf.len() / 4) as u32
     }
 
     pub fn note(&self, source: &str, note_id: &str) -> Option<Note> {
@@ -242,10 +395,14 @@ impl DocsIndex {
         })
     }
 
-    /// Morphology for one edition-local token id.
-    pub fn token(&self, edition: &str, token_id: u64) -> Option<TokenDetail> {
+    /// Artifact token number of an edition-local token id.
+    pub fn token_number(&self, edition: &str, token_id: u64) -> Option<u32> {
         let edition = *self.edition_ids.get(edition)? as u16;
         let token_id32 = u32::try_from(token_id).ok()?;
+        self.find_token(edition, token_id32)
+    }
+
+    fn find_token(&self, edition: u16, token_id32: u32) -> Option<u32> {
 
         let n = self.tok_keys.len() / TOK_KEY_BYTES;
         let key_at = |i: usize| -> Option<(u16, u32, u32)> {
@@ -271,29 +428,40 @@ impl DocsIndex {
         if (e, t) != (edition, token_id32) {
             return None;
         }
+        Some(token)
+    }
 
+    /// Morphology for one edition-local token id.
+    pub fn token(&self, edition: &str, token_id: u64) -> Option<TokenDetail> {
+        let token = self.token_number(edition, token_id)?;
+        self.token_detail(token, token_id)
+    }
+
+    /// Morphology for one token number; surface-only tokens have no features.
+    pub fn token_detail(&self, token: u32, token_id: u64) -> Option<TokenDetail> {
         let width = self.feature_names.len();
-        let base = token as usize * width * 2;
-        let row = self.tok_feat.get(base..base + width * 2)?;
-        let features = (0..width)
-            .filter_map(|fi| {
-                let vid =
-                    u16::from_le_bytes(row[fi * 2..fi * 2 + 2].try_into().ok()?) as usize;
-                // 0 is the interner's empty slot, i.e. the column was NULL.
-                if vid == 0 {
-                    return None;
-                }
-                let value = self.feature_values.get(fi)?.get(vid)?;
-                Some((self.feature_names.get(fi)?.clone(), value.clone()))
-            })
-            .collect();
+        let features = match self.feature_row(token) {
+            None => Vec::new(),
+            Some(row_index) => {
+                let base = row_index * width * 2;
+                let row = self.tok_feat.get(base..base + width * 2)?;
+                (0..width)
+                    .filter_map(|fi| {
+                        let vid = u16::from_le_bytes(row[fi * 2..fi * 2 + 2].try_into().ok()?) as usize;
+                        // 0 is the interner's empty slot, i.e. the column was NULL.
+                        if vid == 0 {
+                            return None;
+                        }
+                        let value = self.feature_values.get(fi)?.get(vid)?;
+                        Some((self.feature_names.get(fi)?.clone(), value.clone()))
+                    })
+                    .collect()
+            }
+        };
 
-        let surf_base = token as usize * 4;
-        let surface_id =
-            u32::from_le_bytes(self.tok2surf.get(surf_base..surf_base + 4)?.try_into().ok()?);
         Some(TokenDetail {
             token_id,
-            surface: self.surfaces.get(surface_id as usize).cloned().unwrap_or_default(),
+            surface: self.token_surface(token).unwrap_or_default().to_string(),
             features,
         })
     }

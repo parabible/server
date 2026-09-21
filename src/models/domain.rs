@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 // === Corpora Response ===
@@ -47,6 +47,29 @@ pub struct Edition {
     pub has_word_level_data: bool,
     pub has_apparatus: bool,
     pub has_syntax_data: bool,
+    /// For an original-language edition whose token ids are word coordinates:
+    /// the prefix those coordinates carry (`g` for the SBLGNT, `h` for the
+    /// BHSA). An aligned translation's words carry `data-h="g12 g13"`, naming
+    /// the words they render; a word of this edition is its own coordinate,
+    /// `<prefix><token_id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinate_prefix: Option<String>,
+    /// The original-language editions this edition's words are aligned to,
+    /// one per corpus, with the provenance of the alignment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alignments: Vec<AlignmentDecl>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Default)]
+pub struct AlignmentDecl {
+    pub corpus: String,
+    pub parent_edition: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub license: String,
 }
 
 #[derive(Serialize, ToSchema, Clone)]
@@ -120,6 +143,20 @@ pub struct TokenResponse {
     pub lexicon_entries_by_token: Option<Vec<LexiconEntryRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lexicon_entries_by_lexeme: Option<Vec<LexiconEntryRef>>,
+    /// For a translation's word: the original-language words it renders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<ParentToken>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ParentToken {
+    pub edition: String,
+    pub token_id: u64,
+    pub surface: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexeme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
 }
 
 // === Lexicon Domain Models ===
@@ -297,9 +334,107 @@ pub struct LexemeProfileResponse {
     pub collocations: Option<Collocations>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub related: Option<RelatedLexemes>,
+    /// How aligned translations render the word: per translation, the phrases
+    /// its aligned words form, most frequent first. Opt-in via `include=renderings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renderings: Option<Vec<EditionRenderings>>,
+    /// The words of aligned editions that have word-level data: the Greek
+    /// lemmas the Septuagint renders a Hebrew word with, and the Hebrew lemmas
+    /// a Septuagint word renders. Opt-in via `include=equivalents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equivalents: Option<Vec<EditionEquivalents>>,
     /// Lexicon entries for any of the counted spellings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lexicon_entries: Option<Vec<LexiconEntryRef>>,
+}
+
+/// One aligned edition's lemma-level equivalents of the profiled word.
+///
+/// Unlike `renderings`, which can only count the surface phrases of a
+/// translation with no morphology, an aligned edition that has word-level
+/// data supplies its own lemmas, so this is a lemma-to-lemma index: for
+/// Hebrew, which Greek words the Septuagint chose; for a Septuagint word,
+/// which Hebrew words it stands for. Every row is reproducible with one
+/// `/v1/search`: both keys as `lexeme_normalized` terms, `scope=parallel`
+/// (verse scopes are edition-local, so only a parallel scope can hold words
+/// of two editions) and `searchEditions` naming both editions.
+#[derive(Serialize, ToSchema)]
+pub struct EditionEquivalents {
+    pub edition: String,
+    /// How that edition's words stand to the profiled one: `rendered_by` when
+    /// they render it (the Septuagint of a Hebrew word), `renders` when it
+    /// renders them (a Septuagint word's Hebrew), `parallel` when both render
+    /// the same original (an English translation beside a Septuagint word,
+    /// reached by going up to the Hebrew and back down).
+    pub direction: String,
+    /// Occurrences in scope with at least one aligned word in this edition.
+    pub aligned: u32,
+    /// Occurrences in scope, in the `via` editions, with none. Occurrences in
+    /// witnesses no alignment reaches (the Samaritan Pentateuch beside BHSA)
+    /// are not counted here: they say nothing about this edition.
+    pub unaligned: u32,
+    /// Editions of the profiled word these alignments come from. Only some
+    /// witnesses of a population carry alignment (of forty-seven Hebrew
+    /// witnesses only BHSA is aligned to the Septuagint), so this is the
+    /// edition list a search for the pair should be restricted to, and
+    /// `aligned + unaligned` is the word's occurrences in these editions.
+    pub via: Vec<String>,
+    pub items: Vec<EquivalentLexeme>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct EquivalentLexeme {
+    /// Display spelling: the one the aligned tokens carry most often.
+    pub lexeme: String,
+    /// Identity key, for a `lexeme_normalized` search term.
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    /// Occurrences of the profiled word this lemma stands for; an occurrence
+    /// rendered by two words of one lemma counts once, so the items sum to at
+    /// most `aligned`.
+    pub count: u32,
+    /// Distinct verses of the profiled word among those occurrences.
+    pub verses: u32,
+}
+
+/// One translation's renderings of the profiled word, from word alignment.
+/// A rendering is the aligned words of one occurrence in reading order,
+/// folded ("Said," and "said" are one). Renderings that share a core word
+/// are one group (`artifacts/renderings.rs`), each still listed within it.
+#[derive(Serialize, ToSchema)]
+pub struct EditionRenderings {
+    pub edition: String,
+    /// Occurrences in scope with at least one aligned word in this edition.
+    pub aligned: u32,
+    /// Occurrences in scope, in the `via` editions, with none: the translation
+    /// renders the word by nothing the aligners could point at, or lacks the
+    /// passage. Occurrences in witnesses no alignment reaches are not counted
+    /// here: they say nothing about this edition.
+    pub unaligned: u32,
+    /// Editions of the profiled word these alignments come from (see
+    /// `EditionEquivalents::via`); `aligned + unaligned` is the word's
+    /// occurrences in them.
+    pub via: Vec<String>,
+    /// Rendering groups, most frequent first. Every aligned occurrence is in
+    /// exactly one, so the counts are shares of `aligned`.
+    pub items: Vec<RenderingGroup>,
+}
+
+/// Renderings of one translation that are one word: "say", "says",
+/// "saying", "and he says" under the label "say", with each listed.
+#[derive(Serialize, ToSchema, Clone)]
+pub struct RenderingGroup {
+    /// The label: the commonest form of the group's core word in the edition.
+    pub value: String,
+    /// What `t.N.aligned.rendering_group` takes to find exactly these
+    /// occurrences; the same as `value`, kept apart so a label may change.
+    pub key: String,
+    /// Occurrences rendered by any member, the sum of the variants.
+    pub count: u32,
+    /// The renderings merged here, most frequent first; each is what
+    /// `t.N.aligned.rendering` takes.
+    pub variants: Vec<CountedValue>,
 }
 
 #[derive(Serialize, ToSchema, Clone)]
@@ -519,6 +654,10 @@ pub struct WordFamily {
 pub struct FamilyMember {
     pub lexeme: String,
     pub key: String,
+    /// The gloss its tokens in scope carry most often, as the sources tagged
+    /// them; absent when no witness glosses the word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
     /// Occurrences in scope, as tokens.
     pub count: u32,
     /// Distinct verses: what a verse-scope search for the key returns.
