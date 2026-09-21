@@ -19,6 +19,12 @@ pub struct TextParams {
     pub reference: String,
     #[param(example = "bible.sblgnt,bible.net")]
     pub editions: String,
+    /// Read `ref` in this edition's reference scheme instead of the base
+    /// edition's: `ref=AJ 1.1&scheme=josephus.whiston` is Whiston's chapter 1
+    /// (Niese 1.27-33) whichever edition is the base. `/v1/structure` says
+    /// which scheme a book's chapters follow.
+    #[param(example = "josephus.whiston")]
+    pub scheme: Option<String>,
 }
 
 #[utoipa::path(
@@ -42,10 +48,16 @@ pub async fn get_text(
         .edition_service
         .validate_existing_editions(&editions)
         .await?;
+    if let Some(scheme) = params.scheme.as_deref() {
+        state
+            .edition_service
+            .validate_existing_editions(std::slice::from_ref(&scheme.to_string()))
+            .await?;
+    }
     let reference = parse_reference(&params.reference)?;
     let response = state
         .text_service
-        .get_text_response(&editions, &reference)
+        .get_text_response(&editions, &reference, params.scheme.as_deref())
         .await?;
 
     tracing::info!(

@@ -23,6 +23,41 @@ pub struct Book {
     pub chapters: Vec<String>,
 }
 
+// === Structure Response ===
+
+/// How the works a set of editions covers divide up for navigation, in the
+/// reference scheme of the edition best placed to say (`scheme`): chapters,
+/// and for a work whose scheme has a level between book and unit (Whiston's
+/// chapters inside a Niese book of Josephus, the Visions and Mandates of
+/// Hermas were they cited that way) the sub-chapters as children.
+#[derive(Serialize, ToSchema)]
+pub struct StructureResponse {
+    pub books: Vec<BookStructure>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BookStructure {
+    /// the book's reference token, as `/v1/corpora` reports it
+    pub book: String,
+    /// the edition whose reference scheme the chapters follow; pass it as
+    /// `scheme` to `/v1/text` when it is not the base edition
+    pub scheme: String,
+    pub chapters: Vec<StructureNode>,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct StructureNode {
+    /// the level's token ("3", "prologue", "pr")
+    pub id: String,
+    /// a reference `/v1/text` resolves to exactly this node ("AJ 1.pr", "SIR prologue")
+    pub reference: String,
+    /// alignable units under the node
+    pub units: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(no_recursion)]
+    pub children: Vec<StructureNode>,
+}
+
 // === Editions Response ===
 
 #[derive(Serialize, ToSchema)]

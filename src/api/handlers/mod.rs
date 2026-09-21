@@ -6,5 +6,6 @@ pub mod lexicon;
 pub mod notes;
 pub mod resources;
 pub mod search;
+pub mod structure;
 pub mod text;
 pub mod tokens;

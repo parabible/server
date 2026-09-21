@@ -7,14 +7,15 @@ use crate::api::handlers;
 use crate::api::state::AppState;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
-    Book, BookDistribution, ChapterDistribution, Collocate, Collocations,
+    Book, BookDistribution, BookStructure, ChapterDistribution, Collocate, Collocations,
     CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
     EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
+    StructureNode, StructureResponse,
     LexemeProfileResponse, LexemeRef, LexemeSummary, Population, Spelling,
     LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
     LexiconHeadwordsResponse, LexiconsResponse, NoteResponse, RangeInfo, Resource,
     RelatedLexemes, ResourcesResponse, SearchResponse, TextResponse, TokenResponse, WordFamily,
-    FamilyMember,
+    FamilyMember, EditionRenderings, RenderingGroup, EditionEquivalents, EquivalentLexeme,
 };
 use crate::models::search::SearchScope;
 
@@ -30,6 +31,7 @@ use crate::models::search::SearchScope;
         handlers::corpora::get_corpora,
         handlers::editions::get_editions,
         handlers::text::get_text,
+        handlers::structure::get_structure,
         handlers::tokens::get_token,
         handlers::lexemes::get_lexeme_profile,
         handlers::notes::get_note,
@@ -51,6 +53,9 @@ use crate::models::search::SearchScope;
         CorporaResponse,
         Corpus,
         Book,
+        StructureResponse,
+        BookStructure,
+        StructureNode,
         EditionsResponse,
         Edition,
         TextResponse,
@@ -78,6 +83,10 @@ use crate::models::search::SearchScope;
         RelatedLexemes,
         WordFamily,
         FamilyMember,
+        EditionRenderings,
+        RenderingGroup,
+        EditionEquivalents,
+        EquivalentLexeme,
         DomainSiblings,
         LexemeRef,
         NoteResponse,
@@ -121,6 +130,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         // Text Retrieval
         .route("/v1/text", get(handlers::text::get_text))
+        .route("/v1/structure", get(handlers::structure::get_structure))
         .route(
             "/v1/editions/{slug}/tokens/{token_id}",
             get(handlers::tokens::get_token),
