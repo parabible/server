@@ -1585,13 +1585,19 @@ impl<'a> Ctx<'a> {
     /// uses, so every count built on it is a search away. Words of the
     /// profiled word's own edition are left out, so a Hebrew word rendered by
     /// two Greek words does not report the other Greek word as its own
-    /// equivalent.
+    /// equivalent. Words of another edition in the same language are left
+    /// out too: a scroll's or the Samaritan Pentateuch's word aligned to the
+    /// BHSA's is the same word in another witness, not an equivalent of it.
     fn aligned_family(&self, token: u32) -> Vec<(u32, &'static str)> {
         let own = self.docs.token_edition(token);
         self.align
             .family(token)
             .into_iter()
-            .filter(|(member, _)| self.docs.token_edition(*member) != own)
+            .filter(|(member, _)| {
+                let edition = self.docs.token_edition(*member);
+                edition != own
+                    && !matches!((own, edition), (Some(a), Some(b)) if self.artifacts.same_language(a, b))
+            })
             .map(|(member, relation)| {
                 let relation = match relation {
                     Relation::Renders => "renders",
@@ -1634,6 +1640,9 @@ impl<'a> Ctx<'a> {
         let mut per: HashMap<(String, &'static str), Acc> = HashMap::new();
         let occ_by_edition = self.occurrences_by_edition();
         for token in self.occ.iter() {
+            if self.in_witness(token) {
+                continue;
+            }
             // One occurrence contributes one count per lemma per edition.
             let mut seen: HashMap<(String, &'static str), Vec<u16>> = HashMap::new();
             for (partner, relation) in self.aligned_family(token) {
@@ -1754,6 +1763,9 @@ impl<'a> Ctx<'a> {
         let mut per_edition: HashMap<String, (HashMap<String, u32>, u32, Vec<String>)> = HashMap::new();
         let occ_by_edition = self.occurrences_by_edition();
         for token in self.occ.iter() {
+            if self.in_witness(token) {
+                continue;
+            }
             let own = self.docs.token_edition(token);
             for rendering in self.artifacts.renderings_of(token) {
                 let entry = per_edition.entry(rendering.edition.to_string()).or_default();
@@ -1816,6 +1828,14 @@ impl<'a> Ctx<'a> {
             .collect();
         out.sort_by(|a, b| b.aligned.cmp(&a.aligned).then_with(|| a.edition.cmp(&b.edition)));
         out
+    }
+
+    /// Whether an occurrence is in a witness to another edition's text (a
+    /// scroll aligned to the BHSA). Its alignments run through the parent's
+    /// words, which the profile already counts, so renderings and
+    /// equivalents leave it to them (`Artifacts::is_witness`).
+    fn in_witness(&self, token: u32) -> bool {
+        self.docs.token_edition(token).is_some_and(|edition| self.artifacts.is_witness(edition))
     }
 
     /// The occurrences in scope, by the edition each is in.

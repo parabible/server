@@ -56,6 +56,12 @@ pub struct Artifacts {
     /// (`textual_editions.order_tradition`, carried in meta.json).
     order_traditions: HashMap<String, String>,
     navigation_editions: HashMap<String, String>,
+    /// edition slug -> its language (`textual_editions.language`).
+    languages: HashMap<String, String>,
+    /// Editions aligned to a parent in their own language: the Samaritan
+    /// Pentateuch and the scrolls to the BHSA, the Septuagint's alternate
+    /// texts to the primary Rahlfs. See `is_witness`.
+    witnesses: std::collections::HashSet<String>,
     /// tradition -> its reference edition (fixtures/traditions.json): the complete
     /// edition whose labels define what a passage is in that reading order.
     reference_editions: HashMap<String, String>,
@@ -88,6 +94,32 @@ pub fn reference_editions_from_meta(meta: &serde_json::Value) -> HashMap<String,
 /// corpus's works for navigation (Whiston's chapters for Josephus, whose Niese
 /// books have no level between book and section). Declared in
 /// fixtures/corpora.json and carried in meta.json's `corpora`.
+/// Each edition's language, and the editions aligned to a parent in their own
+/// language (a witness to the text its parent prints, not a translation of it).
+pub fn languages_from_meta(meta: &serde_json::Value) -> (HashMap<String, String>, std::collections::HashSet<String>) {
+    let rows = meta.get("textual_editions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let languages: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|row| Some((row.get("edition_slug")?.as_str()?.to_string(), row.get("language")?.as_str()?.to_string())))
+        .collect();
+    let witnesses = rows
+        .iter()
+        .filter_map(|row| {
+            let slug = row.get("edition_slug")?.as_str()?;
+            let language = languages.get(slug)?;
+            let same_language_parent = row.get("alignments")?.as_array()?.iter().any(|alignment| {
+                alignment
+                    .get("parent_edition")
+                    .and_then(|v| v.as_str())
+                    .and_then(|parent| languages.get(parent))
+                    == Some(language)
+            });
+            same_language_parent.then(|| slug.to_string())
+        })
+        .collect();
+    (languages, witnesses)
+}
+
 pub fn navigation_editions_from_meta(meta: &serde_json::Value) -> HashMap<String, String> {
     meta.get("corpora")
         .and_then(|v| v.as_array())
@@ -160,6 +192,7 @@ impl Artifacts {
         let order_traditions = order_traditions_from_meta(&docs.meta)?;
         let reference_editions = reference_editions_from_meta(&docs.meta);
         let navigation_editions = navigation_editions_from_meta(&docs.meta);
+        let (languages, witnesses) = languages_from_meta(&docs.meta);
         let surfaces = SurfaceTable::build(docs.surfaces());
         Ok(Self {
             range: RangeIndex::open(dir)?,
@@ -176,6 +209,8 @@ impl Artifacts {
             order_traditions,
             reference_editions,
             navigation_editions,
+            languages,
+            witnesses,
         })
     }
 
@@ -188,6 +223,26 @@ impl Artifacts {
     /// navigation, if the corpus registry declares one.
     pub fn navigation_edition(&self, corpus: &str) -> Option<&str> {
         self.navigation_editions.get(corpus).map(String::as_str)
+    }
+
+    /// An edition's language code (`hbo`, `grc`, `eng`), as its builder declared it.
+    pub fn edition_language(&self, edition: &str) -> Option<&str> {
+        self.languages.get(edition).map(String::as_str)
+    }
+
+    /// Whether two editions are in one language, so that a word of the one
+    /// aligned to a word of the other is the same word in another witness
+    /// rather than a rendering of it.
+    pub fn same_language(&self, a: &str, b: &str) -> bool {
+        matches!((self.edition_language(a), self.edition_language(b)), (Some(x), Some(y)) if x == y)
+    }
+
+    /// Whether an edition is a witness to its parent's text: aligned to a
+    /// parent in its own language (the scrolls to the BHSA). Its words reach
+    /// translations only through the parent's words, so counting them as well
+    /// would count each rendering twice; the profile leaves them to the parent.
+    pub fn is_witness(&self, edition: &str) -> bool {
+        self.witnesses.contains(edition)
     }
 
     /// The reading order an edition follows, as its builder declared it.
@@ -319,7 +374,10 @@ impl Artifacts {
                 tokens.push(family[i]);
                 i += 1;
             }
-            if Some(edition) == own {
+            // Its own edition's words are not renderings, nor are another
+            // witness's in the same language: the scroll's חזון is not how
+            // 1QIsaᵃ "renders" the BHSA's.
+            if Some(edition) == own || own.is_some_and(|own| self.same_language(own, edition)) {
                 continue;
             }
             // Complete a unit the aligner cut short.
