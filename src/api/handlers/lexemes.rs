@@ -15,7 +15,7 @@ use crate::models::reference::parse_range_filter;
 use crate::services::{
     infer_language, CollocationWindow, DistributionLevel, ProfileSections,
 };
-use crate::validation::validate_editions;
+use crate::validation::validate_edition_filter;
 
 #[derive(Deserialize, IntoParams)]
 pub struct LexemeProfileParams {
@@ -109,7 +109,7 @@ pub async fn get_lexeme_profile(
     let witnesses = match params.witnesses.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(spec) => {
-            let listed = validate_editions(spec)?;
+            let listed = validate_edition_filter(spec)?;
             state
                 .edition_service
                 .validate_existing_editions(&listed)

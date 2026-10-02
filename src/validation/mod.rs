@@ -3,8 +3,24 @@ use regex::Regex;
 
 use crate::error::AppError;
 
+/// Editions displayed side by side: the text endpoints draw a column for each.
+const MAX_DISPLAY_EDITIONS: usize = 10;
+/// Editions a search or profile reads without drawing them (`searchEditions`,
+/// `witnesses`). "all" already reads every word-level edition, so a named list
+/// costs no more; the cap only bounds the request.
+const MAX_FILTER_EDITIONS: usize = 200;
+
 /// Validate and parse comma-separated edition list
 pub fn validate_editions(input: &str) -> Result<Vec<String>, AppError> {
+    parse_editions(input, MAX_DISPLAY_EDITIONS)
+}
+
+/// Validate a list of editions read as a filter (searched or counted, not displayed).
+pub fn validate_edition_filter(input: &str) -> Result<Vec<String>, AppError> {
+    parse_editions(input, MAX_FILTER_EDITIONS)
+}
+
+fn parse_editions(input: &str, max: usize) -> Result<Vec<String>, AppError> {
     static EDITION_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-zA-Z0-9._-]+$").unwrap());
 
     let editions: Vec<String> = input
@@ -17,8 +33,8 @@ pub fn validate_editions(input: &str) -> Result<Vec<String>, AppError> {
         return Err(AppError::BadRequest("No editions specified".into()));
     }
 
-    if editions.len() > 10 {
-        return Err(AppError::BadRequest("Too many editions (max 10)".into()));
+    if editions.len() > max {
+        return Err(AppError::BadRequest(format!("Too many editions (max {max})")));
     }
 
     for edition in &editions {
@@ -109,6 +125,13 @@ mod tests {
     fn test_validate_editions_with_dots() {
         let result = validate_editions("bible.sblgnt").unwrap();
         assert_eq!(result, vec!["bible.sblgnt"]);
+    }
+
+    #[test]
+    fn test_edition_filter_takes_more_than_display() {
+        let many: Vec<String> = (0..45).map(|i| format!("dss.scroll{i}")).collect();
+        assert!(validate_editions(&many.join(",")).is_err());
+        assert_eq!(validate_edition_filter(&many.join(",")).unwrap().len(), 45);
     }
 
     #[test]

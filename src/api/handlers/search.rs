@@ -13,7 +13,7 @@ use crate::error::AppError;
 use crate::models::domain::SearchResponse;
 use crate::models::reference::parse_range_filter;
 use crate::models::search::{parse_search_terms, SearchScope};
-use crate::validation::{validate_editions, validate_pagination};
+use crate::validation::{validate_edition_filter, validate_editions, validate_pagination};
 
 #[derive(Deserialize, IntoParams)]
 pub struct SearchParams {
@@ -102,7 +102,7 @@ pub async fn search(
             set
         }
         Some(spec) => {
-            let listed = validate_editions(spec)?;
+            let listed = validate_edition_filter(spec)?;
             state
                 .edition_service
                 .validate_existing_editions(&listed)
