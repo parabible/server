@@ -11,7 +11,8 @@ use crate::models::domain::{
     CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
     EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
     StructureNode, StructureResponse,
-    LexemeProfileResponse, LexemeRef, LexemeSummary, Population, Spelling,
+    LexemeProfileResponse, LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary,
+    Population, Spelling,
     LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
     LexiconHeadwordsResponse, LexiconsResponse, NoteResponse, RangeInfo, Resource,
     RelatedLexemes, ResourcesResponse, SearchResponse, TextResponse, TokenResponse, WordFamily,
@@ -34,6 +35,7 @@ use crate::models::search::SearchScope;
         handlers::structure::get_structure,
         handlers::tokens::get_token,
         handlers::lexemes::get_lexeme_profile,
+        handlers::lexemes::suggest_lexemes,
         handlers::notes::get_note,
         handlers::search::search,
         handlers::lexicon::get_lexicons,
@@ -65,6 +67,8 @@ use crate::models::search::SearchScope;
         Feature,
         // Lexeme profile
         LexemeProfileResponse,
+        LexemeSuggestion,
+        LexemeSense,
         LexemeSummary,
         LexemeDistribution,
         BookDistribution,
@@ -139,6 +143,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Search
         .route("/v1/search", get(handlers::search::search))
         // Lexicon
+        .route("/v1/lexemes", get(handlers::lexemes::suggest_lexemes))
         .route(
             "/v1/lexemes/{lexeme}",
             get(handlers::lexemes::get_lexeme_profile),

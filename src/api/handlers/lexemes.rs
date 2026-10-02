@@ -10,7 +10,7 @@ use utoipa::IntoParams;
 
 use crate::api::state::AppState;
 use crate::error::AppError;
-use crate::models::domain::{LexemeProfileResponse, LexiconEntryRef};
+use crate::models::domain::{LexemeProfileResponse, LexemeSuggestion, LexiconEntryRef};
 use crate::models::reference::parse_range_filter;
 use crate::services::{
     infer_language, CollocationWindow, DistributionLevel, ProfileSections,
@@ -57,6 +57,65 @@ fn csv_list(spec: Option<&str>) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct LexemeSuggestParams {
+    /// What the reader has typed. Matched against the base lemma, and against
+    /// its diacritic-blind form, so λογος finds λόγος and אלהים finds אֱלֹהִים.
+    #[param(example = "λογ")]
+    pub prefix: String,
+    /// `grc` or `hbo`. Both when omitted.
+    #[param(example = "grc")]
+    pub language: Option<String>,
+    /// Maximum rows (1-50, default 20).
+    pub limit: Option<u32>,
+}
+
+/// Lemmas beginning with a prefix, for a type-ahead
+///
+/// A row is a base lemma: the value a `lexeme_base` search term wants, which
+/// matches every homograph under it. Where a base covers more than one, the
+/// homographs come with it, each with the gloss that tells it apart and the
+/// `lexeme_normalized` key that asks for it alone.
+#[utoipa::path(
+    get,
+    path = "/v1/lexemes",
+    params(LexemeSuggestParams),
+    responses(
+        (status = 200, description = "Matching lemmas, most frequent first", body = [LexemeSuggestion]),
+        (status = 400, description = "Invalid parameters", body = crate::error::ErrorResponse),
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
+    ),
+    tag = "Lexicon"
+)]
+#[tracing::instrument(skip_all, fields(prefix = %params.prefix))]
+pub async fn suggest_lexemes(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<LexemeSuggestParams>,
+) -> Result<Json<Vec<LexemeSuggestion>>, AppError> {
+    let prefix = params.prefix.trim();
+    if prefix.is_empty() || prefix.chars().count() > 100 {
+        return Err(AppError::BadRequest("prefix must be 1-100 characters".into()));
+    }
+    let language = match params.language.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(lang) => {
+            let lang = lang.to_ascii_lowercase();
+            if lang != "grc" && lang != "hbo" {
+                return Err(AppError::BadRequest("language must be grc or hbo".into()));
+            }
+            Some(lang)
+        }
+    };
+    let limit = params.limit.unwrap_or(20).clamp(1, 50) as usize;
+
+    let index = state.search_service.index().await?;
+    let rows = state
+        .lexeme_service
+        .suggest(index, prefix, language.as_deref(), limit)
+        .await?;
+    Ok(Json(rows))
 }
 
 /// Usage profile of a lexeme across the texts in its language

@@ -27,7 +27,7 @@
 //! Collocations count once per window and are scored by log-likelihood so
 //! function words do not top every list.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use parabible_search_index::mapped::MappedIndex;
@@ -44,7 +44,8 @@ use crate::models::domain::{
     BookDistribution, ChapterDistribution, Collocate, Collocations, CorpusCount, CountedValue,
     DomainSiblings, EditionEquivalents, EditionRenderings, EquivalentLexeme, ExcludedEdition,
     Facet, FacetAxis, FacetCell, FamilyMember,
-    FeatureBreakdown, LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSummary,
+    FeatureBreakdown, LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSense,
+    LexemeSuggestion, LexemeSummary,
     Population, RelatedLexemes, Spelling, WordFamily, RenderingGroup,
 };
 
@@ -291,6 +292,55 @@ fn stripped(s: &str) -> String {
     out.nfc().collect()
 }
 
+/// Union of the token sets of several keys. What a profile measures over once
+/// `pooled_keys` has said which keys that is.
+fn tokens_of_keys(mapped: &MappedIndex, keys: &[&str]) -> Option<RoaringBitmap> {
+    let mut out: Option<RoaringBitmap> = None;
+    for key in keys {
+        let Some(tokens) = mapped.feature_tokens("lexeme_normalized", key) else {
+            continue;
+        };
+        match &mut out {
+            Some(acc) => *acc |= tokens,
+            None => out = Some(tokens),
+        }
+    }
+    out
+}
+
+/// Tokens sampled when picking a lemma's commonest gloss. Enough for the mode
+/// to settle, small enough that a word with thousands of tokens costs nothing.
+const GLOSS_SAMPLE: usize = 512;
+
+/// The form the type-ahead compares on: diacritic-blind, and with a Hebrew
+/// final letter put back to its ordinary shape. The stored base is already
+/// de-finalised (the pipeline's `normalize_hebrew` does it), so without this a
+/// reader typing אלהים -- which ends in a final mem -- would match nothing.
+fn suggest_form(s: &str) -> String {
+    stripped(s)
+        .chars()
+        .map(|c| match c {
+            '\u{05DA}' => '\u{05DB}',
+            '\u{05DD}' => '\u{05DE}',
+            '\u{05DF}' => '\u{05E0}',
+            '\u{05E3}' => '\u{05E4}',
+            '\u{05E5}' => '\u{05E6}',
+            other => other,
+        })
+        .collect()
+}
+
+/// The base lemma of an identity key: what `lexeme_base` holds, and what a
+/// lemma search matches. Greek drops the accents a contested form keeps (ὄρος
+/// and ὅρος both give ορος), Hebrew drops the ETCBC homograph marker (all four
+/// ענה give ענה). Mirrors the pipeline's `lexicon_normalization.lexeme_base`.
+fn base_of(key: &str) -> String {
+    match infer_language(key) {
+        Some("hbo") => key.trim_end_matches('=').to_string(),
+        _ => stripped(key),
+    }
+}
+
 fn scope_index(kind: ScopeKind) -> usize {
     match kind {
         ScopeKind::Phrase => 0,
@@ -358,6 +408,9 @@ struct EditionTables {
 struct ProfileTables {
     editions: Vec<EditionTables>,
     by_slug: HashMap<String, usize>,
+    /// A bare key -> every key that shares its spelling, itself included, for
+    /// the keys that have such company. See `pooled_keys`.
+    homographs: HashMap<String, Vec<String>>,
     /// Edition indices in label-priority order.
     label_order: Vec<usize>,
     /// Diacritic-blind lexeme string -> lexeme value ids that strip to it.
@@ -371,6 +424,23 @@ struct ProfileTables {
 }
 
 impl ProfileTables {
+    /// The keys a profile of `key` measures over.
+    ///
+    /// Asking after a bare Hebrew form pools its homographs, because the thing
+    /// that separates them -- the ETCBC `=` marker -- is not in the text but in
+    /// the tagging, and a reader may well disagree with it. Pooling also keeps
+    /// the measurements honest: of the 723 split lemmas in the BHSA, 681 have a
+    /// homograph under ten tokens, and a collocation over four tokens is noise
+    /// rather than a finding. Asking after a marked key (ענה=) still measures
+    /// that one alone. Greek keys never carry a marker, so ὄρος and ὅρος are
+    /// never pooled: the page spells those apart.
+    fn pooled_keys<'a>(&'a self, key: &'a str) -> Vec<&'a str> {
+        match self.homographs.get(key) {
+            Some(all) => all.iter().map(String::as_str).collect(),
+            None => vec![key],
+        }
+    }
+
     /// The semantic-domain feature for a language and how its cells split:
     /// Louw-Nida cells are space-separated codes, SDBH cells `|`-joined names.
     fn domain_feature(&self, language: &str) -> Option<(usize, char)> {
@@ -520,13 +590,17 @@ impl LexemeService {
             let token = mapped.feature_tokens("lexeme", value)?.min()?;
             Some(docs.token_feature_id(token, tables.fi_key)).filter(|&k| k > 0)
         };
+        // The key first, where the caller typed one. A Hebrew lemma's
+        // homographs all print alike -- all four ענה are spelled ענה -- so the
+        // display spelling cannot say which is meant, and going by it would
+        // pick whichever happens to occur first in the corpus.
+        if let Some(key) = docs.feature_value_id(tables.fi_key, lexeme) {
+            return Ok(key);
+        }
         if docs.feature_value_id(tables.fi_lexeme, lexeme).is_some() {
             if let Some(key) = key_of_lexeme(lexeme) {
                 return Ok(key);
             }
-        }
-        if let Some(key) = docs.feature_value_id(tables.fi_key, lexeme) {
-            return Ok(key);
         }
         let blind = stripped(lexeme);
         if let Some(key) = docs.feature_value_id(tables.fi_key, &blind) {
@@ -555,6 +629,137 @@ impl LexemeService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Lemma type-ahead. Matches `prefix` against the base lemma, forgivingly:
+    /// an accented Greek spelling or a pointed Hebrew one finds the same rows
+    /// as the bare form, because the reader should not have to know which the
+    /// index holds.
+    ///
+    /// A row is a *base* lemma, the value a `lexeme_base` term wants, and it
+    /// carries the homographs it covers so a reader who wants only one -- ענה
+    /// "be lowly" rather than all four ענה -- can say so with the `key` beside
+    /// it. Glosses are what tell those apart, since their spelling cannot.
+    pub async fn suggest(
+        &self,
+        index: Arc<SearchIndex>,
+        prefix: &str,
+        language: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<LexemeSuggestion>, AppError> {
+        let tables = self.tables(index.clone()).await?;
+        let artifacts = self
+            .artifacts
+            .as_ref()
+            .ok_or_else(|| AppError::Internal("artifacts unavailable".into()))?;
+        let mapped = index
+            .mapped()
+            .ok_or_else(|| AppError::Internal("search index is not artifact-backed".into()))?;
+        let docs = &artifacts.docs;
+        let fi_base = docs.feature_index("lexeme_base").ok_or_else(|| {
+            AppError::Internal("artifacts predate the lexeme_base feature; recompile them".into())
+        })?;
+
+        let typed = prefix.trim();
+        let typed_bare = suggest_form(typed);
+        let count_of = |feature: &str, value: &str| -> u32 {
+            mapped
+                .feature_tokens(feature, value)
+                .map(|b| b.len() as u32)
+                .unwrap_or(0)
+        };
+
+        // Bases whose own spelling or bare form opens with what was typed.
+        let mut hits: Vec<(u32, u16, String)> = docs
+            .feature_values(fi_base)
+            .filter(|(_, value)| !value.is_empty())
+            .filter(|(_, value)| {
+                value.starts_with(typed) || suggest_form(value).starts_with(&typed_bare)
+            })
+            .filter(|(_, value)| match language {
+                Some(lang) => infer_language(value) == Some(lang),
+                None => true,
+            })
+            .map(|(vid, value)| (count_of("lexeme_base", value), vid, value.to_string()))
+            .filter(|(count, _, _)| *count > 0)
+            .collect();
+        hits.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+        hits.truncate(limit);
+
+        // Which keys sit under a base, so a row can offer its homographs. Built
+        // from the key strings themselves, which is where the distinguishing
+        // marks are, so it costs one pass over the key dictionary.
+        let mut keys_by_base: HashMap<String, Vec<u16>> = HashMap::new();
+        if !hits.is_empty() {
+            let wanted: HashSet<&str> = hits.iter().map(|(_, _, b)| b.as_str()).collect();
+            for (vid, key) in docs.feature_values(tables.fi_key) {
+                let base = base_of(key);
+                if wanted.contains(base.as_str()) {
+                    keys_by_base.entry(base).or_default().push(vid);
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(hits.len());
+        for (count, _, base) in hits {
+            let mut senses: Vec<LexemeSense> = keys_by_base
+                .get(base.as_str())
+                .into_iter()
+                .flatten()
+                .filter_map(|&vid| {
+                    let key = docs.feature_value(tables.fi_key, vid)?;
+                    let tokens = mapped.feature_tokens("lexeme_normalized", key)?;
+                    Some(LexemeSense {
+                        key: key.to_string(),
+                        lemma: tables.label(docs, vid),
+                        // The commonest gloss, not the first token's: the
+                        // SBLGNT and the LXX gloss a token in context, so one
+                        // token gives λόγος "words" and λογίζομαι "was
+                        // reckoned". A sample is enough to find the mode and
+                        // keeps a frequent word from being walked in full.
+                        gloss: tables.fi_gloss.and_then(|fi| {
+                            // Philo and Josephus gloss nothing, so an unglossed
+                            // token must not win the vote by weight of numbers.
+                            let mut votes: HashMap<u16, u32> = HashMap::new();
+                            for token in tokens.iter().take(GLOSS_SAMPLE) {
+                                let gid = docs.token_feature_id(token, fi);
+                                if docs.feature_value(fi, gid).is_none_or(str::is_empty) {
+                                    continue;
+                                }
+                                *votes.entry(gid).or_default() += 1;
+                            }
+                            votes
+                                .into_iter()
+                                .max_by_key(|&(gid, n)| (n, std::cmp::Reverse(gid)))
+                                .and_then(|(gid, _)| docs.feature_value(fi, gid))
+                                .map(str::to_string)
+                        }),
+                        count: tokens.len() as u32,
+                    })
+                })
+                .collect();
+            senses.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+            let lemma = senses
+                .first()
+                .map(|s| s.lemma.clone())
+                .unwrap_or_else(|| base.clone());
+            let gloss = senses.first().and_then(|s| s.gloss.clone());
+            let language = infer_language(&base).unwrap_or("").to_string();
+            // Only a base covering more than one word makes the reader choose,
+            // and only then is the list of homographs worth its room.
+            if senses.len() < 2 {
+                senses.clear();
+            }
+            out.push(LexemeSuggestion {
+                base,
+                lemma,
+                language,
+                gloss,
+                count,
+                senses,
+            });
+        }
+        Ok(out)
+    }
+
     pub async fn profile(
         &self,
         index: Arc<SearchIndex>,
@@ -626,9 +831,8 @@ impl LexemeService {
         });
         let scope_tokens = range_tokens.clone().unwrap_or_else(|| population_tokens.clone());
 
-        let mut population_occ = mapped
-            .feature_tokens("lexeme_normalized", &key)
-            .unwrap_or_default();
+        let mut population_occ =
+            tokens_of_keys(mapped, &tables.pooled_keys(&key)).unwrap_or_default();
         population_occ &= &population_tokens;
         let mut occ = population_occ.clone();
         occ &= &scope_tokens;
@@ -643,6 +847,11 @@ impl LexemeService {
             language: &population.language,
             witnesses: &witnesses,
             key_vid,
+            own_vids: tables
+                .pooled_keys(&key)
+                .iter()
+                .filter_map(|k| docs.feature_value_id(tables.fi_key, k))
+                .collect(),
             key: &key,
             occ: &occ,
             scope_tokens: &scope_tokens,
@@ -873,9 +1082,30 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         "Built lexeme profile tables"
     );
 
+    // Keys that differ only by an ETCBC homograph marker. The marker is not in
+    // the text -- it is the tagger's judgement that this ענה is a different
+    // word from that one -- so the bare form has to be able to mean all of
+    // them. Greek keys carry no marker, so this map never touches them.
+    let mut homographs: HashMap<String, Vec<String>> = HashMap::new();
+    for (_, key) in docs.feature_values(fi_key) {
+        let bare = key.trim_end_matches('=');
+        if bare.len() != key.len() || key.is_empty() {
+            homographs.entry(bare.to_string()).or_default().push(key.to_string());
+        }
+    }
+    homographs.retain(|bare, marked| {
+        if docs.feature_value_id(fi_key, bare).is_none() {
+            return false;
+        }
+        marked.push(bare.clone());
+        marked.sort();
+        true
+    });
+
     Ok(ProfileTables {
         editions,
         by_slug,
+        homographs,
         label_order,
         stripped_lexemes,
         fi_lexeme,
@@ -899,6 +1129,10 @@ struct Ctx<'a> {
     witnesses: &'a [&'a EditionTables],
     /// The profiled word's identity key.
     key_vid: u16,
+    /// Every key the profile pools, `key_vid` included. A word is not its own
+    /// collocate, and once a Hebrew lemma pools its homographs that has to
+    /// mean all of them: otherwise ענה tops its own collocate list.
+    own_vids: Vec<u16>,
     key: &'a str,
     /// Occurrences in scope.
     occ: &'a RoaringBitmap,
@@ -1062,11 +1296,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// Words in a token set other than the target, with counts and verses.
+    /// Is this key one the profile is about, rather than a neighbour of it?
+    fn is_own(&self, key: u16) -> bool {
+        self.own_vids.contains(&key)
+    }
+
     fn group_counts(&self, tokens: &RoaringBitmap) -> HashMap<u16, Cooc> {
         let mut groups: HashMap<u16, Cooc> = HashMap::new();
         for token in tokens.iter() {
             let key = self.key_of(token);
-            if key == 0 || key == self.key_vid {
+            if key == 0 || self.is_own(key) {
                 continue;
             }
             let entry = groups.entry(key).or_default();
@@ -1113,7 +1352,7 @@ impl<'a> Ctx<'a> {
     /// the same scope would not find).
     fn ref_for_key(&self, key: &str) -> Option<LexemeRef> {
         let vid = self.docs.feature_value_id(self.tables.fi_key, key)?;
-        let mut tokens = self.mapped.feature_tokens("lexeme_normalized", key)?;
+        let mut tokens = tokens_of_keys(self.mapped, &self.tables.pooled_keys(key))?;
         tokens &= self.scope_tokens;
         if tokens.is_empty() {
             return None;
@@ -1178,7 +1417,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             types += 1;
-            if key == self.key_vid as usize {
+            if self.is_own(key as u16) {
                 continue;
             }
             if c > mine {
@@ -1255,7 +1494,7 @@ impl<'a> Ctx<'a> {
 
     /// A key's tokens inside the scope; None when it has none there.
     fn key_tokens_in_scope(&self, key: &str) -> Option<RoaringBitmap> {
-        let mut tokens = self.mapped.feature_tokens("lexeme_normalized", key)?;
+        let mut tokens = tokens_of_keys(self.mapped, &self.tables.pooled_keys(key))?;
         tokens &= self.scope_tokens;
         (!tokens.is_empty()).then_some(tokens)
     }
@@ -1789,8 +2028,7 @@ impl<'a> Ctx<'a> {
                 // in scope, so a narrowed profile and the searches launched
                 // from it group alike.
                 let grouping = self.artifacts.grouping(&edition, self.key_vid, || {
-                    self.mapped
-                        .feature_tokens("lexeme_normalized", self.key)
+                    tokens_of_keys(self.mapped, &self.tables.pooled_keys(self.key))
                         .map(|tokens| tokens.iter().collect())
                         .unwrap_or_default()
                 });
@@ -1938,7 +2176,7 @@ impl<'a> Ctx<'a> {
             seen.clear();
             for token in members.iter() {
                 let key = self.key_of(token);
-                if key == 0 || key == self.key_vid || seen.contains(&key) {
+                if key == 0 || self.is_own(key) || seen.contains(&key) {
                     continue;
                 }
                 seen.push(key);

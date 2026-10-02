@@ -720,3 +720,40 @@ pub struct DomainSiblings {
     /// `count` their tokens carrying the code and `total` all their tokens.
     pub lexemes: Vec<LexemeRef>,
 }
+
+/// One row of the lemma type-ahead: a lemma as a reader would type it, with
+/// the homographs it covers.
+#[derive(Serialize, ToSchema)]
+pub struct LexemeSuggestion {
+    /// Value for a `lexeme_base` term. Matches every homograph below.
+    pub base: String,
+    /// Display spelling, the most frequent one under this base.
+    pub lemma: String,
+    /// `grc` or `hbo`.
+    pub language: String,
+    /// Gloss of the most frequent homograph, so a row is readable on its own:
+    /// it is what tells שַׁבָּת "sabbath" from the verb שׁבת "cease".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    /// Tokens under the base, homographs included.
+    pub count: u32,
+    /// The homographs this base covers, most frequent first. Only sent when
+    /// there is more than one, since that is the only time the reader has a
+    /// choice to make.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub senses: Vec<LexemeSense>,
+}
+
+/// One homograph under a base lemma: what tells it apart, and how to ask for
+/// it alone.
+#[derive(Serialize, ToSchema)]
+pub struct LexemeSense {
+    /// Value for a `lexeme_normalized` term, and the key `/v1/lexemes/{lexeme}` profiles.
+    pub key: String,
+    /// Display spelling. Identical across Hebrew homographs, which is why they
+    /// need the gloss to be told apart.
+    pub lemma: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<String>,
+    pub count: u32,
+}
