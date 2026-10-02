@@ -25,6 +25,12 @@ pub struct TextParams {
     /// which scheme a book's chapters follow.
     #[param(example = "josephus.whiston")]
     pub scheme: Option<String>,
+    /// Comma-separated extras. `lexemes` adds to every word of an edition
+    /// with word-level data its lexeme key (`lx`, the `lexeme_normalized`
+    /// value a search term or `/v1/lexemes/{lexeme}` takes) and its part of
+    /// speech (`pos`), so that two passages can be compared word for word.
+    #[param(example = "lexemes")]
+    pub include: Option<String>,
 }
 
 #[utoipa::path(
@@ -55,9 +61,16 @@ pub async fn get_text(
             .await?;
     }
     let reference = parse_reference(&params.reference)?;
+    let mut lexemes = false;
+    for part in params.include.as_deref().unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part {
+            "lexemes" => lexemes = true,
+            other => return Err(AppError::BadRequest(format!("unknown include `{other}` (expected `lexemes`)"))),
+        }
+    }
     let response = state
         .text_service
-        .get_text_response(&editions, &reference, params.scheme.as_deref())
+        .get_text_response(&editions, &reference, params.scheme.as_deref(), lexemes)
         .await?;
 
     tracing::info!(

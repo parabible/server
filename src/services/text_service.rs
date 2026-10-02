@@ -420,6 +420,7 @@ impl TextService {
         editions: &[String],
         reference: &ParsedReference,
         scheme: Option<&str>,
+        lexemes: bool,
     ) -> Result<TextResponse, AppError> {
         if editions.is_empty() {
             return Err(AppError::BadRequest("No editions specified".into()));
@@ -545,7 +546,12 @@ impl TextService {
                 &delimiters,
             ),
         )?;
-        let rows = self.assemble_text_rows(editions, &row_groups, &display_verses, &text_units);
+        let mut rows = self.assemble_text_rows(editions, &row_groups, &display_verses, &text_units);
+        if lexemes {
+            if let Some(artifacts) = self.artifacts.as_deref() {
+                annotate_lexemes(artifacts, &mut rows);
+            }
+        }
 
         let first_ref = driver_verses.first().unwrap().verse_reference.clone();
         let last_ref = driver_verses.last().unwrap().verse_reference.clone();
@@ -2101,6 +2107,59 @@ fn mark_html_words(
 
 /// Wrap an already-serialized JSON fragment without building a `Value` DOM.
 /// Returns `None` if the fragment is not valid JSON.
+/// Each word's lexeme key (`lx`, its `lexeme_normalized`) and part of speech
+/// (`pos`) added to the token lists of editions with word-level data, for a
+/// reader that compares the words of two passages rather than their spellings.
+/// Editions served as markup, and words without morphology, are left as they
+/// are.
+pub fn annotate_lexemes(artifacts: &Artifacts, rows: &mut [Vec<EditionContent>]) {
+    let docs = &artifacts.docs;
+    let (Some(fi_key), Some(fi_pos)) = (docs.feature_index("lexeme_normalized"), docs.feature_index("part_of_speech")) else {
+        return;
+    };
+    for content in rows.iter_mut().flatten() {
+        let Some(raw) = content.content_json.as_ref() else {
+            continue;
+        };
+        if !docs.edition_has_features(&content.edition) {
+            continue;
+        }
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+            continue;
+        };
+        let Some(tokens) = json.as_array_mut() else {
+            continue;
+        };
+        let mut touched = false;
+        for token in tokens {
+            let Some(id) = token.get("id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if token.get("t").and_then(|v| v.as_str()) != Some("w") {
+                continue;
+            }
+            let Some(number) = docs.token_number(&content.edition, id) else {
+                continue;
+            };
+            let Some(obj) = token.as_object_mut() else {
+                continue;
+            };
+            if let Some(key) = docs.feature_value(fi_key, docs.token_feature_id(number, fi_key)) {
+                obj.insert("lx".into(), serde_json::Value::String(key.to_string()));
+                touched = true;
+            }
+            if let Some(pos) = docs.feature_value(fi_pos, docs.token_feature_id(number, fi_pos)) {
+                obj.insert("pos".into(), serde_json::Value::String(pos.to_string()));
+            }
+        }
+        if touched {
+            if let Ok(rendered) = serde_json::to_string(&json) {
+                content.content_json = raw_json(&rendered);
+            }
+        }
+    }
+}
+
 fn raw_json(value: &str) -> Option<Box<serde_json::value::RawValue>> {
     serde_json::value::RawValue::from_string(value.to_string()).ok()
 }
@@ -2912,5 +2971,53 @@ mod structure_tests {
         assert_eq!(psalms[0].units, 3);
         assert_eq!(psalms[0].reference, "PSA 3");
         assert_eq!(psalms.len(), 2);
+    }
+}
+
+/// Against the compiled artifacts, when they are there to open.
+#[cfg(test)]
+mod lexeme_annotation_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn artifacts() -> Option<Artifacts> {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
+        dir.join("MANIFEST.json").exists().then(|| Artifacts::open(&dir).expect("artifacts open"))
+    }
+
+    fn unit(edition: &str, json: Option<&str>, html: Option<&str>) -> EditionContent {
+        EditionContent {
+            edition: edition.into(),
+            display_ref: vec!["PSA".into(), "113".into(), "7".into()],
+            content_type: "verse".into(),
+            offset: 0,
+            content_html: html.map(str::to_string),
+            content_json: json.and_then(raw_json),
+        }
+    }
+
+    #[test]
+    fn words_carry_their_lexeme_and_part_of_speech() {
+        let Some(artifacts) = artifacts() else {
+            return;
+        };
+        // Psalm 113:7 מֵ עָפָר: a preposition and a noun.
+        let mut rows = vec![vec![
+            unit(
+                "bible.bhsa",
+                Some(r#"[{"t":"w","txt":"מֵ","id":297816},{"t":"w","txt":"עָפָ֣ר","id":297817,"tr":" "},{"t":"note","txt":"a","id":4}]"#),
+                None,
+            ),
+            unit("bible.net", None, Some(r#"<span data-w="1">dust</span>"#)),
+        ]];
+        annotate_lexemes(&artifacts, &mut rows);
+        let tokens: serde_json::Value = serde_json::from_str(rows[0][0].content_json.as_ref().unwrap().get()).unwrap();
+        assert_eq!(tokens[1]["lx"], "עָפָר");
+        assert_eq!(tokens[1]["pos"], "noun");
+        assert_eq!(tokens[0]["pos"], "prep");
+        assert!(tokens[2].get("lx").is_none(), "a note is not a word");
+        assert_eq!(rows[0][1].content_html.as_deref(), Some(r#"<span data-w="1">dust</span>"#), "markup is left alone");
     }
 }
