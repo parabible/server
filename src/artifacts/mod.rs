@@ -11,6 +11,7 @@ pub mod hydrate;
 pub mod lemmas;
 pub mod lexicon;
 pub mod range;
+pub mod rarity;
 pub mod renderings;
 pub mod surfaces;
 
@@ -48,6 +49,8 @@ pub struct Artifacts {
     /// Which renderings are one word, per edition; derived from the alignment
     /// on first use (`rendering_groups`), about a second.
     rendering_groups: OnceLock<RenderingGroups>,
+    /// Each lemma's information content, counted on first use (`rarity`).
+    rarity: OnceLock<rarity::Rarity>,
     /// Groupings already worked out, by (rendering edition, lemma key): a
     /// profile and the searches launched from it ask for the same ones.
     groupings: Mutex<HashMap<(String, u16), Arc<Grouping>>>,
@@ -204,6 +207,7 @@ impl Artifacts {
             surfaces,
             lemmas: LemmaTable::open(dir)?,
             rendering_groups: OnceLock::new(),
+            rarity: OnceLock::new(),
             groupings: Mutex::new(HashMap::new()),
             schema_version,
             order_traditions,
@@ -251,6 +255,16 @@ impl Artifacts {
     }
 
     /// Which renderings are one word, derived on first call.
+    /// How much each lemma says when two passages share it (`rarity::Rarity`).
+    pub fn rarity(&self) -> &rarity::Rarity {
+        self.rarity.get_or_init(|| {
+            let started = std::time::Instant::now();
+            let built = rarity::Rarity::build(self);
+            tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, "Counted lemma rarity");
+            built
+        })
+    }
+
     pub fn rendering_groups(&self) -> &RenderingGroups {
         self.rendering_groups
             .get_or_init(|| RenderingGroups::build(&self.docs, &self.align, &self.surfaces, &self.lemmas))

@@ -28,7 +28,10 @@ pub struct TextParams {
     /// Comma-separated extras. `lexemes` adds to every word of an edition
     /// with word-level data its lexeme key (`lx`, the `lexeme_normalized`
     /// value a search term or `/v1/lexemes/{lexeme}` takes) and its part of
-    /// speech (`pos`), so that two passages can be compared word for word.
+    /// speech (`pos`), so that two passages can be compared word for word;
+    /// a content word also gets its information content in bits (`ic`, −log2
+    /// of its share of its language's content words) and the words it is
+    /// derived from, up to two steps back (`fam`).
     #[param(example = "lexemes")]
     pub include: Option<String>,
 }

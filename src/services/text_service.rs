@@ -2110,13 +2110,17 @@ fn mark_html_words(
 /// Each word's lexeme key (`lx`, its `lexeme_normalized`) and part of speech
 /// (`pos`) added to the token lists of editions with word-level data, for a
 /// reader that compares the words of two passages rather than their spellings.
-/// Editions served as markup, and words without morphology, are left as they
-/// are.
+/// A content word also carries how much it says when two passages share it
+/// (`ic`, bits of information content, see `artifacts::rarity`) and, when it
+/// is derived from other words, those words (`fam`, up to two steps back). Editions
+/// served as markup, and words without morphology, are left as they are.
 pub fn annotate_lexemes(artifacts: &Artifacts, rows: &mut [Vec<EditionContent>]) {
     let docs = &artifacts.docs;
     let (Some(fi_key), Some(fi_pos)) = (docs.feature_index("lexeme_normalized"), docs.feature_index("part_of_speech")) else {
         return;
     };
+    let rarity = artifacts.rarity();
+    let mut kin = crate::artifacts::rarity::Kin::new(artifacts, rarity, fi_key);
     for content in rows.iter_mut().flatten() {
         let Some(raw) = content.content_json.as_ref() else {
             continue;
@@ -2144,12 +2148,24 @@ pub fn annotate_lexemes(artifacts: &Artifacts, rows: &mut [Vec<EditionContent>])
             let Some(obj) = token.as_object_mut() else {
                 continue;
             };
-            if let Some(key) = docs.feature_value(fi_key, docs.token_feature_id(number, fi_key)) {
+            let vid = docs.token_feature_id(number, fi_key);
+            let key = docs.feature_value(fi_key, vid);
+            if let Some(key) = key {
                 obj.insert("lx".into(), serde_json::Value::String(key.to_string()));
                 touched = true;
             }
-            if let Some(pos) = docs.feature_value(fi_pos, docs.token_feature_id(number, fi_pos)) {
+            let pos = docs.feature_value(fi_pos, docs.token_feature_id(number, fi_pos));
+            if let Some(pos) = pos {
                 obj.insert("pos".into(), serde_json::Value::String(pos.to_string()));
+            }
+            if let (Some(key), true) = (key, pos.is_some_and(|p| crate::artifacts::rarity::CONTENT_POS.contains(&p))) {
+                if let Some(bits) = rarity.bits(vid) {
+                    obj.insert("ic".into(), serde_json::json!((f64::from(bits) * 10.0).round() / 10.0));
+                }
+                let bases = kin.of(key);
+                if !bases.is_empty() {
+                    obj.insert("fam".into(), serde_json::json!(bases));
+                }
             }
         }
         if touched {
@@ -2999,7 +3015,7 @@ mod lexeme_annotation_tests {
     }
 
     #[test]
-    fn words_carry_their_lexeme_and_part_of_speech() {
+    fn words_carry_their_lexeme_part_of_speech_and_rarity() {
         let Some(artifacts) = artifacts() else {
             return;
         };
@@ -3017,7 +3033,31 @@ mod lexeme_annotation_tests {
         assert_eq!(tokens[1]["lx"], "עָפָר");
         assert_eq!(tokens[1]["pos"], "noun");
         assert_eq!(tokens[0]["pos"], "prep");
+        assert!(tokens[1]["ic"].as_f64().is_some_and(|bits| bits > 8.0), "dust is a rare-ish content word");
+        assert!(tokens[0].get("ic").is_none(), "a preposition carries no rarity");
         assert!(tokens[2].get("lx").is_none(), "a note is not a word");
         assert_eq!(rows[0][1].content_html.as_deref(), Some(r#"<span data-w="1">dust</span>"#), "markup is left alone");
+    }
+}
+
+#[cfg(test)]
+mod family_tests {
+    use crate::artifacts::{rarity::family_bases, Artifacts};
+    use std::path::PathBuf;
+
+    #[test]
+    fn kin_skips_prepositions_strongs_reaches_for() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
+        if !dir.join("MANIFEST.json").exists() {
+            return;
+        }
+        let artifacts = Artifacts::open(&dir).expect("artifacts open");
+        let fi_key = artifacts.docs.feature_index("lexeme_normalized").unwrap();
+        let rarity = artifacts.rarity();
+        assert_eq!(family_bases(&artifacts, rarity, fi_key, "ταπεινωσις"), vec!["ταπεινοω", "ταπεινος"]);
+        let bases = family_bases(&artifacts, rarity, fi_key, "υψοω");
+        assert!(bases.contains(&"υψος") && !bases.contains(&"υπερ"), "{bases:?}");
     }
 }
