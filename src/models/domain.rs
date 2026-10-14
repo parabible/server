@@ -302,11 +302,11 @@ pub struct NoteResponse {
 pub struct SearchResultRow {
     /// Master reference display (e.g., ["GEN", "3", "16"])
     pub display_ref: Vec<String>,
-    /// Which edition produced the matching token IDs
+    /// Edition used to represent and order the grouped row.
+    /// Highlighted tokens can come from other editions too.
     pub search_edition: String,
-    /// Editions whose tokens matched but which are not among the display
-    /// editions. Only present when `searchEditions` widened the search past
-    /// `editions`; the client uses it to explain a row with no highlights.
+    /// Editions contributing hot tokens, including alignment partners, which
+    /// are not displayed. The client uses this to explain undisplayed matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_match_editions: Vec<String>,
     /// Text content from each requested edition
@@ -315,6 +315,7 @@ pub struct SearchResultRow {
 
 #[derive(Serialize, ToSchema)]
 pub struct SearchResponse {
+    /// Number of grouped result rows, rather than matching scopes or tokens.
     pub total_results: u64,
     pub page: u32,
     pub page_size: u32,

@@ -469,6 +469,18 @@ impl MappedIndex {
         self.scope_tokens(ScopeKind::Parallel, id.0)
     }
 
+    /// Matching members of a text unit, without allocating its token bitmap.
+    /// Each segment belongs entirely to the unit, so only the filter's tokens
+    /// within that segment need to be visited.
+    pub fn text_unit_matching_tokens<'a>(
+        &'a self,
+        id: TextUnitId,
+        filter: &'a RoaringBitmap,
+    ) -> impl Iterator<Item = u32> + 'a {
+        self.scope_segments(ScopeKind::Parallel, id.0)
+            .flat_map(move |(lo, hi)| filter.range(lo..=hi))
+    }
+
     /// Scope postings come out in the artifacts' parallel numbering; the rest of
     /// the API speaks slug ids.
     fn parallel_to_slug(&self, dense: u32) -> Option<u32> {

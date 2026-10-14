@@ -275,12 +275,34 @@ Groups partition the occurrences, so their counts are shares of `aligned`.
 | `searchEditions` | Editions to match in. Defaults to `editions`. `all` means every edition with word-level data; a comma-separated list means exactly those. |
 | `range` | Corpora (`ot`, `nt`, `dc`, `af`, `bible`), books, or passages, comma-separated. Resolved over the search editions and unioned, so edition order never changes totals. |
 
-A match from an edition that is searched but not displayed comes back as a row
-whose displayed editions carry no highlights, with the source named in
-`hidden_match_editions`. If no display edition covers the verse at all (Tobit
+A row whose matches come only from editions that are searched but not displayed
+has no displayed highlights, with the sources named in `hidden_match_editions`.
+A row with both displayed and undisplayed contributors highlights the displayed
+matches and names the undisplayed sources. If no display edition covers the
+verse at all (Tobit
 with the NET as primary), the row's `display_ref` falls back to the matched
 edition's reference and `editions` is empty; the client explains the gap and
 offers to show the matching edition or to search only displayed editions.
+
+Search scope determines where the complete query must hold; result rows group
+qualifying scopes by their exact, range-filtered canonical text-unit set. A verse
+with several matching phrases has one row highlighting all of those phrases.
+Spanning clauses and sentences retain their own text-unit set rather than being
+merged by their displayed reference. `total_results` and pagination count grouped
+rows, not matching scopes. `search_edition` is the representative used to order
+the row; every qualifying searched edition can contribute highlights.
+
+Row selection and pagination retain the verified scope bitmap. After pagination,
+each row recovers its contributors by projecting the smallest positive term's
+tokens within the row, intersecting the verified scopes, and checking exact
+text-unit equality. Mapped indexes walk only matching tokens within the unit's
+compiled segments, without constructing a temporary unit-wide token bitmap.
+Contributing scopes' token sets are unioned before highlighting and alignment
+partner lookup. When recovery finds one scope, its tokens are read directly;
+parallel searches need no recovery. Additional scope recovery and highlight
+materialization are confined to the requested page; row selection needs no
+additional per-row state, and no per-match token lists are built for the complete
+result set.
 
 ## 5. Query Patterns
 

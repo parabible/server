@@ -22,8 +22,8 @@ pub struct SearchParams {
     /// Editions to search in. Defaults to `editions`. `all` searches every
     /// edition with word-level data; a comma-separated list searches exactly
     /// those. `editions` still decides what is displayed and how results are
-    /// ordered, so a match from an undisplayed edition comes back as a row
-    /// with no highlights and its source named in `hidden_match_editions`.
+    /// ordered. Undisplayed contributors are named in `hidden_match_editions`;
+    /// a row with only undisplayed matches has no displayed highlights.
     #[param(example = "all")]
     #[serde(default)]
     #[serde(rename = "searchEditions")]
@@ -63,6 +63,8 @@ fn default_page_size() -> u32 {
 /// Septuagint renders with ἀκούω, and `unaligned` the ones it does not.
 /// Partner words are highlighted alongside the term's own, and an edition
 /// they come from is named in `hidden_match_editions` when it is not displayed.
+/// Results group qualifying scopes by their canonical text-unit set, highlighting
+/// every qualifying scope in each row. `total_results` and pagination count rows.
 #[utoipa::path(
     get,
     path = "/v1/search",

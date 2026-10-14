@@ -933,6 +933,55 @@ mod alignment_tests {
     }
 
     #[tokio::test]
+    async fn grouped_search_hydrates_both_genesis_41_32_phrases() {
+        let Some((artifacts, index)) = open() else { return };
+        let db = DbClient::new();
+        let search = SearchService::with_artifacts(db.clone(), Some(artifacts.clone()));
+        assert!(search.index.set(index.clone()).is_ok());
+        let editions = vec!["bible.net".to_string(), "bible.bhsa".to_string()];
+        let terms = vec![
+            term(&[("lexeme", "אֱלֹהִים")], None, None),
+            term(&[("lexeme", "הַ")], None, None),
+        ];
+        let (hits, total) = search
+            .search(
+                SearchScope::Phrase,
+                terms,
+                &["bible.bhsa".to_string()],
+                "bible.net",
+                Some(index.text_unit_mask(["org.gen.41.32"])),
+                0,
+                20,
+            )
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].hot_token_keys.len(), 4);
+        let text = crate::services::TextService::with_artifacts(db, Some(artifacts));
+        let rows = text
+            .build_search_result_rows(&editions, "bible.net", &hits)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display_ref, vec!["GEN", "41", "32"]);
+        let hebrew = rows[0]
+            .editions
+            .iter()
+            .find(|content| content.edition == "bible.bhsa")
+            .unwrap();
+        let tokens: serde_json::Value =
+            serde_json::from_str(hebrew.content_json.as_ref().unwrap().get()).unwrap();
+        let hot: Vec<_> = tokens
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|token| token["temp"] == "hot")
+            .collect();
+        assert_eq!(hot.len(), 4);
+    }
+
+    #[tokio::test]
     async fn an_equivalents_row_is_one_search() {
         let Some((artifacts, index)) = open() else { return };
         let lexemes = LexemeService::with_artifacts(Some(artifacts.clone()));

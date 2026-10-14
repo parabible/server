@@ -891,12 +891,19 @@ impl SearchIndex {
         let mut selected_hits = self.finalize_hits(query, &matching_scopes);
         let total = selected_hits.len() as u64;
         let page = take_page(&mut selected_hits, query.page, query.page_size);
+        let smallest_positive = positive_groups
+            .iter()
+            .map(|group| &term_bitmaps[group.term_index])
+            .min_by_key(|bitmap| bitmap.len())
+            .expect("positive_groups is non-empty");
         let hits = page
             .into_iter()
             .map(|selected| {
+                let row_tokens =
+                    self.matching_row_tokens(query, &selected, &matching_scopes, smallest_positive);
                 let (hot_token_keys, warm_token_keys, partner_units) = self.materialize_heat(
                     query.scope,
-                    selected.scope_id,
+                    row_tokens.as_ref(),
                     &query.terms,
                     &term_bitmaps,
                     &positive_groups,
@@ -1537,9 +1544,7 @@ impl SearchIndex {
         query: &SearchQuery,
         matching_scopes: &RoaringBitmap,
     ) -> Vec<SelectedHit> {
-        let idx = query.scope.non_parallel_index().unwrap();
-        let mut best_by_single_slug =
-            vec![None::<SelectedHit>; self.text_unit_count()];
+        let mut best_by_single_slug = vec![None::<SelectedHit>; self.text_unit_count()];
         let mut best_by_multi_slug: HashMap<Vec<TextUnitId>, SelectedHit> = HashMap::new();
 
         for scope_id in matching_scopes.iter() {
@@ -1614,6 +1619,64 @@ impl SearchIndex {
         }
     }
 
+    /// Recover every verified scope belonging to a paginated row. The
+    /// representative scope orders the row; it is not its only match.
+    /// Every matching scope contains a token of the smallest positive term,
+    /// so projecting that term's tokens within the row is a complete, local
+    /// lookup. Exact text-unit equality keeps spanning scopes in their own rows.
+    fn matching_row_tokens(
+        &self,
+        query: &SearchQuery,
+        selected: &SelectedHit,
+        matching_scopes: &RoaringBitmap,
+        smallest_positive: &RoaringBitmap,
+    ) -> Cow<'_, RoaringBitmap> {
+        if matches!(query.scope, ScopeKind::Parallel) {
+            return self.scope_tokens(query.scope, selected.scope_id);
+        }
+
+        let mut row_scopes = RoaringBitmap::new();
+        for &unit in &selected.text_units {
+            let mut project = |uuid| {
+                if let Some(scope_id) = self.token_scope_id(uuid, query.scope) {
+                    if matching_scopes.contains(scope_id) {
+                        row_scopes.insert(scope_id);
+                    }
+                }
+            };
+            match &self.mapped {
+                Some(mapped) => mapped
+                    .text_unit_matching_tokens(unit, smallest_positive)
+                    .for_each(&mut project),
+                None => {
+                    let seeds = self.text_unit_tokens_of(unit).as_ref() & smallest_positive;
+                    seeds.iter().for_each(&mut project);
+                }
+            }
+        }
+
+        debug_assert!(row_scopes.contains(selected.scope_id));
+        if row_scopes.len() == 1 {
+            return self.scope_tokens(query.scope, selected.scope_id);
+        }
+
+        let mut tokens = RoaringBitmap::new();
+        for scope_id in row_scopes {
+            if self.scope_text_units_for_query(
+                self.scope_text_units(query.scope, scope_id),
+                query.range.as_ref(),
+            ) != selected.text_units
+            {
+                continue;
+            }
+            match &self.mapped {
+                Some(mapped) => mapped.scope_tokens_into(query.scope, scope_id, &mut tokens),
+                None => tokens |= self.scope_tokens(query.scope, scope_id).as_ref(),
+            }
+        }
+        Cow::Owned(tokens)
+    }
+
     fn hit_sort_key(
         &self,
         text_units: &[TextUnitId],
@@ -1666,13 +1729,12 @@ impl SearchIndex {
     fn materialize_heat(
         &self,
         scope: ScopeKind,
-        scope_id: u32,
+        scope_tokens: &RoaringBitmap,
         terms: &[SearchTerm],
         term_bitmaps: &[RoaringBitmap],
         positive_groups: &[PositiveGroup],
         range_token_mask: Option<&RoaringBitmap>,
     ) -> (Vec<TokenKey>, Vec<TokenKey>, Vec<TextUnitId>) {
-        let scope_tokens = self.scope_tokens(scope, scope_id);
         let mut hot = Vec::new();
         let mut hot_uuids = Vec::new();
         let mut warm = Vec::new();
@@ -2087,7 +2149,9 @@ mod tests {
             "org.test.1.1"
         );
         assert_eq!(
-            index.text_unit_slug(lxx_output.hits[0].text_units[0]).unwrap(),
+            index
+                .text_unit_slug(lxx_output.hits[0].text_units[0])
+                .unwrap(),
             "org.test.1.2"
         );
     }
@@ -2143,7 +2207,9 @@ mod tests {
         let mut term = masked(&[("part_of_speech", "verb")], &[1], "with-partner");
         // Token 3 stands to token 1 as a partner would: another unit entirely.
         term.mask.as_mut().unwrap().partners =
-            Some(Arc::new(|uuid| if uuid == 1 { vec![3] } else { Vec::new() }));
+            Some(Arc::new(
+                |uuid| if uuid == 1 { vec![3] } else { Vec::new() },
+            ));
         let output = index.search(&query(ScopeKind::Sentence, edition, vec![term]));
 
         assert_eq!(output.total, 1);
@@ -2160,5 +2226,266 @@ mod tests {
         assert_eq!(units, vec!["org.test.1.1", "org.test.1.2"]);
         // Warm tokens are still the scope's own.
         assert_eq!(hit.warm_token_keys.len(), 2);
+    }
+
+    fn add_match_token(
+        builder: &mut SearchIndexBuilder,
+        uuid: u32,
+        edition: &str,
+        unit: u32,
+        scope: u64,
+        lexeme: &str,
+    ) {
+        builder
+            .add_token(TokenRecord {
+                token_uuid: uuid,
+                edition_slug: edition,
+                token_id: uuid,
+                text_unit_slug: &format!("org.test.1.{unit}"),
+                verse_id: 100 + unit as u64,
+                sentence_id: scope,
+                clause_id: scope,
+                phrase_id: scope,
+                features: vec![("lexeme", lexeme)],
+            })
+            .unwrap();
+    }
+
+    fn multiple_match_builder() -> (SearchIndexBuilder, EditionId) {
+        let mut builder = SearchIndexBuilder::new();
+        let edition = builder.add_edition("bible.test");
+        for unit in 1..=3 {
+            builder.add_text_unit(&format!("org.test.1.{unit}"), "ot", unit, unit, unit);
+        }
+        for (uuid, unit, scope, lexeme) in [
+            (1, 1, 10, "a"),
+            (2, 1, 10, "b"),
+            (3, 1, 10, "context"),
+            (4, 1, 20, "a"),
+            (5, 1, 20, "b"),
+            (6, 1, 20, "context"),
+            (7, 1, 30, "a"),
+            (8, 1, 40, "a"),
+            (9, 1, 40, "b"),
+            (10, 1, 40, "forbidden"),
+            (11, 2, 50, "a"),
+            (12, 2, 50, "b"),
+        ] {
+            add_match_token(&mut builder, uuid, "bible.test", unit, scope, lexeme);
+        }
+        (builder, edition)
+    }
+
+    fn token_ids(tokens: &[TokenKey]) -> Vec<u32> {
+        let mut ids: Vec<_> = tokens.iter().map(|key| key.token_id).collect();
+        ids.sort_unstable();
+        assert!(
+            ids.windows(2).all(|pair| pair[0] != pair[1]),
+            "duplicate token"
+        );
+        ids
+    }
+
+    #[test]
+    fn every_qualifying_scope_is_highlighted_in_a_grouped_row() {
+        let (builder, edition) = multiple_match_builder();
+        let index = builder.finish();
+        for scope in [ScopeKind::Phrase, ScopeKind::Clause, ScopeKind::Sentence] {
+            let mut q = query(
+                scope,
+                edition,
+                vec![term(&[("lexeme", "a")]), term(&[("lexeme", "b")])],
+            );
+            q.page_size = 1;
+            let first = index.search(&q);
+            assert_eq!(first.total, 2);
+            assert_eq!(first.hits.len(), 1);
+            assert_eq!(
+                token_ids(&first.hits[0].hot_token_keys),
+                vec![1, 2, 4, 5, 8, 9]
+            );
+            assert_eq!(
+                token_ids(&first.hits[0].warm_token_keys),
+                vec![1, 2, 3, 4, 5, 6, 8, 9, 10]
+            );
+            q.page = 1;
+            let second = index.search(&q);
+            assert_eq!(second.total, 2);
+            assert_eq!(token_ids(&second.hits[0].hot_token_keys), vec![11, 12]);
+            q.page = 2;
+            let empty = index.search(&q);
+            assert_eq!(empty.total, 2);
+            assert!(empty.hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn inversion_and_token_masks_exclude_only_the_rejected_scopes() {
+        let (builder, edition) = multiple_match_builder();
+        let index = builder.finish();
+        let output = index.search(&query(
+            ScopeKind::Phrase,
+            edition,
+            vec![
+                term(&[("lexeme", "a")]),
+                term(&[("lexeme", "b")]),
+                inverted(&[("lexeme", "forbidden")]),
+            ],
+        ));
+        assert_eq!(token_ids(&output.hits[0].hot_token_keys), vec![1, 2, 4, 5]);
+        assert_eq!(
+            token_ids(&output.hits[0].warm_token_keys),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+        let output = index.search(&query(
+            ScopeKind::Phrase,
+            edition,
+            vec![
+                masked(&[("lexeme", "a")], &[4], "second"),
+                term(&[("lexeme", "b")]),
+            ],
+        ));
+        assert_eq!(output.total, 1);
+        assert_eq!(token_ids(&output.hits[0].hot_token_keys), vec![4, 5]);
+        assert_eq!(token_ids(&output.hits[0].warm_token_keys), vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn repeated_terms_need_distinct_tokens_in_each_contributing_scope() {
+        let (mut builder, edition) = multiple_match_builder();
+        add_match_token(&mut builder, 13, "bible.test", 1, 10, "a");
+        add_match_token(&mut builder, 14, "bible.test", 1, 20, "a");
+        let index = builder.finish();
+        let output = index.search(&query(
+            ScopeKind::Phrase,
+            edition,
+            vec![term(&[("lexeme", "a")]); 2],
+        ));
+        assert_eq!(output.total, 1);
+        assert_eq!(
+            token_ids(&output.hits[0].hot_token_keys),
+            vec![1, 4, 13, 14]
+        );
+        assert_eq!(
+            token_ids(&output.hits[0].warm_token_keys),
+            vec![1, 2, 3, 4, 5, 6, 13, 14]
+        );
+    }
+
+    #[test]
+    fn spanning_scopes_keep_their_exact_group_until_a_range_clips_it() {
+        let (mut builder, edition) = multiple_match_builder();
+        add_match_token(&mut builder, 13, "bible.test", 1, 60, "a");
+        add_match_token(&mut builder, 14, "bible.test", 2, 60, "b");
+        add_match_token(&mut builder, 15, "bible.test", 2, 60, "a");
+        let index = builder.finish();
+        let mut q = query(ScopeKind::Sentence, edition, vec![term(&[("lexeme", "a")])]);
+        let output = index.search(&q);
+        assert_eq!(output.total, 3);
+        let single = output
+            .hits
+            .iter()
+            .find(|h| h.text_units == vec![index.text_unit_id("org.test.1.1").unwrap()])
+            .unwrap();
+        assert_eq!(token_ids(&single.hot_token_keys), vec![1, 4, 7, 8]);
+        let spanning = output
+            .hits
+            .iter()
+            .find(|h| h.text_units.len() == 2)
+            .unwrap();
+        assert_eq!(token_ids(&spanning.hot_token_keys), vec![13, 15]);
+        assert_eq!(token_ids(&spanning.warm_token_keys), vec![13, 14, 15]);
+        q.range = Some(index.text_unit_mask(["org.test.1.2"]));
+        let output = index.search(&q);
+        assert_eq!(output.total, 1);
+        assert_eq!(token_ids(&output.hits[0].hot_token_keys), vec![11, 15]);
+        assert_eq!(
+            token_ids(&output.hits[0].warm_token_keys),
+            vec![11, 12, 14, 15]
+        );
+    }
+
+    #[test]
+    fn grouped_rows_include_other_editions_with_colliding_local_ids() {
+        let (mut builder, edition) = multiple_match_builder();
+        let other = builder.add_edition("bible.other");
+        for (uuid, local, lexeme) in [(13, 1, "a"), (14, 2, "b")] {
+            builder
+                .add_token(TokenRecord {
+                    token_uuid: uuid,
+                    token_id: local,
+                    edition_slug: "bible.other",
+                    text_unit_slug: "org.test.1.1",
+                    verse_id: 101,
+                    sentence_id: 10,
+                    clause_id: 10,
+                    phrase_id: 10,
+                    features: vec![("lexeme", lexeme)],
+                })
+                .unwrap();
+        }
+        let index = builder.finish();
+        for scope in [
+            ScopeKind::Phrase,
+            ScopeKind::Clause,
+            ScopeKind::Sentence,
+            ScopeKind::Verse,
+            ScopeKind::Parallel,
+        ] {
+            let mut q = query(
+                scope,
+                edition,
+                vec![term(&[("lexeme", "a")]), term(&[("lexeme", "b")])],
+            );
+            q.editions.push(other);
+            let output = index.search(&q);
+            assert_eq!(output.total, 2);
+            assert_eq!(output.hits[0].search_edition, edition);
+            let hot: HashSet<_> = output.hits[0].hot_token_keys.iter().copied().collect();
+            assert_eq!(hot.len(), output.hits[0].hot_token_keys.len());
+            for token_id in [1, 2] {
+                assert!(hot.contains(&TokenKey {
+                    edition: other,
+                    token_id
+                }));
+            }
+            assert!(hot.contains(&TokenKey {
+                edition,
+                token_id: 4
+            }));
+            if !matches!(scope, ScopeKind::Parallel) {
+                q.editions.reverse();
+                let reversed = index.search(&q);
+                assert_eq!(reversed.total, output.total);
+                assert_eq!(reversed.hits[0].search_edition, other);
+                assert_eq!(
+                    reversed.hits[0].hot_token_keys.iter().copied().collect::<HashSet<_>>(),
+                    hot,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn partners_of_every_contributing_scope_are_included_once() {
+        let (builder, edition) = multiple_match_builder();
+        let index = builder.finish();
+        let mut positive = masked(&[("lexeme", "a")], &[1, 4], "two-with-partners");
+        positive.mask.as_mut().unwrap().partners = Some(Arc::new(|uuid| match uuid {
+            1 => vec![11],
+            4 => vec![11, 12],
+            _ => Vec::new(),
+        }));
+        let output = index.search(&query(ScopeKind::Phrase, edition, vec![positive]));
+        assert_eq!(output.total, 1);
+        assert_eq!(
+            token_ids(&output.hits[0].hot_token_keys),
+            vec![1, 4, 11, 12]
+        );
+        assert_eq!(
+            token_ids(&output.hits[0].warm_token_keys),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(output.hits[0].text_units.len(), 2);
     }
 }
