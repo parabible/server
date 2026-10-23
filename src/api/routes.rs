@@ -142,6 +142,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/v1/notes/{slug}/{note_id}", get(handlers::notes::get_note))
         // Search
         .route("/v1/search", get(handlers::search::search))
+        .route("/v1/preview.png", get(handlers::preview::preview))
         // Lexicon
         .route("/v1/lexemes", get(handlers::lexemes::suggest_lexemes))
         .route(

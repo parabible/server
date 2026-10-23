@@ -1,0 +1,191 @@
+{
+"part_of_speech": {
+"noun": "Noun",
+"nmpr": "Proper Noun",
+"verb": "Verb",
+"adj": "Adjective",
+"adv": "Adverb",
+"art": "Article",
+"prep": "Preposition",
+"conj": "Conjunction",
+"ptcl": "Particle",
+"intj": "Interjection",
+"num": "Numeral",
+"nega": "Negation",
+"inrg": "Interrogative",
+"pron": "Pronoun",
+"pron_pers": "Personal Pronoun",
+"pron_dem": "Demonstrative Pronoun",
+"pron_rel": "Relative Pronoun",
+"pron_interrog": "Interrogative Pronoun",
+"pron_indef": "Indefinite Pronoun",
+"pron_refl": "Reflexive Pronoun",
+"pron_recip": "Reciprocal Pronoun",
+"pron_correl": "Correlative Pronoun"
+},
+"number": {
+"sg": "Singular",
+"du": "Dual",
+"pl": "Plural"
+},
+"pron_suffix_number": {
+"sg": "Singular",
+"pl": "Plural"
+},
+"gender": {
+"masc": "Masculine",
+"fem": "Feminine",
+"neut": "Neuter"
+},
+"pron_suffix_gender": {
+"masc": "Masculine",
+"fem": "Feminine"
+},
+"person": {
+"1": "First",
+"2": "Second",
+"3": "Third"
+},
+"pron_suffix_person": {
+"1": "First",
+"2": "Second",
+"3": "Third"
+},
+"case_": {
+"nom": "Nominative",
+"gen": "Genitive",
+"dat": "Dative",
+"acc": "Accusative",
+"voc": "Vocative"
+},
+"tense": {
+"pres": "Present",
+"impf": "Imperfect",
+"fut": "Future",
+"aor": "Aorist",
+"perf": "Perfect",
+"plupf": "Pluperfect"
+},
+"voice": {
+"act": "Active",
+"mid": "Middle",
+"mid-pass": "Middle/Passive",
+"pass": "Passive"
+},
+"mood": {
+"ind": "Indicative",
+"impv": "Imperative",
+"subj": "Subjunctive",
+"opt": "Optative",
+"inf": "Infinitive",
+"ptc": "Participle"
+},
+"degree": {
+"comp": "Comparative",
+"super": "Superlative"
+},
+"dialect": {
+"attic": "Attic",
+"koine": "Koine",
+"doric": "Doric",
+"ionic": "Ionic",
+"aeolic": "Aeolic"
+},
+"clitic": {
+"enclitic": "Enclitic",
+"proclitic": "Proclitic"
+},
+"accent_quality": {
+"disjunctive": "Disjunctive",
+"conjunctive": "Conjunctive",
+"double_tradition": "Double Tradition",
+"unknown": "Unknown"
+},
+"verbal_form": {
+"perf": "Perfect (Qatal)",
+"impf": "Imperfect (Yiqtol)",
+"wayq": "Wayyiqtol",
+"impv": "Imperative",
+"juss": "Jussive",
+"coh": "Cohortative",
+"infa": "Infinitive Absolute",
+"infc": "Infinitive Construct",
+"ptca": "Participle (Active)",
+"ptcp": "Participle (Passive)"
+},
+"stem": {
+"qal": "Qal",
+"nif": "Niphal",
+"piel": "Piel",
+"pual": "Pual",
+"hif": "Hiphil",
+"hof": "Hophal",
+"hit": "Hithpael",
+"htpo": "Hithpolel",
+"poel": "Polel",
+"poal": "Polal",
+"peal": "Peal (Aramaic)",
+"peil": "Peil (Aramaic)",
+"pael": "Pael (Aramaic)",
+"afel": "Aphel (Aramaic)",
+"haf": "Haphel (Aramaic)",
+"shaf": "Saphel (Aramaic)",
+"etpa": "Ethpaal (Aramaic)",
+"etpe": "Ethpeel (Aramaic)",
+"htpa": "Hithpaal (Aramaic)",
+"htpe": "Hithpeel (Aramaic)",
+"hotp": "Hothpaal (Aramaic)",
+"hsht": "Hishtaphal (Aramaic)",
+"nit": "Nithpael (Aramaic)",
+"tif": "Tiphil (Aramaic)",
+"pasq": "Passive Qal (Aramaic)"
+},
+"state": {
+"a": "Absolute",
+"c": "Construct",
+"e": "Emphatic"
+},
+"is_definite": {
+"Y": "Yes",
+"N": "No"
+},
+"has_pronominal_suffix": {
+"Y": "Yes",
+"N": "No"
+},
+"phrase_function": {
+"Adju": "Adjunct",
+"Cmpl": "Complement",
+"Conj": "Conjunction",
+"EPPr": "Enclitic Personal Pronoun",
+"ExsS": "Existence with Subject Suffix",
+"Exst": "Existence",
+"Frnt": "Fronted Element",
+"Intj": "Interjection",
+"IntS": "Interjection with Subject Suffix",
+"Loca": "Locative",
+"Modi": "Modifier",
+"ModS": "Modifier with Subject Suffix",
+"NCop": "Negative Copula",
+"NCoS": "Negative Copula with Subject Suffix",
+"Nega": "Negation",
+"Objc": "Object",
+"PrAd": "Predicative Adjunct",
+"PrcS": "Predicate Complement with Subject Suffix",
+"PreC": "Predicate Complement",
+"Pred": "Predicate",
+"PreO": "Predicate with Object Suffix",
+"PreS": "Predicate with Subject Suffix",
+"PtcO": "Participle with Object Suffix",
+"Ques": "Question",
+"Rela": "Relative",
+"Subj": "Subject",
+"Supp": "Supplementary Constituent",
+"Time": "Time Reference",
+"Unkn": "Unknown",
+"Voct": "Vocative"
+},
+"extra": {
+"attic": "Attic"
+}
+}

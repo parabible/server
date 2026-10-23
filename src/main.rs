@@ -3,6 +3,7 @@ mod artifacts;
 mod config;
 mod error;
 mod models;
+mod preview;
 mod services;
 mod validation;
 
