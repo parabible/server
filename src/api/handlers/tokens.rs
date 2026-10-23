@@ -3,13 +3,12 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
-use serde_json::Value;
 use std::sync::Arc;
 
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{Feature, LexiconEntryRef, ParentToken, TokenResponse};
-use crate::validation::{escape_sql_string, validate_editions};
+use crate::validation::validate_editions;
 
 #[derive(Deserialize)]
 pub struct TokenParams {
@@ -33,77 +32,6 @@ fn is_excluded_field(key: &str) -> bool {
         )
 }
 
-/// The pre-artifact path. Kept until ClickHouse leaves the deployment, so the
-/// two can be differenced; it is what `SELECT *` plus JSON decoding costs.
-async fn fetch_token_from_db(
-    state: &Arc<AppState>,
-    slug: &str,
-    token_id: u64,
-) -> Result<(u64, String, Option<String>, Option<String>, Vec<Feature>), AppError> {
-    let sql = format!(
-        "SELECT * FROM tokens WHERE textual_edition_slug = '{}' AND token_id = {} LIMIT 1",
-        escape_sql_string(slug),
-        token_id
-    );
-
-    // Use fetch_bytes with JSONEachRow format for dynamic column handling
-    let bytes = state.db.query_fetch_bytes(&sql, "JSONEachRow").await?;
-
-    if bytes.is_empty() {
-        return Err(AppError::NotFound(format!(
-            "Token {} not found in {}",
-            token_id, slug
-        )));
-    }
-
-    // Parse the JSON response
-    let body = String::from_utf8_lossy(&bytes);
-    let row: Value = serde_json::from_str(&body)
-        .map_err(|e| AppError::Internal(format!("Failed to parse JSON: {}", e)))?;
-
-    let obj = row
-        .as_object()
-        .ok_or_else(|| AppError::Internal("Expected JSON object".into()))?;
-
-    // Extract required fields
-    let token_id = obj
-        .get("token_id")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| AppError::Internal("Missing token_id".into()))?;
-
-    let surface = obj
-        .get("surface_text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let lexeme = obj
-        .get("lexeme")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    let gloss = obj
-        .get("gloss")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    // Build features from all non-excluded, non-empty string fields
-    let features: Vec<Feature> = obj
-        .iter()
-        .filter(|(key, _)| !is_excluded_field(key))
-        .filter_map(|(key, value)| {
-            value.as_str().filter(|s| !s.is_empty()).map(|v| Feature {
-                key: key.clone(),
-                value: v.to_string(),
-            })
-        })
-        .collect();
-
-    Ok((token_id, surface, lexeme, gloss, features))
-}
-
 /// Get morphological data for a specific token
 #[utoipa::path(
     get,
@@ -116,7 +44,7 @@ async fn fetch_token_from_db(
     responses(
         (status = 200, description = "Token morphological data", body = TokenResponse),
         (status = 404, description = "Token not found", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Text"
 )]
@@ -142,11 +70,9 @@ pub async fn get_token(
 
     // Artifact path: one binary search into tokidx.bin and a fixed-width row of
     // feature-value ids, instead of SELECT * plus JSON decoding thirty columns.
-    let from_artifacts = state
-        .artifacts
-        .as_ref()
-        .and_then(|a| a.docs.token(&slug, token_id));
-    let (token_id, surface, lexeme, gloss, features) = if let Some(detail) = from_artifacts {
+    let (token_id, surface, lexeme, gloss, features) = if let Some(detail) =
+        state.artifacts.docs.token(&slug, token_id)
+    {
         let mut lexeme = None;
         let mut gloss = None;
         let mut features = Vec::new();
@@ -158,18 +84,16 @@ pub async fn get_token(
                 _ => features.push(Feature { key, value }),
             }
         }
-        // The database path iterated a JSON object, which serde orders by key.
-        // Feature order is observable in the response, so match it rather than
-        // emit them in the artifact's column order.
+        // Features are ordered by key, as they always have been. Feature order
+        // is observable in the response, so keep it rather than emit them in
+        // the artifact's column order.
         features.sort_by(|a, b| a.key.cmp(&b.key));
         (detail.token_id, detail.surface, lexeme, gloss, features)
-    } else if state.artifacts.is_some() {
+    } else {
         return Err(AppError::NotFound(format!(
             "Token {} not found in {}",
             token_id, slug
         )));
-    } else {
-        fetch_token_from_db(&state, &slug, token_id).await?
     };
 
     // Optionally fetch lexicon entries by token and by lexeme in parallel
@@ -187,7 +111,7 @@ pub async fn get_token(
         };
         let (by_token_rows, by_lexeme_rows) = tokio::try_join!(by_token_fut, by_lexeme_fut)?;
 
-        let map_ref = |r: crate::db::models::LexiconEntryRefRow| LexiconEntryRef {
+        let map_ref = |r: crate::models::rows::LexiconEntryRefRow| LexiconEntryRef {
             lexicon_slug: r.lexicon_slug,
             entry_id: r.entry_id,
             headword: r.headword,
@@ -225,8 +149,8 @@ pub async fn get_token(
 
     // A translation's word renders original-language words; name them, with
     // their lemma and gloss, so a click on "formless" can show תֹּהוּ.
-    let parents = state.artifacts.as_ref().and_then(|a| {
-        let token = a.docs.token_number(&slug, token_id)?;
+    let a = &state.artifacts;
+    let parents = a.docs.token_number(&slug, token_id).and_then(|token| {
         let parents: Vec<ParentToken> = a
             .align
             .parents(token)

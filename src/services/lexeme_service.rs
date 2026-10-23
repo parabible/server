@@ -476,12 +476,12 @@ pub struct ResolvedPopulation {
 }
 
 pub struct LexemeService {
-    artifacts: Option<Arc<Artifacts>>,
+    artifacts: Arc<Artifacts>,
     tables: OnceCell<Arc<ProfileTables>>,
 }
 
 impl LexemeService {
-    pub fn with_artifacts(artifacts: Option<Arc<Artifacts>>) -> Self {
+    pub fn new(artifacts: Arc<Artifacts>) -> Self {
         Self {
             artifacts,
             tables: OnceCell::new(),
@@ -489,11 +489,7 @@ impl LexemeService {
     }
 
     async fn tables(&self, index: Arc<SearchIndex>) -> Result<Arc<ProfileTables>, AppError> {
-        let artifacts = self.artifacts.clone().ok_or_else(|| {
-            AppError::Internal(
-                "Lexeme profiles are served from artifacts; ARTIFACT_DIR is not set".into(),
-            )
-        })?;
+        let artifacts = self.artifacts.clone();
         self.tables
             .get_or_try_init(|| async move {
                 // A full pass over every token; ~100 ms in release, once.
@@ -579,11 +575,13 @@ impl LexemeService {
     }
 
     /// Turn what the caller typed into an identity key: an exact lemma from any
-    /// edition, the key itself, or failing both a diacritic-blind match.
+    /// edition, the key itself, failing both a diacritic-blind match, and
+    /// failing that a spelling the pipeline merged into another word's key.
     fn resolve_key(
         tables: &ProfileTables,
         docs: &crate::artifacts::DocsIndex,
         mapped: &MappedIndex,
+        families: &crate::artifacts::FamiliesIndex,
         lexeme: &str,
     ) -> Result<u16, AppError> {
         let key_of_lexeme = |value: &str| -> Option<u16> {
@@ -617,7 +615,13 @@ impl LexemeService {
         keys.dedup();
         match keys.as_slice() {
             [key] => Ok(*key),
-            [] => Err(AppError::NotFound(format!("Lexeme {lexeme} not found"))),
+            // A citation form repaired away in every edition (εὐαγγελίζομαι,
+            // now εὐαγγελίζω throughout) is carried by no token, but the
+            // register still says which word it names.
+            [] => families
+                .alias(&blind)
+                .and_then(|key| docs.feature_value_id(tables.fi_key, key))
+                .ok_or_else(|| AppError::NotFound(format!("Lexeme {lexeme} not found"))),
             many => Err(AppError::BadRequest(format!(
                 "`{lexeme}` matches several words; pass one of: {}",
                 many.iter()
@@ -646,13 +650,8 @@ impl LexemeService {
         limit: usize,
     ) -> Result<Vec<LexemeSuggestion>, AppError> {
         let tables = self.tables(index.clone()).await?;
-        let artifacts = self
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| AppError::Internal("artifacts unavailable".into()))?;
-        let mapped = index
-            .mapped()
-            .ok_or_else(|| AppError::Internal("search index is not artifact-backed".into()))?;
+        let artifacts = &self.artifacts;
+        let mapped = index.mapped();
         let docs = &artifacts.docs;
         let fi_base = docs.feature_index("lexeme_base").ok_or_else(|| {
             AppError::Internal("artifacts predate the lexeme_base feature; recompile them".into())
@@ -773,13 +772,8 @@ impl LexemeService {
         facet_features: &[String],
     ) -> Result<LexemeProfileResponse, AppError> {
         let tables = self.tables(index.clone()).await?;
-        let artifacts = self
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| AppError::Internal("artifacts unavailable".into()))?;
-        let mapped = index
-            .mapped()
-            .ok_or_else(|| AppError::Internal("search index is not artifact-backed".into()))?;
+        let artifacts = &self.artifacts;
+        let mapped = index.mapped();
         let docs = &artifacts.docs;
 
         let witnesses: Vec<&EditionTables> = population
@@ -791,7 +785,7 @@ impl LexemeService {
             return Err(AppError::BadRequest("Population has no witnesses".into()));
         }
 
-        let key_vid = Self::resolve_key(&tables, docs, mapped, lexeme)?;
+        let key_vid = Self::resolve_key(&tables, docs, mapped, &artifacts.families, lexeme)?;
         let key = docs
             .feature_value(tables.fi_key, key_vid)
             .unwrap_or_default()
@@ -912,9 +906,7 @@ impl LexemeService {
 
 fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTables, AppError> {
     let started = std::time::Instant::now();
-    let mapped = index
-        .mapped()
-        .ok_or_else(|| AppError::Internal("search index is not artifact-backed".into()))?;
+    let mapped = index.mapped();
     let docs = &artifacts.docs;
     let fi_lexeme = docs
         .feature_index("lexeme")

@@ -1,8 +1,7 @@
 //! Token detail, footnotes and metadata, mapped.
 //!
-//! Between them these are the last things `/v1/editions/{slug}/tokens/{id}`,
-//! `/v1/editions/{slug}/notes/{id}`, `/v1/editions` and `/v1/corpora` needed a
-//! database for.
+//! Between them these serve `/v1/editions/{slug}/tokens/{id}`,
+//! `/v1/editions/{slug}/notes/{id}`, `/v1/editions` and `/v1/corpora`.
 //!
 //! Token features reuse the dictionaries the search postings are built from, so
 //! a token is a fixed-width row of value ids -- no per-row JSON decoding of

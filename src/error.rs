@@ -9,9 +9,6 @@ use utoipa::ToSchema;
 
 #[derive(Error, Debug)]
 pub enum AppError {
-    #[error("Database error: {0}")]
-    Database(#[from] clickhouse::error::Error),
-
     #[error("Not found: {0}")]
     NotFound(String),
 
@@ -34,10 +31,6 @@ pub struct ErrorResponse {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
-            AppError::Database(e) => {
-                tracing::error!(error_type = "database", error = %e, "Database error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR")
-            }
             AppError::Internal(msg) => {
                 tracing::error!(error_type = "internal", error = %msg, "Internal error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")

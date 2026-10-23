@@ -364,8 +364,7 @@ impl MappedIndex {
     }
 
     /// Scope id of a token, or `None` where it has no scope at this level.
-    /// The artifacts spell that `u32::MAX`; the in-memory index spelled it 0,
-    /// and 0 is a real scope here, so the two must not be conflated.
+    /// The artifacts spell that `u32::MAX`, because 0 is a real scope.
     ///
     /// Parallel answers in slug ids, which is what the query engine uses.
     pub fn token_scope(&self, uuid: u32, scope: ScopeKind) -> Option<u32> {
@@ -505,11 +504,11 @@ impl MappedIndex {
 
     /// Scopes containing a token with this feature value.
     ///
-    /// Unlike the in-memory index these postings are not partitioned by edition.
-    /// The union over all editions is a superset of the union over the queried
-    /// ones, and candidates are afterwards verified against edition-filtered
-    /// token sets, so a scope from an unqueried edition counts zero and drops
-    /// out. The result is identical; only the candidate set is wider.
+    /// These postings are not partitioned by edition. The union over all
+    /// editions is a superset of the union over the queried ones, and
+    /// candidates are afterwards verified against edition-filtered token sets,
+    /// so a scope from an unqueried edition counts zero and drops out. The
+    /// result is identical; only the candidate set is wider.
     pub fn feature_scopes(
         &self,
         scope: ScopeKind,

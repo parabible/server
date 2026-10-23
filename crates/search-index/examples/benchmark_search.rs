@@ -70,7 +70,7 @@ fn main() {
     let edition = |s| index.edition_id(s).expect("benchmark edition missing");
     let hebrew = vec![edition("bible.bhsa")];
     let greek = vec![edition("bible.sblgnt")];
-    let all: Vec<EditionId> = (1..index.mapped().unwrap().edition_count())
+    let all: Vec<EditionId> = (1..index.mapped().edition_count())
         .map(|id| EditionId::from_raw(id as u16))
         .collect();
     let elohim = || vec![term(&[("lexeme", "אֱלֹהִים")]), term(&[("lexeme", "הַ")])];

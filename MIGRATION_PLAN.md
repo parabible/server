@@ -10,10 +10,15 @@ the artifact designs. This document covers **how to get there** across four plac
 | `../docker-compose*.yml` | drop the `clickhouse` service; mount an artifact volume |
 | `../deploy.sh` | ship a small image + a versioned data artifact instead of two large images |
 
-Status: **in progress**. Phases 0, 1, 2a and 2b are implemented and committed —
-both `/v1/text` and `/v1/search` now serve from the artifacts, and ClickHouse
-remains only for hydration. See §9c for what is done and §9d for measured
-outcomes. Phases 3 onward are still proposals.
+Status: **server side complete (2026-10-21).** Every endpoint serves from the
+artifacts, and the server no longer contains any ClickHouse code: the client,
+the SQL fallbacks, the `CLICKHOUSE_*` settings and the in-memory search index
+built from database exports are gone, and `ARTIFACT_DIR` (default `/artifacts`)
+is required. `data3` still loads ClickHouse in `master_ingest.py` unless
+`PB3_SKIP_CLICKHOUSE=1`, and `../docker-compose.yml` / `../deploy.sh` still
+describe the ClickHouse stack; `../docker-compose.artifacts*.yml` and
+`../deploy.artifacts.sh` do not. See §9c. The rest of this document is the plan
+as written, and its "current state" figures describe the ClickHouse deployment.
 
 ---
 
@@ -375,7 +380,9 @@ Two honest consequences:
 | 2a | **done** | 196.7 MB of artifacts in 23.7 s; five single-term scope counts and eight range resolutions match ClickHouse |
 | 2b | **done** for `/v1/text` | reference resolution, next-slot, navigation and display verses all read the spine; 1,096-comparison rotation matrix clean across all three traditions |
 | 2b (search) | **done** | index maps the artifacts: build 9,955 ms -> 190 ms, RSS 834 MB -> 195 MB (124 MB anon); 76-comparison search differential clean |
-| 3 onward | not started | hydration, lexicon, token and notes artifacts |
+| 3 | **done** | hydration, lexicon, token and notes artifacts; every endpoint answers with no database reachable |
+| 4 (server) | **done** 2026-10-21 | ClickHouse client, SQL fallbacks and the in-memory search index removed; 3,324-request differential against the previous build identical but for the OpenAPI error labels |
+| 4 (deploy) | partly | `../deploy.artifacts.sh` and `../docker-compose.artifacts*.yml` ship artifacts; the ClickHouse compose and deploy files remain |
 
 ### Building the artifacts today
 

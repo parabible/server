@@ -43,7 +43,7 @@ pub struct TextParams {
     responses(
         (status = 200, description = "Parallel text content", body = TextResponse),
         (status = 400, description = "Invalid reference or editions", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Text"
 )]

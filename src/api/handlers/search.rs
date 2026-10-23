@@ -72,7 +72,7 @@ fn default_page_size() -> u32 {
     responses(
         (status = 200, description = "Search results", body = SearchResponse),
         (status = 400, description = "Invalid search parameters", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Search"
 )]

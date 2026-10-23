@@ -1,23 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use clickhouse::Row;
-use serde::Deserialize;
 use tokio::sync::RwLock;
 
 use crate::artifacts::{Artifacts, RangeIndex};
-use crate::db::client::DbClient;
-use crate::db::models::TextUnitContentRow;
 use crate::error::AppError;
+use crate::models::rows::TextUnitContentRow;
 use crate::models::domain::{
     Book, EditionContent, NavigationInfo, RangeInfo, SearchResultRow, TextResponse, BookStructure, StructureNode, StructureResponse,
 };
 use crate::models::reference::{
-    corpus_rank, format_reference, format_reference_range, lookup_book_by_reference_token,
+    format_reference, format_reference_range, lookup_book_by_reference_token,
     ParsedReference, ReferenceGranularity, ReferenceSelector, VerseReference,
 };
 use crate::services::search_service::SearchHit;
-use crate::validation::escape_sql_string;
 
 #[derive(Debug, Clone)]
 struct OrderedVerse {
@@ -31,22 +27,10 @@ struct OrderedVerse {
     order_in_tradition: u32,
 }
 
-#[derive(Debug, Clone, Row, Deserialize)]
-struct OrderedVerseRow {
-    textual_edition_slug: String,
-    order_tradition_slug: String,
-    verse_id: u32,
-    verse_reference: Vec<String>,
-    text_unit_slugs: Vec<String>,
-    corpus: String,
-    corpus_rank: u8,
-    order_in_tradition: u32,
-}
-
 /// One edition's first sighting of a chapter label within a book. `min_verse_id`
 /// orders labels within that edition only; verse ids are not comparable across
 /// editions.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone)]
 struct BookChapterRow {
     textual_edition_slug: String,
     book_token: String,
@@ -54,19 +38,8 @@ struct BookChapterRow {
     min_verse_id: u32,
 }
 
-#[derive(Debug, Clone, Row, Deserialize)]
-struct BookSectionRow {
-    section_label: String,
-    min_verse_id: u32,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-struct RefDelimitersRow {
-    ref_delimiters: Vec<String>,
-}
-
 /// Lightweight ref_lookup row for cross-edition search result assembly.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone)]
 struct DisplayRefRow {
     textual_edition_slug: String,
     verse_id: u32,
@@ -75,24 +48,15 @@ struct DisplayRefRow {
 }
 
 pub struct TextService {
-    db: DbClient,
     /// Every edition's (book, chapter label, first verse_id) rows; the books
     /// lists for any set of editions are derived from it.
     chapter_rows_cache: RwLock<Option<Arc<Vec<BookChapterRow>>>>,
     /// textual_editions holds 23 rows and never changes at runtime, so the
     /// per-request delimiter lookup is pure overhead.
     ref_delimiters_cache: RwLock<HashMap<String, Vec<String>>>,
-    /// edition -> declared reading order, for the ClickHouse path (artifacts
-    /// carry it in meta.json and need no cache).
-    order_tradition_cache: RwLock<HashMap<String, String>>,
-    /// When present, reference resolution reads the spine instead of issuing
-    /// ref_ordering queries. Absent keeps the ClickHouse path.
-    artifacts: Option<Arc<Artifacts>>,
-}
-
-#[derive(Debug, Clone, clickhouse::Row, serde::Deserialize)]
-struct OrderTraditionRow {
-    order_tradition: String,
+    /// The spine resolves references, orders and windows passages; the hydrate
+    /// index supplies their content.
+    artifacts: Arc<Artifacts>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,44 +88,37 @@ impl OrderedVerse {
 }
 
 impl TextService {
-    pub fn new(db: DbClient) -> Self {
-        Self::with_artifacts(db, None)
-    }
-
-    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
+    pub fn new(artifacts: Arc<Artifacts>) -> Self {
         Self {
-            db,
             chapter_rows_cache: RwLock::new(None),
             ref_delimiters_cache: RwLock::new(HashMap::new()),
-            order_tradition_cache: RwLock::new(HashMap::new()),
             artifacts,
         }
     }
 
-    /// The spine covers this (edition, tradition) pair, so resolution can skip
-    /// ClickHouse entirely.
+    /// The spine, when it covers this (edition, tradition) pair.
     fn spine_for(&self, edition: &str, tradition: &str) -> Option<&RangeIndex> {
-        let index = &self.artifacts.as_ref()?.range;
+        let index = &self.artifacts.range;
         index.has_spine(edition, tradition).then_some(index)
     }
 
     /// Reference resolution from the positional spine.
     ///
-    /// Mirrors the SQL branches exactly: a chapter or partial reference resolves
-    /// to a prefix span, an exact reference to a single position, and a range to
-    /// the inclusive slice between its endpoints.
+    /// A chapter or partial reference resolves to a prefix span, an exact
+    /// reference to the positions labelled with it, and a range to the
+    /// inclusive slice between its endpoints.
     fn resolve_reference_from_spine(
         index: &RangeIndex,
         edition: &str,
         tradition: &str,
         reference: &ParsedReference,
-    ) -> Result<Option<Vec<OrderedVerse>>, AppError> {
+    ) -> Result<Vec<OrderedVerse>, AppError> {
         // A prefix span bounds the scan, but it must not define the result: a
         // chapter's verses are not always positionally contiguous. The LXX order
         // parks MT-only verses where they have no LXX counterpart -- org.jer.46.1
         // sits 722 positions from org.jer.46.2 -- so slicing the span would return
         // the whole intervening block. Collect the accepted prefixes alongside it
-        // and filter, which is what the SQL branches do.
+        // and filter.
         let mut accepted: Vec<Vec<String>> = Vec::new();
         let span = match &reference.selector {
             ReferenceSelector::Chapter { book, chapter } => book
@@ -230,7 +187,7 @@ impl TextService {
                         order_in_tradition: verse.order_in_tradition,
                     })
                     .collect();
-                return Ok(Some(verses));
+                return Ok(verses);
             }
             ReferenceSelector::Range { .. } => {
                 let (start_candidates, end_candidates) = reference
@@ -248,7 +205,7 @@ impl TextService {
                     // A missing endpoint means this edition does not carry the
                     // reference; the caller tries the next candidate edition and
                     // reports NotFound only if every one comes up empty.
-                    return Ok(Some(Vec::new()));
+                    return Ok(Vec::new());
                 };
                 if start_id > end_id {
                     return Err(AppError::InvalidReference(format!(
@@ -271,15 +228,14 @@ impl TextService {
                         order_in_tradition: verse.order_in_tradition,
                     })
                     .collect();
-                return Ok(Some(verses));
+                return Ok(verses);
             }
         };
 
         let Some((lo, hi)) = span else {
-            return Ok(Some(Vec::new()));
+            return Ok(Vec::new());
         };
-        Ok(Some(
-            index
+        Ok(index
                 .slice(edition, tradition, lo, hi)
                 .into_iter()
                 .filter(|verse| {
@@ -302,8 +258,7 @@ impl TextService {
                     corpus_rank: verse.corpus_rank,
                     order_in_tradition: verse.order_in_tradition,
                 })
-                .collect(),
-        ))
+                .collect())
     }
 
     /// The reading order an edition follows, as its builder declared it in
@@ -311,34 +266,10 @@ impl TextService {
     /// decides this: the JPS maps through the ENG spine yet reads in Hebrew canon
     /// order, so the declaration is the only source.
     pub async fn order_tradition_for(&self, edition: &str) -> Result<String, AppError> {
-        if let Some(artifacts) = &self.artifacts {
-            return artifacts
-                .order_tradition(edition)
-                .map(str::to_string)
-                .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")));
-        }
-        {
-            let cache = self.order_tradition_cache.read().await;
-            if let Some(tradition) = cache.get(edition) {
-                return Ok(tradition.clone());
-            }
-        }
-        let sql = format!(
-            "SELECT order_tradition FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
-            escape_sql_string(edition)
-        );
-        let rows: Vec<OrderTraditionRow> = self.db.query_fetch_all(&sql).await?;
-        let tradition = rows
-            .into_iter()
-            .next()
-            .map(|row| row.order_tradition)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")))?;
-        self.order_tradition_cache
-            .write()
-            .await
-            .insert(edition.to_string(), tradition.clone());
-        Ok(tradition)
+        self.artifacts
+            .order_tradition(edition)
+            .map(str::to_string)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {edition}")))
     }
 
     /// Books and chapter labels covered by `editions`, merged in the order the
@@ -377,34 +308,20 @@ impl TextService {
             }
         }
 
-        let rows: Vec<BookChapterRow> = if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range)
-        {
-            spine
-                .book_chapters()
-                .into_iter()
-                .map(
-                    |(textual_edition_slug, book_token, chapter_label, min_verse_id)| BookChapterRow {
-                        textual_edition_slug,
-                        book_token,
-                        chapter_label,
-                        min_verse_id,
-                    },
-                )
-                .collect()
-        } else {
-            let sql = r#"
-            SELECT
-                textual_edition_slug,
-                verse_reference[1] AS book_token,
-                verse_reference[2] AS chapter_label,
-                min(verse_id) AS min_verse_id
-            FROM ref_lookup
-            WHERE length(verse_reference) >= 2
-            GROUP BY textual_edition_slug, book_token, chapter_label
-            ORDER BY textual_edition_slug, book_token, min_verse_id, chapter_label
-        "#;
-            self.db.query_fetch_all(sql).await?
-        };
+        let rows: Vec<BookChapterRow> = self
+            .artifacts
+            .range
+            .book_chapters()
+            .into_iter()
+            .map(
+                |(textual_edition_slug, book_token, chapter_label, min_verse_id)| BookChapterRow {
+                    textual_edition_slug,
+                    book_token,
+                    chapter_label,
+                    min_verse_id,
+                },
+            )
+            .collect();
         let rows = Arc::new(rows);
 
         {
@@ -548,9 +465,7 @@ impl TextService {
         )?;
         let mut rows = self.assemble_text_rows(editions, &row_groups, &display_verses, &text_units);
         if lexemes {
-            if let Some(artifacts) = self.artifacts.as_deref() {
-                annotate_lexemes(artifacts, &mut rows);
-            }
+            annotate_lexemes(&self.artifacts, &mut rows);
         }
 
         let first_ref = driver_verses.first().unwrap().verse_reference.clone();
@@ -599,9 +514,7 @@ impl TextService {
         order_tradition: &str,
         reference: &ParsedReference,
     ) -> Result<Vec<OrderedVerse>, AppError> {
-        let Some(artifacts) = &self.artifacts else {
-            return Ok(vec![]);
-        };
+        let artifacts = &self.artifacts;
         let Some(reference_edition) = artifacts.reference_edition(order_tradition) else {
             return Ok(vec![]);
         };
@@ -648,11 +561,9 @@ impl TextService {
     /// reference scheme of the edition best placed to say: the corpus's declared
     /// navigation edition (fixtures/corpora.json), else the reference edition of
     /// the base's ordering tradition, else the base, else any displayed edition
-    /// that has the book. Read off the spine, so it needs the artifacts.
+    /// that has the book. Read off the spine.
     pub async fn get_structure(&self, editions: &[String]) -> Result<StructureResponse, AppError> {
-        let Some(artifacts) = &self.artifacts else {
-            return Err(AppError::Internal("structure needs the compiled artifacts".into()));
-        };
+        let artifacts = &self.artifacts;
         let base = editions
             .first()
             .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
@@ -827,38 +738,26 @@ impl TextService {
     }
 
     async fn fetch_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
-        // meta.json carries the same column. Without this, a cold server with
-        // artifacts still could not answer /v1/text until this one query ran.
-        if let Some(artifacts) = &self.artifacts {
-            let found = artifacts
-                .docs
-                .meta
-                .get("textual_editions")
-                .and_then(|v| v.as_array())
-                .and_then(|rows| {
-                    rows.iter().find(|row| {
-                        row.get("edition_slug").and_then(|v| v.as_str()) == Some(edition)
-                    })
-                })
-                .and_then(|row| row.get("ref_delimiters"))
-                .and_then(|v| v.as_array())
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect::<Vec<_>>()
-                });
-            if let Some(delimiters) = found {
-                return Ok(delimiters);
-            }
-        }
-
-        let sql = format!(
-            "SELECT ref_delimiters FROM textual_editions WHERE edition_slug = '{}' LIMIT 1",
-            escape_sql_string(edition)
-        );
-        let row: RefDelimitersRow = self.db.query_fetch_one(&sql).await?;
-        Ok(row.ref_delimiters)
+        self.artifacts
+            .docs
+            .meta
+            .get("textual_editions")
+            .and_then(|v| v.as_array())
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.get("edition_slug").and_then(|v| v.as_str()) == Some(edition))
+            })
+            .and_then(|row| row.get("ref_delimiters"))
+            .and_then(|v| v.as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .ok_or_else(|| {
+                AppError::Internal(format!("meta.json has no ref_delimiters for {edition}"))
+            })
     }
 
     async fn resolve_reference(
@@ -867,94 +766,13 @@ impl TextService {
         order_tradition: &str,
         reference: &ParsedReference,
     ) -> Result<Vec<OrderedVerse>, AppError> {
-        if let Some(index) = self.spine_for(primary_edition, order_tradition) {
-            if let Some(verses) =
-                Self::resolve_reference_from_spine(index, primary_edition, order_tradition, reference)?
-            {
-                return Ok(verses);
+        // An edition without a spine in this tradition has no verses in it.
+        match self.spine_for(primary_edition, order_tradition) {
+            Some(index) => {
+                Self::resolve_reference_from_spine(index, primary_edition, order_tradition, reference)
             }
+            None => Ok(Vec::new()),
         }
-
-        match &reference.selector {
-            ReferenceSelector::Chapter { book, chapter } => {
-                let book_tokens = sql_string_list(&book.reference_tokens);
-                let condition = format!(
-                    "length(ro.verse_reference) >= 2 AND ro.verse_reference[1] IN ({}) AND toUInt32OrZero(ro.verse_reference[2]) = {}",
-                    book_tokens, chapter
-                );
-                self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-                    .await
-            }
-            ReferenceSelector::Exact { book, tail } if tail.len() == 1 => {
-                let condition = format!(
-                    "length(ro.verse_reference) >= 2 AND ro.verse_reference[1] IN ({}) AND ro.verse_reference[2] = '{}'",
-                    sql_string_list(&book.reference_tokens),
-                    escape_sql_string(&tail[0]),
-                );
-                self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-                    .await
-            }
-            ReferenceSelector::Exact { .. } => {
-                let condition =
-                    exact_reference_condition("ro.verse_reference", &reference.exact_references());
-                self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-                    .await
-            }
-            ReferenceSelector::Range { .. } => {
-                let (start_candidates, end_candidates) = reference
-                    .range_reference_candidates()
-                    .ok_or_else(|| AppError::Internal("Expected range reference".into()))?;
-                // Both endpoints are independent point lookups; a range reference
-                // previously cost three serial round trips per candidate edition.
-                // A split verse has several rows: the range runs from the first
-                // row of the start verse to the last row of the end verse.
-                let (start, end) = tokio::try_join!(
-                    self.fetch_exact_verses(primary_edition, order_tradition, &start_candidates),
-                    self.fetch_exact_verses(primary_edition, order_tradition, &end_candidates),
-                )?;
-                let not_found =
-                    || AppError::NotFound(format!("Reference '{}' not found", reference.input));
-                let start_id = start.iter().map(|v| v.verse_id).min().ok_or_else(not_found)?;
-                let end_id = end.iter().map(|v| v.verse_id).max().ok_or_else(not_found)?;
-
-                if start_id > end_id {
-                    return Err(AppError::InvalidReference(format!(
-                        "Invalid range: {}",
-                        reference.input
-                    )));
-                }
-
-                let condition = format!("ro.verse_id BETWEEN {} AND {}", start_id, end_id);
-                self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-                    .await
-            }
-        }
-    }
-
-    async fn fetch_exact_verses(
-        &self,
-        primary_edition: &str,
-        order_tradition: &str,
-        candidates: &[VerseReference],
-    ) -> Result<Vec<OrderedVerse>, AppError> {
-        let condition = exact_reference_condition("ro.verse_reference", candidates);
-        self.fetch_ordered_verses_by_condition(primary_edition, order_tradition, &condition)
-            .await
-    }
-
-    async fn fetch_ordered_verses_by_condition(
-        &self,
-        edition: &str,
-        order_tradition: &str,
-        condition: &str,
-    ) -> Result<Vec<OrderedVerse>, AppError> {
-        let sql = self.ordered_verses_query(
-            order_tradition,
-            &format!("ro.textual_edition_slug = '{}'", escape_sql_string(edition)),
-            condition,
-        );
-        let rows: Vec<OrderedVerseRow> = self.db.query_fetch_all(&sql).await?;
-        Ok(rows.into_iter().map(OrderedVerse::from).collect())
     }
 
     async fn fetch_ordered_verses_for_slug_overlap(
@@ -963,75 +781,30 @@ impl TextService {
         order_tradition: &str,
         slugs: &[String],
     ) -> Result<Vec<OrderedVerse>, AppError> {
-        if let Some(artifacts) = &self.artifacts {
-            let index = &artifacts.range;
-            if editions
-                .iter()
-                .all(|edition| index.has_spine(edition, order_tradition))
-            {
-                let mut verses = Vec::new();
-                for edition in editions {
-                    for pos in index.positions_for_slugs(edition, order_tradition, slugs) {
-                        if let Some(verse) = index.verse_at(edition, order_tradition, pos) {
-                            verses.push(OrderedVerse {
-                                textual_edition_slug: edition.clone(),
-                                order_tradition_slug: order_tradition.to_string(),
-                                verse_id: verse.verse_id,
-                                verse_reference: verse.verse_reference,
-                                text_unit_slugs: verse.text_unit_slugs,
-                                corpus: verse.corpus,
-                                corpus_rank: verse.corpus_rank,
-                                order_in_tradition: verse.order_in_tradition,
-                            });
-                        }
-                    }
+        let index = &self.artifacts.range;
+        let mut verses = Vec::new();
+        for edition in editions {
+            for pos in index.positions_for_slugs(edition, order_tradition, slugs) {
+                if let Some(verse) = index.verse_at(edition, order_tradition, pos) {
+                    verses.push(OrderedVerse {
+                        textual_edition_slug: edition.clone(),
+                        order_tradition_slug: order_tradition.to_string(),
+                        verse_id: verse.verse_id,
+                        verse_reference: verse.verse_reference,
+                        text_unit_slugs: verse.text_unit_slugs,
+                        corpus: verse.corpus,
+                        corpus_rank: verse.corpus_rank,
+                        order_in_tradition: verse.order_in_tradition,
+                    });
                 }
-                verses.sort_by(|a, b| {
-                    (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
-                        &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
-                    )
-                });
-                return Ok(verses);
             }
         }
-
-        if editions.is_empty() || slugs.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let edition_list = sql_string_list(editions);
-        let slug_list = sql_string_list(slugs);
-        let sql = format!(
-            r#"
-            SELECT
-                textual_edition_slug,
-                order_tradition_slug,
-                verse_id,
-                verse_reference,
-                any(text_unit_slugs) AS text_unit_slugs,
-                any(corpus) AS corpus,
-                min(corpus_rank) AS corpus_rank,
-                min(order_in_tradition) AS order_in_tradition
-            FROM ref_text_unit_lookup
-            WHERE textual_edition_slug IN ({edition_list})
-              AND order_tradition_slug = '{order_tradition}'
-              AND text_unit_slug IN ({slug_list})
-            GROUP BY
-                textual_edition_slug,
-                order_tradition_slug,
-                verse_id,
-                verse_reference
-            ORDER BY corpus_rank, order_in_tradition, textual_edition_slug, verse_id
-            "#,
-            edition_list = edition_list,
-            order_tradition = escape_sql_string(order_tradition),
-            slug_list = slug_list,
-        );
-        let rows: Vec<OrderedVerseRow> = self.db.query_fetch_all(&sql).await?;
-        Ok(dedupe_verses_by_tradition(
-            rows.into_iter().map(OrderedVerse::from),
-            order_tradition,
-        ))
+        verses.sort_by(|a, b| {
+            (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
+                &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
+            )
+        });
+        Ok(verses)
     }
 
     async fn fetch_display_verses(
@@ -1047,87 +820,38 @@ impl TextService {
 
         // Every requested edition is read under the driver's tradition, and each
         // spine is stored in slot order, so the window is a slice per edition.
-        if let Some(artifacts) = &self.artifacts {
-            let index = &artifacts.range;
-            if editions
-                .iter()
-                .all(|edition| index.has_spine(edition, order_tradition))
-            {
-                let mut verses = Vec::new();
-                for edition in editions {
-                    let Some((lo, hi)) = index.positions_in_slot_range(
-                        edition,
-                        order_tradition,
-                        (start_slot.corpus_rank, start_slot.order_in_tradition),
-                        end_slot.map(|slot| (slot.corpus_rank, slot.order_in_tradition)),
-                    ) else {
-                        continue;
-                    };
-                    verses.extend(index.slice(edition, order_tradition, lo, hi).into_iter().map(
-                        |verse| OrderedVerse {
-                            textual_edition_slug: edition.clone(),
-                            order_tradition_slug: order_tradition.to_string(),
-                            verse_id: verse.verse_id,
-                            verse_reference: verse.verse_reference,
-                            text_unit_slugs: verse.text_unit_slugs,
-                            corpus: verse.corpus,
-                            corpus_rank: verse.corpus_rank,
-                            order_in_tradition: verse.order_in_tradition,
-                        },
-                    ));
-                }
-                // Match the SQL's ORDER BY so downstream grouping sees the same order.
-                verses.sort_by(|a, b| {
-                    (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
-                        &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
-                    )
-                });
-                return Ok(dedupe_verses_by_tradition(verses, order_tradition));
-            }
+        let index = &self.artifacts.range;
+        let mut verses = Vec::new();
+        for edition in editions {
+            let Some((lo, hi)) = index.positions_in_slot_range(
+                edition,
+                order_tradition,
+                (start_slot.corpus_rank, start_slot.order_in_tradition),
+                end_slot.map(|slot| (slot.corpus_rank, slot.order_in_tradition)),
+            ) else {
+                continue;
+            };
+            verses.extend(index.slice(edition, order_tradition, lo, hi).into_iter().map(
+                |verse| OrderedVerse {
+                    textual_edition_slug: edition.clone(),
+                    order_tradition_slug: order_tradition.to_string(),
+                    verse_id: verse.verse_id,
+                    verse_reference: verse.verse_reference,
+                    text_unit_slugs: verse.text_unit_slugs,
+                    corpus: verse.corpus,
+                    corpus_rank: verse.corpus_rank,
+                    order_in_tradition: verse.order_in_tradition,
+                },
+            ));
         }
-
-        let edition_list = sql_string_list(editions);
-        let lower_bound = format!(
-            "(corpus_rank > {corpus_rank} OR (corpus_rank = {corpus_rank} AND order_in_tradition >= {order_in_tradition}))",
-            corpus_rank = start_slot.corpus_rank,
-            order_in_tradition = start_slot.order_in_tradition,
-        );
-        let upper_bound = end_slot
-            .map(|slot| {
-                format!(
-                    " AND (corpus_rank < {corpus_rank} OR (corpus_rank = {corpus_rank} AND order_in_tradition < {order_in_tradition}))",
-                    corpus_rank = slot.corpus_rank,
-                    order_in_tradition = slot.order_in_tradition,
-                )
-            })
-            .unwrap_or_default();
-        let sql = format!(
-            r#"
-            SELECT
-                textual_edition_slug,
-                order_tradition_slug,
-                verse_id,
-                verse_reference,
-                text_unit_slugs,
-                corpus,
-                corpus_rank,
-                order_in_tradition
-            FROM ref_ordering
-            WHERE textual_edition_slug IN ({edition_list})
-              AND order_tradition_slug = '{order_tradition}'
-              AND {lower_bound}{upper_bound}
-            ORDER BY corpus_rank, order_in_tradition, textual_edition_slug, verse_id
-            "#,
-            edition_list = edition_list,
-            order_tradition = escape_sql_string(order_tradition),
-            lower_bound = lower_bound,
-            upper_bound = upper_bound,
-        );
-        let rows: Vec<OrderedVerseRow> = self.db.query_fetch_all(&sql).await?;
-        Ok(dedupe_verses_by_tradition(
-            rows.into_iter().map(OrderedVerse::from),
-            order_tradition,
-        ))
+        // Slot order, then edition and verse, so downstream grouping sees a
+        // stable order.
+        verses.sort_by(|a, b| {
+            (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
+                &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
+            )
+        });
+        Ok(dedupe_verses_by_tradition(verses, order_tradition))
     }
 
     async fn fetch_next_ordered_slot(
@@ -1136,57 +860,20 @@ impl TextService {
         order_tradition: &str,
         anchor: OrderSlot,
     ) -> Result<Option<OrderSlot>, AppError> {
-        if let Some(index) = self.spine_for(edition, order_tradition) {
-            return Ok(index
-                .next_slot_after(
-                    edition,
-                    order_tradition,
-                    anchor.corpus_rank,
-                    anchor.order_in_tradition,
-                )
-                .map(|(corpus_rank, order_in_tradition)| OrderSlot {
-                    corpus_rank,
-                    order_in_tradition,
-                }));
-        }
-
-        #[derive(Row, Deserialize)]
-        struct SlotRow {
-            corpus_rank: u8,
-            order_in_tradition: u32,
-        }
-
-        let sql = format!(
-            r#"
-            SELECT
+        let Some(index) = self.spine_for(edition, order_tradition) else {
+            return Ok(None);
+        };
+        Ok(index
+            .next_slot_after(
+                edition,
+                order_tradition,
+                anchor.corpus_rank,
+                anchor.order_in_tradition,
+            )
+            .map(|(corpus_rank, order_in_tradition)| OrderSlot {
                 corpus_rank,
-                order_in_tradition
-            FROM ref_ordering
-            WHERE
-                textual_edition_slug = '{edition}'
-                AND order_tradition_slug = '{order_tradition}'
-                AND (
-                    corpus_rank > {anchor_corpus_rank}
-                    OR (
-                        corpus_rank = {anchor_corpus_rank}
-                        AND order_in_tradition > {anchor_order}
-                    )
-                )
-            GROUP BY corpus_rank, order_in_tradition
-            ORDER BY corpus_rank, order_in_tradition
-            LIMIT 1
-            "#,
-            edition = escape_sql_string(edition),
-            order_tradition = escape_sql_string(order_tradition),
-            anchor_corpus_rank = anchor.corpus_rank,
-            anchor_order = anchor.order_in_tradition,
-        );
-
-        let row: Option<SlotRow> = self.db.query_fetch_optional(&sql).await?;
-        Ok(row.map(|row| OrderSlot {
-            corpus_rank: row.corpus_rank,
-            order_in_tradition: row.order_in_tradition,
-        }))
+                order_in_tradition,
+            }))
     }
 
     async fn fetch_text_units(
@@ -1200,49 +887,26 @@ impl TextService {
 
         // One binary search and one contiguous read per (edition, slug), against
         // the same grouping the caller regroups into anyway.
-        if let Some(hydrate) = self.artifacts.as_ref().map(|a| &a.hydrate) {
-            let mut rows = Vec::new();
-            for edition in editions {
-                if !hydrate.has(edition) {
-                    continue;
-                }
-                for slug in slugs {
-                    for unit in hydrate.units_for(edition, slug) {
-                        rows.push(TextUnitContentRow {
-                            textual_edition_slug: edition.clone(),
-                            text_unit_slug: slug.clone(),
-                            kind: unit.kind.to_string(),
-                            offset: unit.offset,
-                            content_html: unit.content_html.map(str::to_string),
-                            content_json: unit.content_json.map(str::to_string),
-                        });
-                    }
+        let hydrate = &self.artifacts.hydrate;
+        let mut rows = Vec::new();
+        for edition in editions {
+            if !hydrate.has(edition) {
+                continue;
+            }
+            for slug in slugs {
+                for unit in hydrate.units_for(edition, slug) {
+                    rows.push(TextUnitContentRow {
+                        textual_edition_slug: edition.clone(),
+                        text_unit_slug: slug.clone(),
+                        kind: unit.kind.to_string(),
+                        offset: unit.offset,
+                        content_html: unit.content_html.map(str::to_string),
+                        content_json: unit.content_json.map(str::to_string),
+                    });
                 }
             }
-            return Ok(rows);
         }
-
-        let edition_list = sql_string_list(editions);
-        let slug_list = sql_string_list(slugs);
-        let sql = format!(
-            r#"
-            SELECT
-                textual_edition_slug,
-                text_unit_slug,
-                CAST(kind AS String) AS kind,
-                offset,
-                content_html,
-                content_json
-            FROM text_units
-            WHERE textual_edition_slug IN ({edition_list})
-              AND text_unit_slug IN ({slug_list})
-            ORDER BY textual_edition_slug, text_unit_slug, offset
-            "#,
-            edition_list = edition_list,
-            slug_list = slug_list
-        );
-
-        self.db.query_fetch_all(&sql).await.map_err(AppError::from)
+        Ok(rows)
     }
 
     /// Fetch ref_lookup rows for display editions that overlap with given text_unit_slugs.
@@ -1258,69 +922,37 @@ impl TextService {
 
         // The spine indexes slug -> positions, so "which verses of these editions
         // touch these slugs" is a lookup rather than a scan with a GROUP BY.
-        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
-            if editions
-                .iter()
-                .all(|edition| spine.has_spine(edition, order_tradition))
-            {
-                let mut rows = Vec::new();
-                for edition in editions {
-                    let mut seen: Vec<(u32, Vec<String>)> = Vec::new();
-                    for pos in spine.positions_for_slugs(edition, order_tradition, slugs) {
-                        let Some(verse) = spine.verse_at(edition, order_tradition, pos) else {
-                            continue;
-                        };
-                        // The SQL collapsed on (edition, verse_id, reference);
-                        // one verse can occupy several positions.
-                        if seen
-                            .iter()
-                            .any(|(id, r)| *id == verse.verse_id && *r == verse.verse_reference)
-                        {
-                            continue;
-                        }
-                        seen.push((verse.verse_id, verse.verse_reference.clone()));
-                        rows.push(DisplayRefRow {
-                            textual_edition_slug: edition.clone(),
-                            verse_id: verse.verse_id,
-                            verse_reference: verse.verse_reference,
-                            text_unit_slugs: verse.text_unit_slugs,
-                        });
-                    }
+        let spine = &self.artifacts.range;
+        let mut rows = Vec::new();
+        for edition in editions {
+            let mut seen: Vec<(u32, Vec<String>)> = Vec::new();
+            for pos in spine.positions_for_slugs(edition, order_tradition, slugs) {
+                let Some(verse) = spine.verse_at(edition, order_tradition, pos) else {
+                    continue;
+                };
+                // One row per (edition, verse_id, reference); one verse can
+                // occupy several positions.
+                if seen
+                    .iter()
+                    .any(|(id, r)| *id == verse.verse_id && *r == verse.verse_reference)
+                {
+                    continue;
                 }
-                rows.sort_by(|a, b| {
-                    a.textual_edition_slug
-                        .cmp(&b.textual_edition_slug)
-                        .then(a.verse_id.cmp(&b.verse_id))
+                seen.push((verse.verse_id, verse.verse_reference.clone()));
+                rows.push(DisplayRefRow {
+                    textual_edition_slug: edition.clone(),
+                    verse_id: verse.verse_id,
+                    verse_reference: verse.verse_reference,
+                    text_unit_slugs: verse.text_unit_slugs,
                 });
-                return Ok(rows);
             }
         }
-
-        let edition_list = sql_string_list(editions);
-        let slug_list = sql_string_list(slugs);
-        let sql = format!(
-            r#"
-            SELECT
-                textual_edition_slug,
-                verse_id,
-                verse_reference,
-                any(text_unit_slugs) AS text_unit_slugs
-            FROM ref_text_unit_lookup
-            WHERE textual_edition_slug IN ({edition_list})
-              AND order_tradition_slug = '{order_tradition}'
-              AND text_unit_slug IN ({slug_list})
-            GROUP BY
-                textual_edition_slug,
-                verse_id,
-                verse_reference
-            ORDER BY textual_edition_slug, verse_id
-            "#,
-            edition_list = edition_list,
-            order_tradition = escape_sql_string(order_tradition),
-            slug_list = slug_list,
-        );
-
-        self.db.query_fetch_all(&sql).await.map_err(AppError::from)
+        rows.sort_by(|a, b| {
+            a.textual_edition_slug
+                .cmp(&b.textual_edition_slug)
+                .then(a.verse_id.cmp(&b.verse_id))
+        });
+        Ok(rows)
     }
 
     fn assemble_text_rows(
@@ -1423,37 +1055,11 @@ impl TextService {
         book_tokens: &[String],
     ) -> Result<Vec<String>, AppError> {
         // The spine is already ordered, so "distinct labels by first appearance"
-        // is one pass rather than a GROUP BY with a min().
-        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
-            if spine.has_spine(edition, order_tradition) {
-                return Ok(spine.chapter_labels_for_book(edition, order_tradition, book_tokens));
-            }
-        }
-
-        let sql = format!(
-            r#"
-            SELECT
-                verse_reference[2] AS section_label,
-                min(verse_id) AS min_verse_id
-            FROM ref_lookup
-            WHERE textual_edition_slug = '{}'
-              AND length(verse_reference) >= 2
-              AND verse_reference[1] IN ({})
-            GROUP BY section_label
-            ORDER BY min_verse_id
-            "#,
-            escape_sql_string(edition),
-            sql_string_list(book_tokens),
-        );
-
-        let rows: Vec<BookSectionRow> = self.db.query_fetch_all(&sql).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let _ = row.min_verse_id;
-                row.section_label
-            })
-            .collect())
+        // is one pass. An edition without a spine in this tradition has none.
+        Ok(self
+            .artifacts
+            .range
+            .chapter_labels_for_book(edition, order_tradition, book_tokens))
     }
 
     async fn calculate_window_navigation(
@@ -1490,156 +1096,19 @@ impl TextService {
         window_size: usize,
         backwards: bool,
     ) -> Result<Option<Vec<VerseReference>>, AppError> {
-        if let Some(index) = self.spine_for(edition, order_tradition) {
-            return Ok(index.adjacent_window(
-                edition,
-                order_tradition,
-                anchor.corpus_rank,
-                anchor.order_in_tradition,
-                anchor.verse_id,
-                window_size,
-                backwards,
-            ));
-        }
-
-        let comparator = if backwards { "<" } else { ">" };
-        let sort_dir = if backwards { "DESC" } else { "ASC" };
-        let sql = format!(
-            r#"
-            SELECT verse_reference
-            FROM ref_ordering
-            WHERE
-                textual_edition_slug = '{edition}'
-                AND order_tradition_slug = '{order_tradition}'
-                AND (
-                    corpus_rank {cmp} {anchor_corpus_rank}
-                    OR (
-                        corpus_rank = {anchor_corpus_rank}
-                        AND order_in_tradition {cmp} {anchor_order}
-                    )
-                    OR (
-                        corpus_rank = {anchor_corpus_rank}
-                        AND order_in_tradition = {anchor_order}
-                        AND verse_id {cmp} {anchor_verse_id}
-                    )
-                )
-            ORDER BY corpus_rank {dir}, order_in_tradition {dir}, verse_id {dir}
-            LIMIT {window_size}
-            "#,
-            edition = escape_sql_string(edition),
-            order_tradition = escape_sql_string(order_tradition),
-            cmp = comparator,
-            dir = sort_dir,
-            anchor_corpus_rank = anchor.corpus_rank,
-            anchor_order = anchor.order_in_tradition,
-            anchor_verse_id = anchor.verse_id,
-            window_size = window_size
-        );
-
-        #[derive(Row, Deserialize)]
-        struct NavRow {
-            verse_reference: Vec<String>,
-        }
-
-        let mut rows: Vec<NavRow> = self.db.query_fetch_all(&sql).await?;
-        if rows.is_empty() {
+        let Some(index) = self.spine_for(edition, order_tradition) else {
             return Ok(None);
-        }
-
-        if backwards {
-            rows.reverse();
-        }
-
-        Ok(Some(
-            rows.into_iter().map(|row| row.verse_reference).collect(),
+        };
+        Ok(index.adjacent_window(
+            edition,
+            order_tradition,
+            anchor.corpus_rank,
+            anchor.order_in_tradition,
+            anchor.verse_id,
+            window_size,
+            backwards,
         ))
     }
-
-    fn ordered_verses_query(
-        &self,
-        order_tradition: &str,
-        edition_condition: &str,
-        extra_condition: &str,
-    ) -> String {
-        format!(
-            r#"
-            SELECT
-                ro.textual_edition_slug,
-                ro.order_tradition_slug,
-                ro.verse_id,
-                ro.verse_reference,
-                ro.text_unit_slugs,
-                ro.corpus,
-                ro.corpus_rank,
-                ro.order_in_tradition
-            FROM ref_ordering ro
-            WHERE {edition_condition}
-              AND ro.order_tradition_slug = '{order_tradition}'
-              AND {extra_condition}
-            ORDER BY ro.corpus_rank, ro.order_in_tradition, ro.verse_id
-            "#,
-            order_tradition = escape_sql_string(order_tradition),
-            edition_condition = edition_condition,
-            extra_condition = extra_condition,
-        )
-    }
-}
-
-impl From<OrderedVerseRow> for OrderedVerse {
-    fn from(row: OrderedVerseRow) -> Self {
-        Self {
-            textual_edition_slug: row.textual_edition_slug,
-            order_tradition_slug: row.order_tradition_slug,
-            verse_id: row.verse_id,
-            verse_reference: row.verse_reference,
-            text_unit_slugs: row.text_unit_slugs,
-            corpus: row.corpus.clone(),
-            corpus_rank: row.corpus_rank.min(corpus_rank(&row.corpus)),
-            order_in_tradition: row.order_in_tradition,
-        }
-    }
-}
-
-fn exact_reference_condition(column: &str, candidates: &[VerseReference]) -> String {
-    if candidates.is_empty() {
-        return "0".into();
-    }
-
-    candidates
-        .iter()
-        .map(|reference| format!("{} = {}", column, sql_string_array(reference)))
-        .collect::<Vec<_>>()
-        .join(" OR ")
-        .wrap_with_parens()
-}
-
-trait Parenthesize {
-    fn wrap_with_parens(self) -> String;
-}
-
-impl Parenthesize for String {
-    fn wrap_with_parens(self) -> String {
-        format!("({})", self)
-    }
-}
-
-fn sql_string_array(values: &[String]) -> String {
-    format!(
-        "[{}]",
-        values
-            .iter()
-            .map(|value| format!("'{}'", escape_sql_string(value)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-}
-
-fn sql_string_list(values: &[String]) -> String {
-    values
-        .iter()
-        .map(|value| format!("'{}'", escape_sql_string(value)))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn unique_slugs<I>(values: I) -> Vec<String>

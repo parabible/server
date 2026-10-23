@@ -303,13 +303,6 @@ pub fn corpus_rank(corpus: &str) -> u8 {
     }
 }
 
-pub fn corpus_rank_sql(column: &str) -> String {
-    format!(
-        "CASE {} WHEN 'ot' THEN 0 WHEN 'nt' THEN 1 WHEN 'dc' THEN 2 WHEN 'af' THEN 3 WHEN 'philo' THEN 4 WHEN 'josephus' THEN 5 ELSE 255 END",
-        column
-    )
-}
-
 pub fn format_reference(reference: &[String], delimiters: &[String]) -> String {
     if reference.is_empty() {
         return String::new();

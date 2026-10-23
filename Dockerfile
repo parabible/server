@@ -55,10 +55,7 @@ EXPOSE 3000
 ENV HOST=0.0.0.0 \
     PORT=3000 \
     RUST_LOG=info,tower_http=debug \
-    CLICKHOUSE_URL=http://clickhouse:8123 \
-    CLICKHOUSE_USER=default \
-    CLICKHOUSE_PASSWORD="" \
-    CLICKHOUSE_DB=parabible
+    ARTIFACT_DIR=/artifacts
 
 # Run the server
 CMD ["/app/parabible-server"]

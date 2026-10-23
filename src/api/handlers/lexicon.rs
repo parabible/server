@@ -18,7 +18,7 @@ use std::sync::Arc;
     path = "/v1/lexicons",
     responses(
         (status = 200, description = "List of available lexicon slugs", body = LexiconsResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Lexicon"
 )]
@@ -40,7 +40,7 @@ pub async fn get_lexicons(
     responses(
         (status = 200, description = "Full lexicon entry with HTML content and navigation", body = LexiconEntryResponse),
         (status = 404, description = "Entry not found", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Lexicon"
 )]
@@ -95,7 +95,7 @@ pub struct LexiconEntriesParams {
     responses(
         (status = 200, description = "Matching lexicon entries", body = LexiconEntriesResponse),
         (status = 400, description = "Missing required parameters", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Lexicon"
 )]
@@ -188,7 +188,7 @@ fn default_headword_limit() -> u32 {
     ),
     responses(
         (status = 200, description = "Matching headwords", body = LexiconHeadwordsResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Lexicon"
 )]
@@ -218,7 +218,7 @@ pub async fn get_headwords_all(
     ),
     responses(
         (status = 200, description = "Matching headwords", body = LexiconHeadwordsResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Lexicon"
 )]

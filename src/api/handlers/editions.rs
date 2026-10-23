@@ -25,7 +25,7 @@ pub struct EditionsParams {
     params(EditionsParams),
     responses(
         (status = 200, description = "List of available editions", body = EditionsResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Metadata"
 )]

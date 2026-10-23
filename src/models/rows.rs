@@ -1,7 +1,9 @@
-use clickhouse::Row;
+//! Row shapes read from the serving artifacts (meta.json, the hydrate and
+//! lexicon indexes) and handed to the API layer.
+
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TextUnitContentRow {
     pub textual_edition_slug: String,
     pub text_unit_slug: String,
@@ -11,54 +13,7 @@ pub struct TextUnitContentRow {
     pub content_json: Option<String>,
 }
 
-#[derive(Debug, Clone, Row, Deserialize)]
-pub struct RefLookupRow {
-    pub textual_edition_slug: String,
-    pub order_tradition_slug: String,
-    pub verse_id: u32,
-    pub verse_reference: Vec<String>,
-    pub text_unit_slugs: Vec<String>,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-pub struct TokenRow {
-    pub textual_edition_slug: String,
-    pub token_uuid: u32,
-    pub token_id: u32,
-    pub text_unit_slug: String,
-    pub verse_id: u32,
-    pub surface_text: String,
-    pub lexeme: Option<String>,
-    pub gloss: Option<String>,
-    pub part_of_speech: Option<String>,
-    pub clause_node_id: Option<u64>,
-    pub sentence_node_id: Option<u64>,
-    pub phrase_node_id: Option<u64>,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-pub struct TraditionOrderingRow {
-    pub text_unit_slug: String,
-    pub corpus: String,
-    pub position_in_default: Option<u32>,
-    pub position_in_bhs: Option<u32>,
-    pub position_in_lxx: Option<u32>,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-pub struct NoteRow {
-    pub source_slug: String,
-    pub note_id: String,
-    pub note_type: String,
-    pub content_html: String,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
-pub struct EditionSlugRow {
-    pub edition_slug: String,
-}
-
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TextualEditionRow {
     pub edition_slug: String,
     pub title: String,
@@ -83,7 +38,7 @@ pub struct TextualEditionRow {
 
 // === Resource Row Models ===
 
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ResourceRow {
     pub resource_slug: String,
     pub resource_type: String,
@@ -98,7 +53,7 @@ pub struct ResourceRow {
 // === Lexicon Row Models ===
 
 /// Full row from lexicon_entries
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct LexiconEntryRow {
     pub lexicon_slug: String,
     pub entry_id: u32,
@@ -112,7 +67,7 @@ pub struct LexiconEntryRow {
 }
 
 /// Slim join result from lexicon_token_lookup → lexicon_entries
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct LexiconEntryRefRow {
     pub lexicon_slug: String,
     pub entry_id: u32,
@@ -122,14 +77,14 @@ pub struct LexiconEntryRefRow {
     pub short_def: String,
 }
 
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct LexiconEntry {
     pub lexicon_slug: String,
     pub entry_id: u32,
 }
 
 /// Slim row for headword prefix search results
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct LexiconHeadwordRow {
     pub lexeme_normalized: String,
     pub lexeme: String,

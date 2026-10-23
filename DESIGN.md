@@ -4,6 +4,12 @@
 
 This document describes the technical architecture and design decisions for the Parabible API server. The server provides a REST API for accessing biblical texts, morphological data, and advanced search capabilities across multiple editions and languages.
 
+Everything the server serves is read from **compiled artifacts** built by `data3`
+(`rebuild-artifacts.sh` / `pb3-compile`) and memory-mapped at startup. There is
+no database. The server served from ClickHouse until October 2026;
+[INDEX_REDESIGN.md](INDEX_REDESIGN.md) and [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
+record the measurements behind the move and how it was made.
+
 ## 2. Technology Stack
 
 ### 2.1 Core Technologies
@@ -12,7 +18,7 @@ This document describes the technical architecture and design decisions for the 
 |------------|---------|---------|
 | **Rust** | 2021 edition | Systems programming language with memory safety |
 | **Axum** | 0.7 | Async web framework built on Tower/Hyper |
-| **ClickHouse** | (via clickhouse crate 0.13) | Column-oriented database for analytical queries |
+| **Serving artifacts** | memmap2, CRoaring (pinned `=2.6.0`), roaring | Read-only data built by `data3`, mapped rather than loaded |
 | **Tokio** | 1.x | Async runtime |
 
 ### 2.2 Why These Choices?
@@ -21,7 +27,7 @@ This document describes the technical architecture and design decisions for the 
 - Memory safety without garbage collection pauses
 - Predictable latency for API responses
 - Strong type system catches errors at compile time
-- Excellent async performance for database-heavy workloads
+- Excellent async performance
 
 **Axum over Actix-web/Rocket:**
 - Built on Tower middleware ecosystem (composable, well-tested)
@@ -29,75 +35,55 @@ This document describes the technical architecture and design decisions for the 
 - Excellent ergonomics with extractors
 - Strong community and Tokio team backing
 
-**ClickHouse over PostgreSQL/SQLite:**
-- Optimized for analytical queries over large text corpora
-- Excellent performance for GROUP BY aggregations (search queries)
-- Array data types for ref_path storage
-- Columnar storage efficient for morphological feature filtering
+**Compiled artifacts over a database:**
+- The data changes only on release, so it can be compiled into the shapes the
+  endpoints read: a passage is a slice of a spine, a search term is a bitmap
+- Lookups are binary searches and slices of mapped files, microseconds rather
+  than query round trips
+- Mapped pages are file-backed and evictable, and replicas on one host share them
+- One fewer service to deploy; a release is a directory swap
 
-## 3. Database Schema
+## 3. Serving Artifacts
 
-### 3.1 Tables
+`ARTIFACT_DIR` (default `/artifacts`) names a directory written by `pb3-compile`.
+`MANIFEST.json` carries a `schema_version`; the server refuses to start unless it
+equals `SUPPORTED_SCHEMA_VERSION` in `src/artifacts/mod.rs`, or if the directory
+cannot be read.
 
-#### `text_units`
-Stores rendered text content at the verse/segment level.
+### 3.1 Components
 
-| Column | Type | Description |
-|--------|------|-------------|
-| `edition_slug` | String | Edition identifier (e.g., "bible.sblgnt") |
-| `ref_path` | Array(UInt32) | Reference path [book, chapter, verse, ...] |
-| `master_ref_start` | UInt32 | Alignment key for parallel texts |
-| `master_ref_end` | UInt32 | End alignment key (for spanning content) |
-| `ref_display_label` | String | Human-readable reference |
-| `content_html` | Nullable(String) | Pre-rendered HTML content |
-| `content_json` | Nullable(String) | Token stream as JSON |
-| `segment_type` | String | "content" or "heading" |
-| `local_sequence` | UInt32 | Ordering within edition |
-
-#### `tokens`
-Stores word-level data with morphological features.
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `edition_slug` | String | Edition identifier |
-| `token_id` | UInt32 | Unique token ID within edition |
-| `ref_path` | Array(UInt32) | Reference path |
-| `surface_text` | String | Display form of word |
-| `lexeme` | Nullable(String) | Dictionary form |
-| `gloss` | Nullable(String) | English gloss |
-| `part_of_speech` | Nullable(String) | POS tag |
-| `clause_node_id` | Nullable(UInt32) | Syntax tree: clause |
-| `sentence_node_id` | Nullable(UInt32) | Syntax tree: sentence |
-| `phrase_node_id` | Nullable(UInt32) | Syntax tree: phrase |
-| `master_ref_node_id` | Nullable(UInt32) | Cross-edition alignment |
-| *...morphological features...* | Various | case_, number, gender, tense, voice, mood, person, stem, state, etc. |
-
-#### `footnotes`
-Stores footnotes and apparatus entries.
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `source_slug` | String | Edition identifier |
-| `note_id` | String | Unique note identifier |
-| `note_type` | String | Type of note |
-| `content_html` | String | Note content |
+| Component | Reader | Serves |
+|-----------|--------|--------|
+| Search postings and scopes | `crates/search-index` (`mapped.rs`); layout in `data3/compile/src/search.rs` | `/v1/search`, lexeme profiles |
+| Positional spine | `src/artifacts/range.rs` | reference resolution, passage windows, navigation, `range=`, `/v1/corpora`, `/v1/structure` |
+| Rendered text units | `src/artifacts/hydrate.rs` | the content of `/v1/text` and search rows |
+| Token detail, footnotes, `meta.json` | `src/artifacts/docs.rs` | tokens, notes, `/v1/editions`, `/v1/resources`, traditions and corpora |
+| Lexicon entries and lookups | `src/artifacts/lexicon.rs` | `/v1/lexicons/*`, `?include=lexicon` |
+| Word alignment | `src/artifacts/align.rs` | `aligned.*` search predicates, token parents, equivalents |
+| Families, relations, aliases | `src/artifacts/families.rs` | `related` in lexeme profiles |
+| Surfaces and lemmas | `src/artifacts/surfaces.rs`, `lemmas.rs` | `features.surface`, rendering groups |
 
 ### 3.2 Key Design Decisions
 
-**ref_path as Array:**
-- Enables hierarchical reference representation [book, chapter, verse, segment]
-- ClickHouse array comparison operators simplify range queries
-- `ref_path >= [40, 5] AND ref_path < [40, 6]` naturally selects Matthew chapter 5
+**One set of dictionaries.** Every stage of the compile interns against the same
+dictionaries. A text unit's slug id (`slugs.txt`) is at once its id in the
+spine, its parallel-scope id in the search index and the key its content is
+stored under, so a range resolved on the spine is a search mask without
+translation.
 
-**master_ref_start for Alignment:**
-- Single integer key enables efficient JOINs across editions
-- Skeleton/driver pattern: query one edition, join others by master_ref_start
-- Handles versification differences between traditions
+**Text unit slugs align editions.** Each verse row of an edition names the
+canonical text units it carries; two editions' rows share a line of the
+parallel text when they share a unit. Versification differences live in which
+units a row names, not in the server.
 
-**Separate tokens Table:**
-- Normalized storage for morphological data
-- Efficient columnar filtering on specific features
-- Supports complex multi-term queries with GROUP BY
+**A spine per (edition, order tradition).** Each edition's verse rows are stored
+in the slot order of each reading tradition (`default`, `bhs`, `lxx`), with
+their references, text units, corpus rank and position. Resolving a reference
+or windowing a passage is a search and a slice.
+
+**Edition-contiguous token numbers.** Tokens are numbered in (edition, verse,
+token) order, so an edition owns one contiguous run, and its token mask is a
+range rather than a stored posting list.
 
 ## 4. API Design
 
@@ -203,8 +189,7 @@ ranges, ordering and the Hall shortcut all apply as usual, and a partner in the
 next verse (a translation running two verses together) is still found because
 it is reached through the alignment, not the scope. Partner words come back
 hot alongside the term's own; when their edition is not displayed it is named
-in `hidden_match_editions`. Needs the artifact index; the ClickHouse fallback
-answers 400.
+in `hidden_match_editions`.
 
 **Surface forms and renderings.** `surface` is a feature without postings:
 the artifacts store every token's surface but 291k spellings would not fit
@@ -308,21 +293,11 @@ result set.
 
 ### 5.1 Skeleton/Driver Pattern (Parallel Text)
 
-To align multiple editions, use one edition as the "driver" to establish ordering:
-
-```sql
-WITH base_skeleton AS (
-    SELECT master_ref_start, local_sequence AS sort_order
-    FROM text_units
-    WHERE edition_slug = 'bible.sblgnt'
-      AND ref_path >= [40, 5] AND ref_path < [40, 6]
-)
-SELECT t.edition_slug, t.ref_display_label, t.content_html, t.content_json
-FROM text_units t
-JOIN base_skeleton b ON t.master_ref_start = b.master_ref_start
-WHERE t.edition_slug IN ('bible.sblgnt', 'bible.net', 'bible.niv')
-ORDER BY b.sort_order, t.edition_slug;
-```
+The base (first requested) edition is the driver. Its reference is resolved on
+its own spine in its order tradition, giving the passage's first and last slots;
+every displayed edition is then sliced from its spine for that tradition between
+those slots, and the rows' text units are read from the hydrated content
+(`TextService::get_text_response`).
 
 #### What makes a row (current behaviour)
 
@@ -345,76 +320,55 @@ the navigation and the `range`; it does not decide which rows exist.
 
 ### 5.2 Multi-Term Search Pattern
 
-Find syntactic units matching multiple criteria using aggregation:
+Each term is the intersection of its features' token postings, cut to the
+searched editions and the range (and to its `TokenMask`, when the service has
+resolved a surface or alignment predicate into one). A scope matches when it
+holds a token of every positive term and none of any inverted term:
 
-```sql
-SELECT
-    clause_node_id,
-    groupArray(token_id) FILTER (WHERE part_of_speech = 'noun' AND case_ = 'nom') AS t0,
-    groupArray(token_id) FILTER (WHERE part_of_speech = 'verb' AND tense = 'aor') AS t1
-FROM tokens
-WHERE edition_slug = 'bible.sblgnt'
-  AND ref_path >= [40, 1] AND ref_path < [40, 10]
-GROUP BY clause_node_id
-HAVING length(t0) >= 1
-   AND length(t1) >= 1
-   AND set_cover_possible([t0, t1]) = 1
-ORDER BY min(master_ref_node_id)
-LIMIT 10 OFFSET 0;
-```
+1. Candidate scopes come from the scope-level postings, or from projecting a
+   term's tokens onto the scope when that is cheaper.
+2. Inverted terms subtract the scopes their tokens project to.
+3. Candidates are verified by token, as below.
+4. Matching scopes are grouped into rows by their exact, range-filtered set of
+   text units, ordered by the primary edition's tradition, and paged.
 
-### 5.3 The set_cover_possible UDF
+### 5.3 Distinct Tokens per Term
 
-This user-defined function validates that distinct tokens can satisfy all search terms:
+Two terms asking for a noun need two different nouns. Terms with the same
+features and mask are one group with a multiplicity, and a scope qualifies only
+if its tokens can be assigned to every slot without reuse. With two or three
+distinct groups that is Hall's condition, checked by counting; otherwise each
+candidate goes to a bipartite matching (`has_distinct_assignment`):
 
 ```
-set_cover_possible([1,2], [1,2])       -- True:  pick 1 from first, 2 from second
-set_cover_possible([1], [1])           -- False: only token 1, can't fill 2 slots
-set_cover_possible([1,2], [2,3], [3,1]) -- True: pick 1, 2, 3 (one from each)
+[1,2], [1,2]        -- True:  pick 1 for the first slot, 2 for the second
+[1], [1]            -- False: only token 1, cannot fill 2 slots
+[1,2], [2,3], [3,1] -- True:  pick 1, 2, 3 (one from each)
 ```
-
-Without this check, a single noun could satisfy two separate "find a noun" terms.
 
 ## 6. Architecture Decisions
 
-### 6.1 Simplified Query Builder (vs. pb2rs)
+### 6.1 The Search Engine as a Crate
 
-The pb2rs implementation uses a three-layer compilation:
-1. AST (abstract syntax tree of the request)
-2. SQL IR (intermediate representation)
-3. SQL string emission
-
-**Decision: Use single-layer query builder**
-
-Rationale:
-- The SQL patterns are relatively fixed and well-understood
-- Three layers add complexity without proportional benefit
-- Debugging requires tracing through multiple transformations
-- A fluent builder API is sufficient and more readable
-
-```rust
-// Single-layer approach
-QueryBuilder::new("tokens")
-    .select("clause_node_id")
-    .select("groupArray(token_id) FILTER (WHERE ...) AS t0")
-    .where_clause("edition_slug = 'bible.sblgnt'")
-    .group_by("clause_node_id")
-    .having("length(t0) >= 1")
-    .build()  // -> SQL string
-```
+`crates/search-index` knows tokens, scopes and postings and nothing else: it takes
+a `SearchQuery` over a `MappedIndex` and returns hits. What it cannot know --
+surfaces, alignments, ranges by reference -- the server resolves first, into a
+`TokenMask` on a term or a `TextUnitMask` on the query (§4.4). The crate's tests
+build small artifact directories in the compiled layout (`src/fixture.rs`), so
+they exercise the same mapped index the server reads.
 
 ### 6.2 Service Layer Pattern
 
 Each endpoint has a corresponding service that encapsulates business logic:
 
 ```
-Handler (HTTP concerns) -> Service (business logic) -> Database (queries)
+Handler (HTTP concerns) -> Service (business logic) -> Artifacts (mapped data)
 ```
 
 Benefits:
 - Handlers remain thin and focused on HTTP concerns
 - Services are testable without HTTP infrastructure
-- Database queries are isolated and reusable
+- Artifact readers are isolated and reusable
 
 ### 6.3 Shared State via Arc<AppState>
 
@@ -422,8 +376,9 @@ All services are instantiated once and shared across handlers:
 
 ```rust
 pub struct AppState {
-    pub text_service: Arc<TextService>,
-    pub search_service: Arc<SearchService>,
+    pub artifacts: Arc<Artifacts>,
+    pub text_service: TextService,
+    pub search_service: SearchService,
     // ...
 }
 ```
@@ -437,9 +392,6 @@ Unified `AppError` enum with automatic HTTP status mapping:
 ```rust
 #[derive(Error, Debug)]
 pub enum AppError {
-    #[error("Database error: {0}")]
-    Database(#[from] clickhouse::error::Error),
-
     #[error("Not found: {0}")]
     NotFound(String),
 
@@ -448,12 +400,15 @@ pub enum AppError {
 
     #[error("Invalid reference: {0}")]
     InvalidReference(String),
+
+    #[error("Internal error: {0}")]
+    Internal(String),
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = match &self {
-            AppError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::BadRequest(_) | AppError::InvalidReference(_) => StatusCode::BAD_REQUEST,
         };
@@ -468,10 +423,8 @@ Environment-based configuration with sensible defaults:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CLICKHOUSE_URL` | `http://localhost:8123` | ClickHouse HTTP endpoint |
-| `CLICKHOUSE_USER` | `default` | Database user |
-| `CLICKHOUSE_PASSWORD` | `pass` | Database password |
-| `CLICKHOUSE_DB` | `parabible` | Database name |
+| `ARTIFACT_DIR` | `/artifacts` | Serving artifacts built by data3 (`pb3-compile`); the server will not start without them |
+| `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `3000` | Server port |
 
 ### 6.6 Input Validation Strategy
@@ -483,9 +436,9 @@ Two-layer validation:
    - References: controlled vocabulary format
    - Pagination: page_size <= 100
 
-2. **Query Layer**: Escape values for SQL safety
-   - Single quotes escaped
-   - No raw string interpolation of user input
+2. **Lookup Layer**: Values are looked up, never interpolated
+   - Edition slugs must name an edition in `meta.json`
+   - Feature values resolve through the artifacts' dictionaries
 
 ### 6.7 Search Result Highlighting
 
@@ -512,7 +465,7 @@ form in such an edition light its hits.
 
 - **Edition metadata**: Cached in-memory on first access (OnceCell)
 - **Corpus/book hierarchy**: Static data, loaded once at startup
-- **Query results**: Not cached (ClickHouse is fast, data changes)
+- **Query results**: Not cached (the artifacts are mmap'd and read directly)
 
 ### 7.2 Concurrent Query Execution
 
@@ -533,17 +486,18 @@ All list endpoints support pagination to avoid large result sets:
 
 ## 8. Security Considerations
 
-### 8.1 SQL Injection Prevention
+### 8.1 No Query Language
 
-- All user values escaped before interpolation
-- Field names validated against allowlist
-- No dynamic column selection from user input
+User input is never interpolated into a query: there is none. References are
+parsed into typed selectors, edition slugs are checked against the editions in
+`meta.json`, and feature values are looked up in the artifacts' dictionaries,
+where an unknown value is simply an empty term.
 
 ### 8.2 Input Bounds
 
 - Reference strings limited to reasonable length
 - Pagination bounds enforced (max page_size: 100)
-- Edition list limited to prevent DoS via massive JOINs
+- Edition list limited to keep per-request work bounded
 
 ### 8.3 CORS Configuration
 
@@ -560,6 +514,8 @@ Tower-http CORS middleware configured for frontend origins.
 
 ### 9.2 Schema Evolution
 
-- ClickHouse supports adding columns without downtime
-- New morphological features can be added to tokens table
+- New morphological features are added upstream in `data3`; `pb3-compile`
+  discovers feature columns from the token schema, so the server needs no change
+- A change to an artifact's layout bumps `schema_version` on both sides; the
+  server refuses artifacts it does not understand
 - API versioning (/v1/) allows breaking changes in /v2/

@@ -55,11 +55,6 @@ fn parse_editions(input: &str, max: usize) -> Result<Vec<String>, AppError> {
     Ok(editions)
 }
 
-/// Escape a string for safe SQL interpolation (single quotes)
-pub fn escape_sql_string(input: &str) -> String {
-    input.replace('\'', "''").replace('\\', "\\\\")
-}
-
 /// Validate a feature field name (for search queries)
 pub fn validate_field_name(input: &str) -> Result<&str, AppError> {
     static FIELD_REGEX: Lazy<Regex> =
@@ -138,13 +133,6 @@ mod tests {
     fn test_validate_editions_empty() {
         let result = validate_editions("");
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_escape_sql_string() {
-        assert_eq!(escape_sql_string("test"), "test");
-        assert_eq!(escape_sql_string("test'quote"), "test''quote");
-        assert_eq!(escape_sql_string("test\\slash"), "test\\\\slash");
     }
 
     #[test]

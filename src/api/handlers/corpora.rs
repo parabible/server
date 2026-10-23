@@ -26,7 +26,7 @@ pub struct CorporaParams {
     responses(
         (status = 200, description = "List of corpora with their books", body = CorporaResponse),
         (status = 400, description = "Invalid editions", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Metadata"
 )]

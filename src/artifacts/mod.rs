@@ -1,6 +1,6 @@
 //! Read-only, mmap-backed serving artifacts produced by `data3/compile`.
 //!
-//! Loaded once at startup when `ARTIFACT_DIR` is set. Nothing here allocates per
+//! Loaded once at startup from `ARTIFACT_DIR`. Nothing here allocates per
 //! request: lookups are hash probes into small tables plus slices of mmap'd
 //! arrays, so reference resolution costs microseconds rather than round trips.
 

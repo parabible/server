@@ -1,9 +1,11 @@
 //! Word families: derivation edges between identity keys, from `families.tsv`,
-//! and dictionary relations (synonyms, antonyms) from `relations.tsv`.
+//! dictionary relations (synonyms, antonyms) from `relations.tsv`, and the
+//! keys the pipeline merged spellings into, from `aliases.tsv`.
 //!
 //! One line per edge: `language \t key \t base_key \t relation \t source` for
 //! families, `language \t key \t other_key \t relation \t domain \t source`
-//! for relations, both written by `data3/compile/src/families.rs`. Small
+//! for relations, `language \t alias \t key` for aliases, all written by
+//! `data3/compile/src/families.rs`. Small
 //! enough to hold as maps; an absent file means the artifacts predate it and
 //! is not an error.
 
@@ -37,6 +39,9 @@ pub struct FamiliesIndex {
     derives_from: HashMap<String, Vec<Edge>>,
     derived_by: HashMap<String, Vec<Edge>>,
     related: HashMap<String, Vec<Relation>>,
+    /// A spelling's own key -> the key it was merged into (ευαγγελιζομαι ->
+    /// ευαγγελιζω), so a citation form no token carries still names its word.
+    aliases: HashMap<String, String>,
     edges: usize,
 }
 
@@ -55,6 +60,15 @@ fn read_optional(path: &Path) -> Result<Option<String>, AppError> {
 impl FamiliesIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
         let mut index = Self::default();
+        if let Some(text) = read_optional(&dir.join("aliases.tsv"))? {
+            for line in text.lines() {
+                let mut parts = line.split('\t');
+                // language, alias, key
+                if let (Some(_language), Some(alias), Some(key)) = (parts.next(), parts.next(), parts.next()) {
+                    index.aliases.insert(alias.to_string(), key.to_string());
+                }
+            }
+        }
         if let Some(text) = read_optional(&dir.join("relations.tsv"))? {
             for line in text.lines() {
                 let mut parts = line.split('\t');
@@ -116,6 +130,11 @@ impl FamiliesIndex {
     /// What is derived from this word.
     pub fn derivatives(&self, key: &str) -> &[Edge] {
         self.derived_by.get(key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The key a spelling's own key was merged into, if it was.
+    pub fn alias(&self, key: &str) -> Option<&str> {
+        self.aliases.get(key).map(String::as_str)
     }
 
     /// Words a dictionary lists as synonyms or antonyms of this word's senses.

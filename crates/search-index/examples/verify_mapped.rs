@@ -1,9 +1,8 @@
 //! Check the mapped store's primitives against the compiled artifacts.
 //!
 //! Everything asserted here is cross-checked between two independent artifact
-//! files, so a compiler bug that touched only one of them shows up. The
-//! end-to-end check that the mapped index answers queries identically to the
-//! database-backed one is the server differential, not this.
+//! files, so a compiler bug that touched only one of them shows up. Query
+//! semantics are covered by the crate's tests and by `verify_search_rows`.
 //!
 //! Usage: cargo run --release --example verify_mapped -- <artifact-dir>
 

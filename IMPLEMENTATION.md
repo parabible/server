@@ -1,5 +1,13 @@
 # Parabible API Server - Implementation Plan
 
+> **Historical for Phases 1–5.** The server no longer uses ClickHouse: everything
+> is served from the artifacts `data3` compiles (`ARTIFACT_DIR`), and the
+> `clickhouse` crate, `DbClient`, `CLICKHOUSE_*` settings and SQL shown in the
+> early phases are gone. Those phases record how the server was first built; for
+> how it works now see [DESIGN.md](DESIGN.md). Phases 6 and 7 and the route
+> summary describe current behaviour, though their implementation reads the
+> artifacts rather than the tables named.
+
 ## Overview
 
 This document provides a detailed, step-by-step implementation plan for the Parabible API server. The implementation is divided into 5 phases, each building on the previous.

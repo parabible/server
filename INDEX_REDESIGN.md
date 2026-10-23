@@ -1,7 +1,10 @@
 # Index Redesign — Findings and Recommended Changes
 
-Status: proposal, based on measured prototypes. Nothing in this document has been
-applied to the server.
+Status: **implemented.** The server now serves only from the compiled artifacts
+and contains no ClickHouse code (October 2026); see [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
+§9c and [DESIGN.md](DESIGN.md) §3. This document is kept as the record of the
+measurements and designs behind that change, which were taken against the
+ClickHouse deployment of the time.
 
 All timings were measured on this machine against the live `parabible` ClickHouse
 database (1,252,957 tokens). Every prototype figure was taken on **ext4/NVMe**, not

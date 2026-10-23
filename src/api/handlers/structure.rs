@@ -33,7 +33,7 @@ pub struct StructureParams {
     responses(
         (status = 200, description = "Chapter structure per book", body = StructureResponse),
         (status = 400, description = "Invalid editions", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Metadata"
 )]

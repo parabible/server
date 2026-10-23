@@ -22,7 +22,7 @@ pub struct ResourceParams {
     ),
     responses(
         (status = 200, description = "List of resources", body = ResourcesResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Metadata"
 )]
@@ -62,7 +62,7 @@ pub async fn get_resources(
     responses(
         (status = 200, description = "Detailed resource metadata", body = Resource),
         (status = 404, description = "Resource not found", body = crate::error::ErrorResponse),
-        (status = 500, description = "Database error", body = crate::error::ErrorResponse)
+        (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Metadata"
 )]

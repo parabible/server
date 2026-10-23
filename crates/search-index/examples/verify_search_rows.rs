@@ -50,7 +50,7 @@ struct ExpectedRow {
 }
 
 fn verify(index: &SearchIndex, query: &SearchQuery, label: &str) {
-    let mapped = index.mapped().unwrap();
+    let mapped = index.mapped();
     let edition_tokens = index.tokens_of_editions(&query.editions);
     let range_tokens = query.range.as_ref().map(|range| index.token_mask(range));
     let terms: Vec<_> = query
@@ -170,7 +170,7 @@ fn main() {
     let index = SearchIndex::from_artifacts(MappedIndex::open(Path::new(&dir)).unwrap());
     let bhsa = index.edition_id("bible.bhsa").unwrap();
     let greek = index.edition_id("bible.sblgnt").unwrap();
-    let all: Vec<_> = (1..index.mapped().unwrap().edition_count())
+    let all: Vec<_> = (1..index.mapped().edition_count())
         .map(|id| EditionId::from_raw(id as u16))
         .collect();
     let mut inverted = term(&[("lexeme", "אֱלֹהִים")]);

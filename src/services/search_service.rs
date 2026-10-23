@@ -2,37 +2,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::Deserialize;
-
 use std::path::Path;
 
 use crate::artifacts::surfaces::fold_surface;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
-use crate::db::client::DbClient;
-use crate::db::models::{EditionSlugRow, TraditionOrderingRow};
 use crate::error::AppError;
 use crate::models::reference::{RangeClause as ParsedRangeClause, RangeFilter, ReferenceSelector};
 use crate::models::search::{PartnerSpec, SearchScope, SearchTerm};
 use parabible_search_index::mapped::MappedIndex;
 use parabible_search_index::{
-    EditionId, Partners, RangeClause, RangeReferenceRecord, ScopeKind, SearchIndex,
-    SearchIndexBuilder, SearchQuery, SearchTerm as IndexSearchTerm, TextUnitMask, TokenKey,
-    TokenMask, TokenRecord,
+    EditionId, Partners, RangeClause, ScopeKind, SearchIndex, SearchQuery,
+    SearchTerm as IndexSearchTerm, TextUnitMask, TokenKey, TokenMask,
 };
 use roaring::RoaringBitmap;
 use tokio::sync::OnceCell;
-
-const TOKEN_FEATURES: [(&str, &str); 8] = [
-    ("part_of_speech", "part_of_speech"),
-    ("lexeme", "lexeme"),
-    ("lexeme_normalized", "lexeme_normalized"),
-    ("number", "number"),
-    ("gender", "gender"),
-    ("person", "person"),
-    ("case", "case_"),
-    ("stem", "stem"),
-];
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -54,29 +38,13 @@ pub struct SearchHit {
 }
 
 pub struct SearchService {
-    db: DbClient,
     index: OnceCell<Arc<SearchIndex>>,
-    artifacts: Option<Arc<Artifacts>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RangeIndexRow {
-    textual_edition_slug: String,
-    order_tradition_slug: String,
-    text_unit_slug: String,
-    corpus: String,
-    verse_id: u64,
-    verse_reference: Vec<String>,
+    artifacts: Arc<Artifacts>,
 }
 
 impl SearchService {
-    pub fn new(db: DbClient) -> Self {
-        Self::with_artifacts(db, None)
-    }
-
-    pub fn with_artifacts(db: DbClient, artifacts: Option<Arc<Artifacts>>) -> Self {
+    pub fn new(artifacts: Arc<Artifacts>) -> Self {
         Self {
-            db,
             index: OnceCell::new(),
             artifacts,
         }
@@ -113,7 +81,7 @@ impl SearchService {
             return Ok((Vec::new(), 0));
         }
 
-        let terms = index_terms(&index, self.artifacts.as_ref(), terms, &search_editions)?;
+        let terms = index_terms(&index, &self.artifacts, terms, &search_editions)?;
         let query = SearchQuery {
             scope: scope.into(),
             editions: search_editions,
@@ -190,10 +158,7 @@ impl SearchService {
             .map(index_range_clause)
             .collect::<Result<Vec<_>, _>>()?;
 
-        let artifacts = self
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| AppError::Internal("range search needs artifacts".into()))?;
+        let artifacts = &self.artifacts;
         let spines: Vec<(&str, &str)> = editions
             .iter()
             .map(|edition| {
@@ -206,36 +171,19 @@ impl SearchService {
 
         // Resolution belongs to the spine, which already answers exactly this
         // for /v1/text; the search index only has to turn slugs into a mask.
-        // Editions the spine does not know fall back to the index's own
-        // partitions below, and the two masks are unioned.
-        let mut mask = TextUnitMask::default();
-        let mut unspined: Vec<(&str, &str)> = spines.clone();
-        if let Some(spine) = self.artifacts.as_ref().map(|a| &a.range) {
-            let (spined, rest): (Vec<_>, Vec<_>) = spines
-                .iter()
-                .copied()
-                .partition(|(edition, tradition)| spine.has_spine(edition, tradition));
-            unspined = rest;
-            if !spined.is_empty() {
-                let ids = spine.slug_ids_for_clauses_in(&spined, &clauses);
-                // Both sides index the same slugs.txt, so a mapped index takes
-                // the ids as they are. A database-built index numbers text units
-                // its own way and has to go through the slug.
-                mask = if index.is_mapped() {
-                    index.text_unit_mask_from_ids(&ids)
-                } else {
-                    let slugs: Vec<&str> = ids.iter().filter_map(|id| spine.slug_at(*id)).collect();
-                    index.text_unit_mask(slugs)
-                };
-            }
+        // An edition without a spine in its tradition has nothing in range.
+        let spine = &artifacts.range;
+        let spined: Vec<(&str, &str)> = spines
+            .into_iter()
+            .filter(|(edition, tradition)| spine.has_spine(edition, tradition))
+            .collect();
+        if spined.is_empty() {
+            return Ok(TextUnitMask::default());
         }
-
-        for (edition, tradition) in unspined {
-            if let Some(edition_id) = index.edition_id(edition) {
-                mask.union_with(index.range_mask(edition_id, tradition, &clauses));
-            }
-        }
-        Ok(mask)
+        let ids = spine.slug_ids_for_clauses_in(&spined, &clauses);
+        // Both sides index the same slugs.txt, so the mapped index takes the
+        // ids as they are.
+        Ok(index.text_unit_mask_from_ids(&ids))
     }
 
     pub async fn index(&self) -> Result<Arc<SearchIndex>, AppError> {
@@ -247,161 +195,14 @@ impl SearchService {
 
     async fn build_index(&self) -> Result<SearchIndex, AppError> {
         let started = Instant::now();
-
-        // Mapping the artifacts replaces the whole load below: no export, no
-        // parse, no heap-resident postings.
-        if let Some(dir) = CONFIG.artifact_dir.as_deref() {
-            let index = MappedIndex::open(Path::new(dir))
-                .map_err(|err| AppError::Internal(format!("opening search artifacts: {err}")))?;
-            tracing::info!(
-                tokens = index.token_count(),
-                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-                "Mapped search index"
-            );
-            return Ok(SearchIndex::from_artifacts(index));
-        }
-
-        let mut builder = SearchIndexBuilder::new();
-
-        let editions: Vec<EditionSlugRow> = self
-            .db
-            .query_fetch_all("SELECT edition_slug FROM textual_editions ORDER BY edition_slug")
-            .await?;
-        for row in editions {
-            builder.add_edition(&row.edition_slug);
-        }
-
-        let ordering: Vec<TraditionOrderingRow> = self
-            .db
-            .query_fetch_all(
-                "SELECT text_unit_slug, corpus, position_in_default, position_in_bhs, position_in_lxx \
-                 FROM tradition_ordering_index \
-                 ORDER BY text_unit_slug",
-            )
-            .await?;
-        for row in ordering {
-            builder.add_text_unit(
-                &row.text_unit_slug,
-                &row.corpus,
-                row.position_in_default.unwrap_or(0),
-                row.position_in_bhs.unwrap_or(0),
-                row.position_in_lxx.unwrap_or(0),
-            );
-        }
-
-        let range_rows = self.load_range_references(&mut builder).await?;
-        let token_rows = self.load_tokens(&mut builder).await?;
-        let index = builder.finish();
+        let index = MappedIndex::open(Path::new(&CONFIG.artifact_dir))
+            .map_err(|err| AppError::Internal(format!("opening search artifacts: {err}")))?;
         tracing::info!(
-            token_rows,
-            range_rows,
+            tokens = index.token_count(),
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-            "Built bitmap search index"
+            "Mapped search index"
         );
-
-        Ok(index)
-    }
-
-    async fn load_tokens(&self, builder: &mut SearchIndexBuilder) -> Result<usize, AppError> {
-        let select_features = TOKEN_FEATURES
-            .iter()
-            .map(|(_, column)| *column)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT token_uuid, textual_edition_slug, token_id, text_unit_slug, \
-                    verse_id, sentence_node_id, clause_node_id, phrase_node_id, {select_features} \
-             FROM tokens \
-             ORDER BY token_uuid"
-        );
-
-        let bytes = self.db.query_fetch_bytes(&sql, "TabSeparatedRaw").await?;
-        let text = String::from_utf8(bytes).map_err(|err| {
-            AppError::Internal(format!("Search index token export was not UTF-8: {err}"))
-        })?;
-
-        let mut rows = 0usize;
-        for line in text.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let cols = line.split('\t').collect::<Vec<_>>();
-            if cols.len() != 8 + TOKEN_FEATURES.len() {
-                return Err(AppError::Internal(format!(
-                    "Search index token export returned {} columns; expected {}",
-                    cols.len(),
-                    8 + TOKEN_FEATURES.len()
-                )));
-            }
-
-            let features = TOKEN_FEATURES
-                .iter()
-                .enumerate()
-                .map(|(offset, (feature_key, _))| (*feature_key, cols[8 + offset]))
-                .collect::<Vec<_>>();
-
-            builder
-                .add_token(TokenRecord {
-                    token_uuid: parse_u32(cols[0], "token_uuid")?,
-                    edition_slug: cols[1],
-                    token_id: parse_u32(cols[2], "token_id")?,
-                    text_unit_slug: cols[3],
-                    verse_id: parse_u64(cols[4], "verse_id")?,
-                    sentence_id: parse_u64(cols[5], "sentence_node_id")?,
-                    clause_id: parse_u64(cols[6], "clause_node_id")?,
-                    phrase_id: parse_u64(cols[7], "phrase_node_id")?,
-                    features,
-                })
-                .map_err(|err| AppError::Internal(err.to_string()))?;
-            rows += 1;
-        }
-
-        Ok(rows)
-    }
-
-    async fn load_range_references(
-        &self,
-        builder: &mut SearchIndexBuilder,
-    ) -> Result<usize, AppError> {
-        let sql = r#"
-            SELECT
-                textual_edition_slug,
-                order_tradition_slug,
-                text_unit_slug,
-                corpus,
-                verse_id,
-                verse_reference
-            FROM ref_text_unit_lookup
-            ORDER BY textual_edition_slug, order_tradition_slug, verse_id, text_unit_slug
-        "#;
-
-        let bytes = self.db.query_fetch_bytes(sql, "JSONEachRow").await?;
-        let text = String::from_utf8(bytes).map_err(|err| {
-            AppError::Internal(format!(
-                "Search index range-reference export was not UTF-8: {err}"
-            ))
-        })?;
-
-        let mut row_count = 0usize;
-        for line in text.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let row: RangeIndexRow = serde_json::from_str(line).map_err(|err| {
-                AppError::Internal(format!("Search index range-reference export failed: {err}"))
-            })?;
-            builder.add_range_reference(RangeReferenceRecord {
-                edition_slug: &row.textual_edition_slug,
-                order_tradition_slug: &row.order_tradition_slug,
-                text_unit_slug: &row.text_unit_slug,
-                corpus: &row.corpus,
-                verse_id: row.verse_id,
-                verse_reference: row.verse_reference.iter().map(String::as_str).collect(),
-            });
-            row_count += 1;
-        }
-
-        Ok(row_count)
+        Ok(SearchIndex::from_artifacts(index))
     }
 }
 
@@ -430,7 +231,7 @@ impl From<SearchScope> for ScopeKind {
 /// and every later stage unchanged.
 fn index_terms(
     index: &Arc<SearchIndex>,
-    artifacts: Option<&Arc<Artifacts>>,
+    artifacts: &Arc<Artifacts>,
     terms: Vec<SearchTerm>,
     editions: &[EditionId],
 ) -> Result<Vec<IndexSearchTerm>, AppError> {
@@ -445,11 +246,6 @@ fn index_terms(
         let mask = if surface.is_none() && term.aligned.is_none() && term.unaligned.is_none() {
             None
         } else {
-            let artifacts = artifacts.ok_or_else(|| {
-                AppError::BadRequest(
-                    "Surface forms (t.N.features.surface) and alignment predicates (t.N.aligned) need the artifact index".into(),
-                )
-            })?;
             Some(term_mask(
                 index,
                 artifacts,
@@ -842,18 +638,6 @@ fn format_token_keys(index: &SearchIndex, keys: &[TokenKey]) -> Result<Vec<Strin
         .collect()
 }
 
-fn parse_u32(value: &str, name: &str) -> Result<u32, AppError> {
-    value
-        .parse::<u32>()
-        .map_err(|err| AppError::Internal(format!("Invalid {name} in token export: {err}")))
-}
-
-fn parse_u64(value: &str, name: &str) -> Result<u64, AppError> {
-    value
-        .parse::<u64>()
-        .map_err(|err| AppError::Internal(format!("Invalid {name} in token export: {err}")))
-}
-
 /// Against the compiled artifacts, when a build sits beside this checkout
 /// (`../data3/build/artifacts`) or `PB3_ARTIFACT_DIR` names one; without them
 /// these tests pass vacuously. They hold the search predicate to the profile:
@@ -915,7 +699,7 @@ mod alignment_tests {
         range: Option<TextUnitMask>,
         terms: Vec<SearchTerm>,
     ) -> (Vec<u64>, parabible_search_index::SearchOutput) {
-        let terms = index_terms(index, Some(artifacts), terms, editions).unwrap();
+        let terms = index_terms(index, artifacts, terms, editions).unwrap();
         let masked: Vec<u64> = terms
             .iter()
             .map(|t| t.mask.as_ref().map_or(0, |m| m.tokens.len()))
@@ -935,8 +719,7 @@ mod alignment_tests {
     #[tokio::test]
     async fn grouped_search_hydrates_both_genesis_41_32_phrases() {
         let Some((artifacts, index)) = open() else { return };
-        let db = DbClient::new();
-        let search = SearchService::with_artifacts(db.clone(), Some(artifacts.clone()));
+        let search = SearchService::new(artifacts.clone());
         assert!(search.index.set(index.clone()).is_ok());
         let editions = vec!["bible.net".to_string(), "bible.bhsa".to_string()];
         let terms = vec![
@@ -958,7 +741,7 @@ mod alignment_tests {
         assert_eq!(total, 1);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].hot_token_keys.len(), 4);
-        let text = crate::services::TextService::with_artifacts(db, Some(artifacts));
+        let text = crate::services::TextService::new(artifacts);
         let rows = text
             .build_search_result_rows(&editions, "bible.net", &hits)
             .await
@@ -984,7 +767,7 @@ mod alignment_tests {
     #[tokio::test]
     async fn an_equivalents_row_is_one_search() {
         let Some((artifacts, index)) = open() else { return };
-        let lexemes = LexemeService::with_artifacts(Some(artifacts.clone()));
+        let lexemes = LexemeService::new(artifacts.clone());
         let population = lexemes
             .resolve_population(index.clone(), "hbo", Some(&["bible.bhsa".to_string()]))
             .await
@@ -1041,7 +824,7 @@ mod alignment_tests {
     #[tokio::test]
     async fn a_renderings_row_and_a_form_are_one_search_each() {
         let Some((artifacts, index)) = open() else { return };
-        let lexemes = LexemeService::with_artifacts(Some(artifacts.clone()));
+        let lexemes = LexemeService::new(artifacts.clone());
         let population = lexemes
             .resolve_population(index.clone(), "hbo", Some(&["bible.bhsa".to_string()]))
             .await
@@ -1171,7 +954,7 @@ mod alignment_tests {
     #[ignore]
     fn explain_renderings() {
         let Some((artifacts, index)) = open() else { return };
-        let mapped = index.mapped().unwrap();
+        let mapped = index.mapped();
         for (lexeme, edition) in [("ευαγγελιον", "bible.net"), ("ευαγγελιον", "bible.bsb"), ("ευαγγελιον", "bible.hausa"), ("שׁלח", "bible.net")] {
             let Some(occ) = index.feature_tokens("lexeme_normalized", lexeme) else { continue };
             println!("== {lexeme} in {edition}: {} occurrences", occ.len());
@@ -1204,7 +987,7 @@ mod alignment_tests {
     #[test]
     fn a_partner_in_the_next_verse_is_found_and_shown() {
         let Some((artifacts, index)) = open() else { return };
-        let mapped = index.mapped().unwrap();
+        let mapped = index.mapped();
         let Some(bsb) = index.edition_id("bible.bsb") else { return };
         // A translation's word whose original sits in another text unit: the
         // edge a join through a shared scope would lose.
