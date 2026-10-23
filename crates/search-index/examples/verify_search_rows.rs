@@ -260,6 +260,7 @@ fn main() {
                 range,
                 page: 0,
                 page_size: 100,
+                corpus_order: None,
             },
             label,
         );

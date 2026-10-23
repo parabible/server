@@ -115,6 +115,62 @@ pub struct SearchQuery {
     pub range: Option<TextUnitMask>,
     pub page: u32,
     pub page_size: u32,
+    /// The order corpora's hits come in; `None` is the reading order
+    /// (`CorpusOrder::READING`).
+    pub corpus_order: Option<CorpusOrder>,
+}
+
+/// The order hits come in corpus by corpus, over the corpus ranks the
+/// artifacts carry (data3's fixtures/corpora.json: ot 0, nt 1, dc 2, af 3,
+/// philo 4, josephus 5). The ranks named come first, in the order named;
+/// every other follows by rank. No two corpora ever share a place, so one
+/// corpus's hits are never interleaved with another's however their passage
+/// positions run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusOrder {
+    place: [u8; 256],
+}
+
+impl CorpusOrder {
+    /// The canon in the Septuagint's sequence (the deuterocanon before the
+    /// New Testament), then the Apostolic Fathers, then Philo and Josephus.
+    pub const READING: CorpusOrder = CorpusOrder::new(&[0, 2, 1, 3]);
+
+    pub const fn new(first: &[u8]) -> Self {
+        let mut place = [u8::MAX; 256];
+        let mut taken = [false; 256];
+        let mut next: u8 = 0;
+        let mut i = 0;
+        while i < first.len() {
+            let rank = first[i] as usize;
+            if !taken[rank] {
+                taken[rank] = true;
+                place[rank] = next;
+                next = next.saturating_add(1);
+            }
+            i += 1;
+        }
+        let mut rank = 0;
+        while rank < 256 {
+            if !taken[rank] {
+                place[rank] = next;
+                next = next.saturating_add(1);
+            }
+            rank += 1;
+        }
+        Self { place }
+    }
+
+    /// Where a corpus (by its artifact rank) comes; lower is earlier.
+    pub fn place_of(&self, corpus_rank: u8) -> u8 {
+        self.place[corpus_rank as usize]
+    }
+}
+
+impl Default for CorpusOrder {
+    fn default() -> Self {
+        Self::READING
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -256,18 +312,10 @@ impl SearchIndex {
     fn text_unit_meta_of(&self, id: TextUnitId) -> TextUnitMeta {
         let meta = self.mapped.slug_meta(id);
         TextUnitMeta {
-            // The artifacts rank corpora the way the ingest does
-            // (ot, nt, dc, af); hits are ordered the way this crate does
-            // (ot, dc, nt, af), which puts the deuterocanon before the
-            // New Testament. Translate rather than pick a winner, so the
-            // artifact stays consistent with the spine.
-            corpus_rank: match meta.corpus_rank {
-                0 => 1, // ot
-                1 => 3, // nt
-                2 => 2, // dc
-                3 => 4, // af
-                _ => 5,
-            },
+            // The registry's rank (ot, nt, dc, af, philo, josephus); hits
+            // are put in order by a query's `CorpusOrder`, which is free to
+            // differ from it without the artifacts changing.
+            corpus_rank: meta.corpus_rank,
             position_default: meta.position_default,
             position_bhs: meta.position_bhs,
             position_lxx: meta.position_lxx,
@@ -840,7 +888,7 @@ impl SearchIndex {
                 let meta = self.text_unit_meta_of(text_unit);
                 SelectedHit {
                     sort_key: HitSortKey {
-                        corpus_rank: meta.corpus_rank,
+                        corpus_rank: corpus_order(query).place_of(meta.corpus_rank),
                         sort_pos: self.sort_position(text_unit, query.primary_edition),
                         edition_rank: 0,
                         scope_id: text_unit_id,
@@ -880,6 +928,7 @@ impl SearchIndex {
                 .unwrap_or(usize::MAX);
             let sort_key = self.hit_sort_key(
                 &text_units,
+                corpus_order(query),
                 query.primary_edition,
                 edition_rank,
                 self.scope_raw_id(query.scope, scope_id),
@@ -985,15 +1034,16 @@ impl SearchIndex {
     fn hit_sort_key(
         &self,
         text_units: &[TextUnitId],
+        order: &CorpusOrder,
         primary_edition: EditionId,
         edition_rank: usize,
         scope_id: u32,
     ) -> HitSortKey {
         let corpus_rank = text_units
             .iter()
-            .map(|text_unit| self.text_unit_meta_of(*text_unit).corpus_rank)
+            .map(|text_unit| order.place_of(self.text_unit_meta_of(*text_unit).corpus_rank))
             .min()
-            .unwrap_or(5);
+            .unwrap_or(u8::MAX);
         let sort_pos = text_units
             .iter()
             .map(|text_unit| self.sort_position(*text_unit, primary_edition))
@@ -1150,6 +1200,10 @@ fn term_signature(term: &SearchTerm) -> String {
     out
 }
 
+fn corpus_order(query: &SearchQuery) -> &CorpusOrder {
+    query.corpus_order.as_ref().unwrap_or(&CorpusOrder::READING)
+}
+
 fn take_page(hits: &mut Vec<SelectedHit>, page: u32, page_size: u32) -> Vec<SelectedHit> {
     let offset = page as usize * page_size as usize;
     if offset >= hits.len() {
@@ -1256,6 +1310,7 @@ mod tests {
             range: None,
             page: 0,
             page_size: 10,
+            corpus_order: None,
         }
     }
 
@@ -1317,6 +1372,7 @@ mod tests {
             range: None,
             page: 0,
             page_size: 10,
+            corpus_order: None,
         });
 
         assert_eq!(output.total, 1);
@@ -1336,6 +1392,7 @@ mod tests {
             range: None,
             page: 0,
             page_size: 10,
+            corpus_order: None,
         });
 
         assert_eq!(output.total, 0);
@@ -1355,6 +1412,7 @@ mod tests {
             range: None,
             page: 0,
             page_size: 10,
+            corpus_order: None,
         });
 
         assert_eq!(output.total, 1);
@@ -1374,6 +1432,7 @@ mod tests {
             range: Some(range),
             page: 0,
             page_size: 10,
+            corpus_order: None,
         });
 
         assert_eq!(output.total, 1);
@@ -1780,4 +1839,53 @@ mod tests {
         );
         assert_eq!(output.hits[0].text_units.len(), 2);
     }
+
+    /// Units in several corpora whose passage positions interleave, as Philo's
+    /// and Josephus's do; each holds one verb.
+    fn corpora_index() -> (SearchIndex, EditionId) {
+        let mut builder = Fixture::new();
+        let edition = builder.add_edition("bible.test");
+        let units = [("josephus.1", "josephus", 1), ("philo.2", "philo", 2), ("josephus.3", "josephus", 3), ("nt.4", "nt", 4), ("philo.5", "philo", 5), ("dc.6", "dc", 6), ("ot.7", "ot", 7)];
+        for (i, (slug, corpus, position)) in units.iter().enumerate() {
+            builder.add_text_unit(slug, corpus, *position, 0, 0);
+            let n = i as u32 + 1;
+            builder.add_token(TokenRecord {
+                token_uuid: n,
+                edition_slug: "bible.test",
+                token_id: n,
+                text_unit_slug: slug,
+                verse_id: 100 + u64::from(n),
+                sentence_id: 200 + u64::from(n),
+                clause_id: 300 + u64::from(n),
+                phrase_id: 400 + u64::from(n),
+                features: vec![("part_of_speech", "verb")],
+            });
+        }
+        (builder.finish(), edition)
+    }
+
+    fn unit_order(index: &SearchIndex, output: &SearchOutput) -> Vec<String> {
+        output.hits.iter().map(|hit| index.text_unit_slug(hit.text_units[0]).unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn hits_come_corpus_by_corpus_in_reading_order() {
+        let (index, edition) = corpora_index();
+        for scope in [ScopeKind::Verse, ScopeKind::Parallel] {
+            let output = index.search(&query(scope, edition, vec![term(&[("part_of_speech", "verb")])]));
+            assert_eq!(unit_order(&index, &output), ["ot.7", "dc.6", "nt.4", "philo.2", "philo.5", "josephus.1", "josephus.3"], "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn a_query_can_put_corpora_in_another_order() {
+        let (index, edition) = corpora_index();
+        let output = index.search(&SearchQuery {
+            corpus_order: Some(CorpusOrder::new(&[5, 0])),
+            ..query(ScopeKind::Verse, edition, vec![term(&[("part_of_speech", "verb")])])
+        });
+        // Josephus, then the Old Testament, then the rest by rank: nt, dc, philo.
+        assert_eq!(unit_order(&index, &output), ["josephus.1", "josephus.3", "ot.7", "nt.4", "dc.6", "philo.2", "philo.5"]);
+    }
+
 }

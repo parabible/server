@@ -90,6 +90,8 @@ impl SearchService {
             range,
             page,
             page_size,
+            // The reading order (fixtures/corpora.json's canon, LXX sequence, then the rest by rank).
+            corpus_order: None,
         };
         let output = index.search(&query);
 
@@ -712,6 +714,7 @@ mod alignment_tests {
             range,
             page: 0,
             page_size: 20,
+            corpus_order: None,
         });
         (masked, output)
     }

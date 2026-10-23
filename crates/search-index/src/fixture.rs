@@ -239,7 +239,7 @@ impl Fixture {
         write_u32s(&dir.join("tok2local.u32"), &tok2local);
 
         // corpus_rank u8 | pad u8 x3 | default u32 | bhs u32 | lxx u32, per slug
-        // id, with corpora ranked as the registry does (ot, nt, dc, af).
+        // id, with corpora ranked as the registry does (ot, nt, dc, af, philo, josephus).
         let mut slugmeta = vec![0u8; self.slugs.values.len() * 16];
         for (id, (corpus, default, bhs, lxx)) in &self.slug_meta {
             let rec = &mut slugmeta[*id as usize * 16..*id as usize * 16 + 16];
@@ -248,7 +248,9 @@ impl Fixture {
                 "nt" => 1,
                 "dc" => 2,
                 "af" => 3,
-                _ => 4,
+                "philo" => 4,
+                "josephus" => 5,
+                _ => 255,
             };
             rec[4..8].copy_from_slice(&default.to_le_bytes());
             rec[8..12].copy_from_slice(&bhs.to_le_bytes());

@@ -37,6 +37,7 @@ fn main() {
         range: None,
         page: 0,
         page_size: 20,
+        corpus_order: None,
     };
     let started = Instant::now();
     let output = index.search(&query);

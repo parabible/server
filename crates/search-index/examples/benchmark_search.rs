@@ -171,6 +171,7 @@ fn main() {
                 range: None,
                 page: fields[1].parse().unwrap(),
                 page_size: fields[2].parse().unwrap(),
+                corpus_order: None,
             };
             let started = Instant::now();
             let output = black_box(index.search(black_box(&query)));
@@ -208,6 +209,7 @@ fn main() {
                 range: None,
                 page,
                 page_size,
+                corpus_order: None,
             };
             for _ in 0..5 {
                 black_box(index.search(&q));
