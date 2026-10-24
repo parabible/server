@@ -1713,6 +1713,7 @@ curl "http://localhost:3000/v1/lexemes/λόγος?witnesses=bible.rahlfs_lxx,bib
 | `GET /v1/editions/:slug/tokens/:id` | `tokens::get_token` | Get token data; `?include=lexicon` for entry refs |
 | `GET /v1/editions/:slug/notes/:id` | `notes::get_note` | Get footnote |
 | `GET /v1/search` | `search::search` | Multi-term search |
+| `GET /v1/features` | `features::get_features` | Features, values and scopes a search can use, per edition |
 | `GET /v1/lexemes/:lexeme` | `lexemes::get_lexeme_profile` | Usage profile of a lexeme across its language; `?range=`, `?witnesses=`, `?facet=`, `?window=` |
 | `GET /v1/lexicons` | `lexicon::get_lexicons` | List lexicon slugs |
 | `GET /v1/lexicons/:slug/entries/:id` | `lexicon::get_lexicon_entry` | Full entry with HTML |

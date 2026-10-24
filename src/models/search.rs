@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use utoipa::ToSchema;
 
@@ -33,7 +33,7 @@ pub struct SearchTerm {
 }
 
 /// The scope/granularity for search grouping
-#[derive(Debug, Clone, Copy, Deserialize, Default, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchScope {
     Phrase,

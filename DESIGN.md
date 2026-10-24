@@ -98,6 +98,7 @@ range rather than a stored posting list.
 | `/v1/editions/{slug}/tokens/{id}` | GET | Get full token data |
 | `/v1/editions/{slug}/notes/{id}` | GET | Get footnote content |
 | `/v1/search` | GET | Advanced multi-term search |
+| `/v1/features` | GET | What a search can ask of some editions: their features, values with counts, and scopes |
 | `/v1/lexemes/{lexeme}` | GET | Usage profile of a lexeme across the texts in its language: distribution, paradigm heatmaps, collocations |
 
 ### 4.2 Reference Format
@@ -165,6 +166,18 @@ t.{index}.unaligned.edition={slug,...}
 Example:
 ?t.0.features.part_of_speech=noun&t.0.features.case=nom&t.1.features.part_of_speech=verb&t.1.features.tense=aor
 ```
+
+Feature names and values are whatever the artifacts hold, so the API states
+them rather than its documentation: `/v1/features` reads them off the
+postings (`MappedIndex::vocabulary`, one pass, cached on first request) with
+per-edition counts and the scopes each edition has. A feature *name* the
+index lacks is refused (400, `UNKNOWN_FEATURE`); a *value* it lacks is an
+empty term, not an error, since many features are open-ended, and a scope an
+edition lacks is empty too, so this is where a client checks a query that
+finds nothing. The `/v1/search` description in the OpenAPI document
+(`/swagger-ui`) is the user-facing guide to the term grammar; every sample
+request in that document is run against the artifacts by
+`src/api/doc_examples.rs`, so a sample the data has outgrown fails a test.
 
 **Alignment predicates.** `aligned.*` restricts a term to occurrences aligned
 to a word like the one described: the `aligned.*` features hold of one partner

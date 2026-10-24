@@ -8,7 +8,7 @@ use crate::api::state::AppState;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, BookDistribution, BookStructure, ChapterDistribution, Collocate, Collocations,
-    CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
+    CorporaResponse, Corpus, CorpusCount, EditionVocabulary, FeatureVocabulary, FeaturesResponse, CountedValue, DomainSiblings, Edition, EditionContent,
     EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
     StructureNode, StructureResponse,
     LexemeProfileResponse, LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary,
@@ -38,6 +38,7 @@ use crate::models::search::SearchScope;
         handlers::lexemes::suggest_lexemes,
         handlers::notes::get_note,
         handlers::search::search,
+        handlers::features::get_features,
         handlers::lexicon::get_lexicons,
         handlers::lexicon::get_lexicon_entry,
         handlers::lexicon::get_lexicon_entries,
@@ -96,6 +97,9 @@ use crate::models::search::SearchScope;
         NoteResponse,
         SearchResponse,
         SearchScope,
+        FeaturesResponse,
+        EditionVocabulary,
+        FeatureVocabulary,
         // Lexicon
         LexiconsResponse,
         LexiconEntryRef,
@@ -143,6 +147,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Search
         .route("/v1/search", get(handlers::search::search))
         .route("/v1/preview.png", get(handlers::preview::preview))
+        .route("/v1/features", get(handlers::features::get_features))
         // Lexicon
         .route("/v1/lexemes", get(handlers::lexemes::suggest_lexemes))
         .route(

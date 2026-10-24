@@ -316,7 +316,7 @@ const GLOSS_SAMPLE: usize = 512;
 /// final letter put back to its ordinary shape. The stored base is already
 /// de-finalised (the pipeline's `normalize_hebrew` does it), so without this a
 /// reader typing אלהים -- which ends in a final mem -- would match nothing.
-fn suggest_form(s: &str) -> String {
+pub(crate) fn suggest_form(s: &str) -> String {
     stripped(s)
         .chars()
         .map(|c| match c {
@@ -1718,7 +1718,10 @@ impl<'a> Ctx<'a> {
         }
         let mut indices = Vec::new();
         for name in features {
-            let fi = self.docs.feature_index(name).ok_or_else(|| {
+            // `case` is what a search term and `/v1/features` call the
+            // `case_` column; take either.
+            let column = if name == "case" { "case_" } else { name.as_str() };
+            let fi = self.docs.feature_index(column).ok_or_else(|| {
                 AppError::BadRequest(format!("Unknown facet feature `{name}`"))
             })?;
             if matches!(name.as_str(), "lexeme" | "lexeme_normalized") {

@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::artifacts::surfaces::fold_surface;
 use crate::artifacts::Artifacts;
-use crate::config::CONFIG;
 use crate::error::AppError;
+use crate::models::domain::{CountedValue, EditionVocabulary, FeatureVocabulary, FeaturesResponse};
 use crate::models::reference::{RangeClause as ParsedRangeClause, RangeFilter, ReferenceSelector};
 use crate::models::search::{PartnerSpec, SearchScope, SearchTerm};
-use parabible_search_index::mapped::MappedIndex;
+use crate::services::lexeme_service::suggest_form;
+use parabible_search_index::mapped::{MappedIndex, Vocabulary};
 use parabible_search_index::{
     EditionId, Partners, RangeClause, ScopeKind, SearchIndex, SearchQuery,
     SearchTerm as IndexSearchTerm, TextUnitMask, TokenKey, TokenMask,
@@ -38,14 +39,30 @@ pub struct SearchHit {
 }
 
 pub struct SearchService {
+    artifact_dir: PathBuf,
     index: OnceCell<Arc<SearchIndex>>,
+    catalog: OnceCell<Arc<FeatureCatalog>>,
     artifacts: Arc<Artifacts>,
 }
 
+/// Features a term names that are resolved here rather than from postings.
+const TERM_EXTRA_FEATURES: &[&str] = &["surface"];
+/// The same for an aligned or unaligned partner, which may also name what the
+/// partners render together.
+const PARTNER_EXTRA_FEATURES: &[&str] = &["surface", "rendering", "rendering_group"];
+
+/// The index's vocabulary, with each value as a `prefix` is compared to it.
+struct FeatureCatalog {
+    vocabulary: Vocabulary,
+    folded: Vec<String>,
+}
+
 impl SearchService {
-    pub fn new(artifacts: Arc<Artifacts>) -> Self {
+    pub fn new(artifacts: Arc<Artifacts>, artifact_dir: &Path) -> Self {
         Self {
+            artifact_dir: artifact_dir.to_path_buf(),
             index: OnceCell::new(),
+            catalog: OnceCell::new(),
             artifacts,
         }
     }
@@ -195,9 +212,195 @@ impl SearchService {
             .cloned()
     }
 
+    /// Refuse a term that names a feature the index does not have. Without
+    /// this a misspelt name is an empty term and the search quietly finds
+    /// nothing. Values are not checked: an unknown value is a legitimate
+    /// question with no answer, and many features are open-ended.
+    pub async fn check_feature_names(&self, terms: &[SearchTerm]) -> Result<(), AppError> {
+        let index = self.index().await?;
+        let mapped = index.mapped();
+        let unknown = |key: &str, extra: &[&str]| -> Option<AppError> {
+            if mapped.has_feature(key) || extra.contains(&key) {
+                return None;
+            }
+            Some(AppError::UnknownFeature(format!(
+                "no feature named `{key}`. Words have {}, and `surface`; an aligned or \
+                 unaligned partner may also name `rendering` or `rendering_group`. \
+                 /v1/features lists them with their values",
+                mapped.feature_names().join(", ")
+            )))
+        };
+        for term in terms {
+            for key in term.features.keys() {
+                if let Some(err) = unknown(key, TERM_EXTRA_FEATURES) {
+                    return Err(err);
+                }
+            }
+            for spec in term.aligned.iter().chain(term.unaligned.iter()) {
+                for key in spec.features.keys() {
+                    if let Some(err) = unknown(key, PARTNER_EXTRA_FEATURES) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every feature value the index holds, per edition, with each value's
+    /// prefix-matching form: what `/v1/features` reports, read once.
+    async fn catalog(&self) -> Result<Arc<FeatureCatalog>, AppError> {
+        let index = self.index().await?;
+        self.catalog
+            .get_or_try_init(|| async move {
+                let started = Instant::now();
+                let catalog = tokio::task::spawn_blocking(move || {
+                    let vocabulary = index.mapped().vocabulary();
+                    let folded = vocabulary
+                        .postings
+                        .iter()
+                        .map(|(_, value)| suggest_form(value))
+                        .collect();
+                    FeatureCatalog { vocabulary, folded }
+                })
+                .await
+                .map_err(|err| AppError::Internal(format!("reading the vocabulary: {err}")))?;
+                tracing::info!(
+                    postings = catalog.vocabulary.postings.len(),
+                    elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "Read search vocabulary"
+                );
+                Ok(Arc::new(catalog))
+            })
+            .await
+            .cloned()
+    }
+
+    /// What a search can ask of these editions: the scopes each has, and each
+    /// feature with its values, most frequent first. `feature` keeps one
+    /// feature, `prefix` keeps the values beginning with it (ignoring case and
+    /// diacritics, as the lemma type-ahead does), and `limit` caps the values
+    /// listed per feature.
+    pub async fn features(
+        &self,
+        editions: &[String],
+        feature: Option<&str>,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<FeaturesResponse, AppError> {
+        let index = self.index().await?;
+        let catalog = self.catalog().await?;
+        let vocabulary = &catalog.vocabulary;
+        let mapped = index.mapped();
+
+        let wanted = match feature {
+            None => None,
+            Some(name) => {
+                let name = if name == "case_" { "case" } else { name };
+                match vocabulary.features.iter().position(|f| f == name) {
+                    Some(i) => Some(i),
+                    None => {
+                        return Err(AppError::NotFound(format!(
+                            "no feature named {name}; the index has {}",
+                            vocabulary.features.join(", ")
+                        )))
+                    }
+                }
+            }
+        };
+        let prefix = prefix.map(suggest_form);
+
+        // Counts summed over the editions, by posting, in a flat array: every
+        // posting an edition has is touched once, and only the postings
+        // touched are visited afterwards.
+        let mut summed = vec![0u32; vocabulary.postings.len()];
+        let mut touched: Vec<Vec<u32>> = vec![Vec::new(); vocabulary.features.len()];
+        let mut carriers: Vec<Vec<String>> = vec![Vec::new(); vocabulary.features.len()];
+        let mut described = Vec::with_capacity(editions.len());
+        for slug in editions {
+            let id = mapped.edition_id(slug);
+            let counts = id.map_or(&[][..], |id| vocabulary.counts(id));
+            let mut carried = vec![false; vocabulary.features.len()];
+            for &(posting, n) in counts {
+                let f = vocabulary.postings[posting as usize].0;
+                if wanted.is_some_and(|w| w != f) {
+                    continue;
+                }
+                carried[f] = true;
+                if prefix
+                    .as_deref()
+                    .is_some_and(|p| !catalog.folded[posting as usize].starts_with(p))
+                {
+                    continue;
+                }
+                let slot = &mut summed[posting as usize];
+                if *slot == 0 {
+                    touched[f].push(posting);
+                }
+                *slot += n;
+            }
+            for (f, carried) in carried.into_iter().enumerate() {
+                if carried {
+                    carriers[f].push(slug.clone());
+                }
+            }
+            described.push(EditionVocabulary {
+                edition: slug.clone(),
+                tokens: id.map_or(0, |id| mapped.edition_tokens(id).len() as u32),
+                scopes: id
+                    .map(|id| vocabulary.scopes(id).iter().copied().map(SearchScope::from).collect())
+                    .unwrap_or_default(),
+            });
+        }
+
+        let value = |posting: u32| vocabulary.postings[posting as usize].1.as_str();
+        let by_frequency = |a: &u32, b: &u32| {
+            summed[*b as usize]
+                .cmp(&summed[*a as usize])
+                .then_with(|| value(*a).cmp(value(*b)))
+        };
+        let features = touched
+            .into_iter()
+            .zip(carriers)
+            .enumerate()
+            .filter(|(_, (_, carriers))| !carriers.is_empty())
+            .map(|(f, (mut postings, carriers))| {
+                let tokens = postings.iter().map(|&p| summed[p as usize]).sum();
+                let distinct_values = postings.len() as u32;
+                // The top `limit` without sorting the rest: lemma and gloss
+                // features have tens of thousands of values.
+                if postings.len() > limit {
+                    if limit > 0 {
+                        postings.select_nth_unstable_by(limit - 1, by_frequency);
+                    }
+                    postings.truncate(limit);
+                }
+                postings.sort_unstable_by(by_frequency);
+                FeatureVocabulary {
+                    name: vocabulary.features[f].clone(),
+                    editions: carriers,
+                    tokens,
+                    distinct_values,
+                    values: postings
+                        .into_iter()
+                        .map(|p| CountedValue {
+                            value: value(p).to_string(),
+                            count: summed[p as usize],
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+
+        Ok(FeaturesResponse {
+            editions: described,
+            features,
+        })
+    }
+
     async fn build_index(&self) -> Result<SearchIndex, AppError> {
         let started = Instant::now();
-        let index = MappedIndex::open(Path::new(&CONFIG.artifact_dir))
+        let index = MappedIndex::open(&self.artifact_dir)
             .map_err(|err| AppError::Internal(format!("opening search artifacts: {err}")))?;
         tracing::info!(
             tokens = index.token_count(),
@@ -205,6 +408,18 @@ impl SearchService {
             "Mapped search index"
         );
         Ok(SearchIndex::from_artifacts(index))
+    }
+}
+
+impl From<ScopeKind> for SearchScope {
+    fn from(scope: ScopeKind) -> Self {
+        match scope {
+            ScopeKind::Phrase => SearchScope::Phrase,
+            ScopeKind::Clause => SearchScope::Clause,
+            ScopeKind::Sentence => SearchScope::Sentence,
+            ScopeKind::Verse => SearchScope::Verse,
+            ScopeKind::Parallel => SearchScope::Parallel,
+        }
     }
 }
 
@@ -722,7 +937,7 @@ mod alignment_tests {
     #[tokio::test]
     async fn grouped_search_hydrates_both_genesis_41_32_phrases() {
         let Some((artifacts, index)) = open() else { return };
-        let search = SearchService::new(artifacts.clone());
+        let search = SearchService::new(artifacts.clone(), &artifact_dir().unwrap());
         assert!(search.index.set(index.clone()).is_ok());
         let editions = vec!["bible.net".to_string(), "bible.bhsa".to_string()];
         let terms = vec![

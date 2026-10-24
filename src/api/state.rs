@@ -19,20 +19,28 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
+        Self::open(Path::new(&CONFIG.artifact_dir))
+    }
+
+    /// The state over one artifact directory, as `new` builds it from
+    /// `ARTIFACT_DIR`.
+    pub fn open(dir: &Path) -> Self {
         // Every endpoint reads the artifacts, so an unreadable directory is
         // fatal at startup rather than a stream of failed requests later.
-        let dir = CONFIG.artifact_dir.as_str();
-        let artifacts = match Artifacts::open(Path::new(dir)) {
+        let artifacts = match Artifacts::open(dir) {
             Ok(loaded) => {
                 tracing::info!(
-                    artifact_dir = dir,
+                    artifact_dir = %dir.display(),
                     schema_version = loaded.schema_version,
                     family_edges = loaded.families.edges(),
                     "Loaded serving artifacts"
                 );
                 Arc::new(loaded)
             }
-            Err(err) => panic!("the artifacts in ARTIFACT_DIR ({dir}) could not be loaded: {err}"),
+            Err(err) => panic!(
+                "the artifacts in ARTIFACT_DIR ({}) could not be loaded: {err}",
+                dir.display()
+            ),
         };
         // Rendering groups take about half a second to derive from the
         // alignment; do it now rather than on the first profile.
@@ -49,7 +57,7 @@ impl AppState {
 
         Self {
             text_service: TextService::new(artifacts.clone()),
-            search_service: SearchService::new(artifacts.clone()),
+            search_service: SearchService::new(artifacts.clone(), dir),
             lexicon_service: LexiconService::new(artifacts.clone()),
             lexeme_service: LexemeService::new(artifacts.clone()),
             edition_service: EditionService::new(artifacts.clone()),

@@ -494,6 +494,19 @@ impl MappedIndex {
         Some(to_roaring(&view))
     }
 
+    /// Whether the index has a feature by this name, as a query names it
+    /// (`case`, or the column name `case_`).
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.contains_key(crate::normalize_feature_key(name))
+    }
+
+    /// The features the index has, in dictionary order.
+    pub fn feature_names(&self) -> Vec<&str> {
+        let mut names: Vec<(&usize, &String)> = self.features.iter().map(|(n, i)| (i, n)).collect();
+        names.sort_unstable();
+        names.into_iter().map(|(_, n)| n.as_str()).collect()
+    }
+
     /// Tokens carrying a feature value. `None` distinguishes "no such value" --
     /// which makes the whole term empty -- from "value present but no tokens".
     pub fn feature_tokens(&self, feature: &str, value: &str) -> Option<RoaringBitmap> {
@@ -529,6 +542,101 @@ impl MappedIndex {
             }
         }
         Some(out)
+    }
+}
+
+/// What a search term can ask for, edition by edition: every feature value
+/// with postings and how many of an edition's tokens carry it, and the scopes
+/// an edition's tokens belong to. Read off the postings, so it is whatever the
+/// artifacts hold rather than a list someone has to keep up.
+pub struct Vocabulary {
+    /// Feature names by dictionary index, as a query names them (`case`).
+    pub features: Vec<String>,
+    /// (feature index, value) of each posting.
+    pub postings: Vec<(usize, String)>,
+    /// Edition id -> (posting, tokens of the edition carrying it). Postings
+    /// the edition has no tokens in are left out.
+    counts: Vec<Vec<(u32, u32)>>,
+    /// Edition id -> the scopes at least one of its tokens belongs to.
+    scopes: Vec<Vec<ScopeKind>>,
+}
+
+impl Vocabulary {
+    /// (posting, tokens carrying it) for each posting the edition has.
+    pub fn counts(&self, id: EditionId) -> &[(u32, u32)] {
+        self.counts.get(id.0 as usize).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn scopes(&self, id: EditionId) -> &[ScopeKind] {
+        self.scopes.get(id.0 as usize).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl MappedIndex {
+    /// One pass over the postings, a fraction of a second; callers cache it.
+    pub fn vocabulary(&self) -> Vocabulary {
+        let mut features = vec![String::new(); self.features.values().max().map_or(0, |i| i + 1)];
+        for (name, &index) in &self.features {
+            features[index] = name.clone();
+        }
+
+        // Edition ranges in token order, so a posting's [min, max] picks out the
+        // few editions worth asking: most values live in one language.
+        let mut ranges = self.edition_ranges.clone();
+        ranges.sort_unstable_by_key(|r| r.1);
+        let edition_count = ranges.iter().map(|r| r.0 .0 as usize + 1).max().unwrap_or(0);
+
+        let mut postings = Vec::new();
+        let mut counts = vec![Vec::new(); edition_count];
+        for (key, &(offset, len)) in &self.bitmap_idx {
+            let Some((feature, value)) = key.strip_prefix('f').and_then(|k| k.split_once(':')) else {
+                continue;
+            };
+            let Ok(feature) = feature.parse::<usize>() else {
+                continue;
+            };
+            if features.get(feature).is_none_or(String::is_empty) {
+                continue;
+            }
+            let Some(bytes) = self.bitmaps.get(offset..offset + len) else {
+                continue;
+            };
+            // Safety: as in `view`.
+            let view = unsafe { BitmapView::deserialize::<Frozen>(bytes) };
+            let (Some(min), Some(max)) = (view.minimum(), view.maximum()) else {
+                continue;
+            };
+            let posting = postings.len() as u32;
+            postings.push((feature, value.to_string()));
+            let first = ranges.partition_point(|r| r.2 <= min);
+            for &(id, lo, hi) in ranges[first..].iter().take_while(|r| r.1 <= max) {
+                let n = view.range_cardinality(lo..hi);
+                if n > 0 {
+                    counts[id.0 as usize].push((posting, n as u32));
+                }
+            }
+        }
+
+        let mut scopes = vec![Vec::new(); edition_count];
+        for &(id, lo, hi) in &ranges {
+            scopes[id.0 as usize] = [
+                ScopeKind::Phrase,
+                ScopeKind::Clause,
+                ScopeKind::Sentence,
+                ScopeKind::Verse,
+                ScopeKind::Parallel,
+            ]
+            .into_iter()
+            .filter(|&scope| (lo..hi).any(|uuid| self.token_scope(uuid, scope).is_some()))
+            .collect();
+        }
+
+        Vocabulary {
+            features,
+            postings,
+            counts,
+            scopes,
+        }
     }
 }
 

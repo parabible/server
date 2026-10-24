@@ -1359,6 +1359,53 @@ mod tests {
     }
 
     #[test]
+    fn vocabulary_counts_values_and_scopes_per_edition() {
+        let mut builder = Fixture::new();
+        let parsed = builder.add_edition("bible.parsed");
+        let plain = builder.add_edition("bible.plain");
+        builder.add_text_unit("org.test.1.1", "nt", 1, 0, 0);
+        let token = |uuid, edition_slug, syntax, features| TokenRecord {
+            token_uuid: uuid,
+            edition_slug,
+            token_id: uuid,
+            text_unit_slug: "org.test.1.1",
+            verse_id: 100 + uuid as u64,
+            sentence_id: syntax,
+            clause_id: syntax,
+            phrase_id: syntax,
+            features,
+        };
+        builder.add_token(token(1, "bible.parsed", 201, vec![("case_", "nom")]));
+        builder.add_token(token(2, "bible.parsed", 201, vec![("case_", "nom")]));
+        builder.add_token(token(3, "bible.plain", 0, vec![("case_", "nom"), ("number", "pl")]));
+        let vocabulary = builder.finish().mapped().vocabulary();
+
+        let named = |id| -> Vec<(String, String, u32)> {
+            let mut rows: Vec<_> = vocabulary
+                .counts(id)
+                .iter()
+                .map(|&(p, n)| {
+                    let (f, value) = &vocabulary.postings[p as usize];
+                    (vocabulary.features[*f].clone(), value.clone(), n)
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        // `case_` is reported as a query names it.
+        assert_eq!(named(parsed), vec![("case".into(), "nom".into(), 2)]);
+        assert_eq!(
+            named(plain),
+            vec![("case".into(), "nom".into(), 1), ("number".into(), "pl".into(), 1)]
+        );
+        assert_eq!(vocabulary.scopes(parsed).len(), 5);
+        assert_eq!(
+            vocabulary.scopes(plain),
+            &[ScopeKind::Verse, ScopeKind::Parallel]
+        );
+    }
+
+    #[test]
     fn finds_distinct_tokens_in_sentence_scope() {
         let (index, edition) = tiny_index();
         let output = index.search(&SearchQuery {

@@ -18,6 +18,10 @@ pub enum AppError {
     #[error("Invalid reference: {0}")]
     InvalidReference(String),
 
+    /// A search term names a feature the data does not have.
+    #[error("Unknown feature: {0}")]
+    UnknownFeature(String),
+
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -46,6 +50,10 @@ impl IntoResponse for AppError {
             AppError::InvalidReference(msg) => {
                 tracing::warn!(error_type = "invalid_reference", error = %msg, "Invalid reference");
                 (StatusCode::BAD_REQUEST, "INVALID_REFERENCE")
+            }
+            AppError::UnknownFeature(msg) => {
+                tracing::warn!(error_type = "unknown_feature", error = %msg, "Unknown feature");
+                (StatusCode::BAD_REQUEST, "UNKNOWN_FEATURE")
             }
         };
 

@@ -17,31 +17,46 @@ use crate::validation::{validate_edition_filter, validate_editions, validate_pag
 
 #[derive(Deserialize, IntoParams)]
 pub struct SearchParams {
+    /// Editions to show each result in, comma-separated (slugs from
+    /// `/v1/editions`). The first orders the results and gives their
+    /// references. Also the editions searched, unless `searchEditions` says
+    /// otherwise.
     #[param(example = "bible.sblgnt")]
     pub editions: String,
-    /// Editions to search in. Defaults to `editions`. `all` searches every
-    /// edition with word-level data; a comma-separated list searches exactly
-    /// those. `editions` still decides what is displayed and how results are
-    /// ordered. Undisplayed contributors are named in `hidden_match_editions`;
-    /// a row with only undisplayed matches has no displayed highlights.
-    #[param(example = "all")]
+    /// Editions to search in, when they differ from `editions`: a
+    /// comma-separated list, or `all` for every edition with word-level data.
+    /// A row whose matches all come from editions that are not displayed has
+    /// no highlights, and names them in `hidden_match_editions`.
+    #[param(example = "bible.sblgnt")]
     #[serde(default)]
     #[serde(rename = "searchEditions")]
     #[param(rename = "searchEditions")]
     pub search_editions: Option<String>,
+    /// Where to search, comma-separated: corpus ids and book codes from
+    /// `/v1/corpora` (`nt`, `ROM`), chapters (`ROM 3`) or passages
+    /// (`ROM 3:21-26`). Everywhere when omitted.
     #[param(example = "nt")]
     #[serde(default)]
     pub range: Option<String>,
+    /// The unit all the terms must fall within. `parallel` (the default) and
+    /// `verse` work in every edition; `phrase`, `clause` and `sentence` only
+    /// in editions with syntax data (see `/v1/features`), and find nothing
+    /// in the others.
     #[serde(default)]
     pub scope: SearchScope,
+    /// Page of results, from 0.
     #[serde(default)]
     pub page: u32,
+    /// Results per page, 1-100 (default 10).
     #[serde(default = "default_page_size")]
     #[serde(rename = "pageSize")]
     #[param(rename = "pageSize")]
     pub page_size: u32,
+    /// The search terms, each its own query parameter: `t.0.features.<name>=<value>`,
+    /// `t.1.features.<name>=<value>`, `t.1.inverted=true`, ... See the
+    /// description above for the full grammar. At least one is required.
     #[serde(flatten)]
-    #[param(inline)]
+    #[param(inline, rename = "terms", example = json!({"t.0.features.lexeme_base": "λογος"}))]
     pub other: HashMap<String, String>,
 }
 
@@ -49,29 +64,98 @@ fn default_page_size() -> u32 {
     10
 }
 
-/// Search for words across editions.
+/// Find passages where words with the features you describe occur together
 ///
-/// Terms are numbered: `t.0.features.<feature>=<value>` (several features
-/// hold of one word) and `t.0.inverted=true` (the unit must not contain such
-/// a word). A term may also require its word to be aligned to a word like
-/// another: `t.0.aligned.<feature>=<value>` describes the partner and
-/// `t.0.aligned.edition=<slug,...>` limits where it may come from (any
-/// aligned edition when omitted); `t.0.unaligned.*` is the same description
-/// negated. Two words are aligned when they share a coordinate, directly or
-/// through the original both render, so `t.0.features.lexeme_normalized=שׁמע`
-/// with `t.0.aligned.lexeme_normalized=ακουω` finds the occurrences the
-/// Septuagint renders with ἀκούω, and `unaligned` the ones it does not.
-/// Partner words are highlighted alongside the term's own, and an edition
-/// they come from is named in `hidden_match_editions` when it is not displayed.
-/// Results group qualifying scopes by their canonical text-unit set, highlighting
-/// every qualifying scope in each row. `total_results` and pagination count rows.
+/// ## Terms
+///
+/// A search is a set of numbered **terms**, each describing one word:
+///
+/// ```text
+/// t.0.features.<name>=<value>
+/// ```
+///
+/// Several features on one term must all hold of the same word, so
+/// `t.0.features.tense=aor&t.0.features.mood=impv` is one aorist imperative.
+/// Several terms must all occur within one `scope` (a verse, by default), as
+/// different words: two terms asking for a noun need two nouns. A term with
+/// `t.N.inverted=true` turns this around: the scope must contain no word like
+/// it. Terms are numbered from 0; the numbers only group parameters.
+///
+/// ## Finding names and values
+///
+/// The names and values a term can use come from the data and differ by
+/// edition and language: Hebrew verbs have a `stem`, Greek verbs a `tense`.
+/// Don't guess them. A feature name the data does not have is refused with
+/// a 400 and the code `UNKNOWN_FEATURE`, but **a value the data does not
+/// have is not an error: the search simply finds nothing.** Look them up:
+///
+/// - `GET /v1/features?editions=<slug>` lists every feature the edition's
+///   words carry and its values, most frequent first, with counts, and the
+///   scopes the edition supports. Add `feature=<name>&prefix=<start>` to
+///   look up values of an open-ended feature such as a lemma or gloss.
+/// - `GET /v1/editions/{slug}/tokens/{id}` shows one word's features. Every
+///   word in a result has an `id`, so find a word like the one you want and
+///   copy its features.
+/// - `GET /v1/lexemes?prefix=<start>` finds lemmas, ignoring accents and
+///   vowel points. A row's `base` is the value for `lexeme_base`, which
+///   matches the lemma in every Greek or every Hebrew edition alike. Use this
+///   rather than typing a lemma: lemma values carry details (a Hebrew shin
+///   dot, say) that are easy to get wrong.
+///
+/// ## Surface forms
+///
+/// `t.N.features.surface=<form>` matches words by their spelling in the text,
+/// ignoring case, punctuation and cantillation. It is the one feature that
+/// works in every edition, including translations that have no other
+/// word-level data.
+///
+/// ## Alignment
+///
+/// A term can also require its word to be translated, or not, by a word like
+/// another. `t.N.aligned.<name>=<value>` describes that partner word with the
+/// same names and values as `features`, and `t.N.aligned.edition=<slug,...>`
+/// limits which editions it may come from (any aligned edition by default).
+/// `t.N.unaligned.*` takes the same parameters and means the opposite.
+/// Partner words are highlighted too, and an undisplayed edition they come
+/// from is named in `hidden_match_editions`.
+///
+/// ## Results
+///
+/// Each result row is one passage: matching scopes that cover the same
+/// verses are combined into one row. `total_results` and the pages count
+/// rows. A row holds the passage in each of `editions`. In editions given as
+/// a word list (`content_json`), each word has an `id` (for the token
+/// endpoint), and matched words have `"temp": "hot"`. With a scope smaller
+/// than a verse, the rest of the matching scope has `"temp": "warm"`.
+/// Editions given as HTML (`content_html`) mark matched words with the
+/// class `hot`.
+///
+/// ## Examples
+///
+/// Feature names and values here were current when written; check them
+/// against `/v1/features` before relying on them.
+///
+/// - Every verse with λόγος in the SBLGNT:
+///   `editions=bible.sblgnt&t.0.features.lexeme_base=λογος`
+/// - Aorist imperatives in Romans:
+///   `editions=bible.sblgnt&range=ROM&t.0.features.tense=aor&t.0.features.mood=impv`
+/// - Clauses with both πίστις and δικαιοσύνη:
+///   `editions=bible.sblgnt&scope=clause&t.0.features.lexeme_base=πιστις&t.1.features.lexeme_base=δικαιοσυνη`
+/// - Clauses in Genesis where אמר (as a wayyiqtol) has no explicit subject:
+///   `editions=bible.bhsa&range=GEN&scope=clause&t.0.features.lexeme_base=אמר&t.0.features.verbal_form=wayq&t.1.features.phrase_function=Subj&t.1.inverted=true`
+/// - Search the Greek and show the English:
+///   `editions=bible.bsb&searchEditions=bible.sblgnt&t.0.features.lexeme_base=λογος`
+/// - A word in a translation:
+///   `editions=bible.bsb&t.0.features.surface=grace`
+/// - Where the Septuagint renders שׁמע with ἀκούω:
+///   `editions=bible.bhsa&t.0.features.lexeme_base=שׁמע&t.0.aligned.lexeme_base=ακουω&t.0.aligned.edition=bible.rahlfs_lxx`
 #[utoipa::path(
     get,
     path = "/v1/search",
     params(SearchParams),
     responses(
         (status = 200, description = "Search results", body = SearchResponse),
-        (status = 400, description = "Invalid search parameters", body = crate::error::ErrorResponse),
+        (status = 400, description = "Invalid search parameters; `UNKNOWN_FEATURE` when a term names a feature the data does not have", body = crate::error::ErrorResponse),
         (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Search"
@@ -132,6 +216,7 @@ pub async fn search(
     if terms.is_empty() {
         return Err(AppError::BadRequest("No search terms provided".into()));
     }
+    state.search_service.check_feature_names(&terms).await?;
     // A partner edition is validated like a searched one; it need not be
     // searched or displayed, since the partner is reached through alignment.
     let partner_editions: Vec<String> = terms

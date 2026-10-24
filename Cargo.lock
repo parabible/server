@@ -764,6 +764,7 @@ dependencies = [
  "thiserror",
  "tiny-skia",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",

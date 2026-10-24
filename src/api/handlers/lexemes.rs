@@ -25,7 +25,7 @@ pub struct LexemeProfileParams {
     /// Restrict the profile to a range, in the same vocabulary `/v1/search`
     /// accepts: corpora (`nt`), books (`ROM,GAL`), chapters (`ROM 1-8`).
     /// Whole-population figures in the summary are unaffected.
-    #[param(example = "nt")]
+    #[param(example = "JDG")]
     pub range: Option<String>,
     /// Comma-separated editions to stand for the language, replacing the
     /// default of every word-level edition except variant texts.
@@ -40,11 +40,11 @@ pub struct LexemeProfileParams {
     pub by: Option<String>,
     /// Comma-separated features to cross-tabulate, at most three
     /// (`stem,tense`). Omitted unless given.
-    #[param(example = "stem,tense")]
+    #[param(example = "case,number")]
     pub facet: Option<String>,
     /// Collocation window, one of the search scopes: phrase, clause (default),
     /// sentence, verse. Only witnesses with data at that level are aggregated.
-    #[param(example = "clause")]
+    #[param(example = "verse")]
     pub window: Option<String>,
     /// Maximum collocates returned (1-100, default 30).
     pub limit: Option<u32>,
@@ -123,7 +123,7 @@ pub async fn suggest_lexemes(
     get,
     path = "/v1/lexemes/{lexeme}",
     params(
-        ("lexeme" = String, Path, description = "Lexeme as the sources spell it (or its normalized form), URL-encoded"),
+        ("lexeme" = String, Path, description = "Lexeme as the sources spell it (or its normalized form), URL-encoded", example = "λόγος"),
         LexemeProfileParams
     ),
     responses(

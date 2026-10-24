@@ -498,6 +498,42 @@ pub struct CountedValue {
     pub count: u32,
 }
 
+/// What `/v1/search` can ask of a set of editions, read from the index.
+#[derive(Serialize, ToSchema)]
+pub struct FeaturesResponse {
+    /// The editions asked about, in the order given.
+    pub editions: Vec<EditionVocabulary>,
+    /// Features any of them carry, in index order.
+    pub features: Vec<FeatureVocabulary>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct EditionVocabulary {
+    pub edition: String,
+    /// Words in the edition; 0 when it has none a feature can find.
+    pub tokens: u32,
+    /// Scopes the edition's words are grouped into. A search at any other
+    /// scope finds nothing in this edition.
+    #[schema(value_type = Vec<crate::models::search::SearchScope>)]
+    pub scopes: Vec<crate::models::search::SearchScope>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FeatureVocabulary {
+    /// The `<name>` in `t.N.features.<name>` (and `t.N.aligned.<name>`).
+    pub name: String,
+    /// Editions, of those asked about, whose words carry the feature.
+    pub editions: Vec<String>,
+    /// Words carrying a listed or unlisted value (matching `prefix`, if given).
+    pub tokens: u32,
+    /// Distinct values (matching `prefix`, if given), of which `values` lists
+    /// at most `limit`.
+    pub distinct_values: u32,
+    /// The values a term may ask for, most frequent first, with the number
+    /// of words in these editions that carry each.
+    pub values: Vec<CountedValue>,
+}
+
 #[derive(Serialize, ToSchema, Clone)]
 pub struct CorpusCount {
     pub corpus: String,
