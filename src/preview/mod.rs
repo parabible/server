@@ -6,7 +6,7 @@
 //! Text is shaped with rustybuzz (HarfBuzz's shaping in Rust), so Hebrew points
 //! and cantillation sit where the font places them, and each glyph's outline is
 //! filled with tiny-skia. No browser and no system fonts: the fonts are built
-//! in (assets/preview).
+//! in (src/preview/assets).
 
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
@@ -18,11 +18,11 @@ pub const HEIGHT: u32 = 630;
 const BAND: f32 = 120.0;
 const PAD: f32 = 48.0;
 
-static BIBLIT: &[u8] = include_bytes!("../../assets/preview/SBL_BLit.ttf");
-static UBUNTU: &[u8] = include_bytes!("../../assets/preview/Ubuntu-Regular.ttf");
-static UBUNTU_MEDIUM: &[u8] = include_bytes!("../../assets/preview/Ubuntu-Medium.ttf");
-static UBUNTU_BOLD: &[u8] = include_bytes!("../../assets/preview/Ubuntu-Bold.ttf");
-static LOGO: &[u8] = include_bytes!("../../assets/preview/parabible-196.png");
+static BIBLIT: &[u8] = include_bytes!("assets/SBL_BLit.ttf");
+static UBUNTU: &[u8] = include_bytes!("assets/Ubuntu-Regular.ttf");
+static UBUNTU_MEDIUM: &[u8] = include_bytes!("assets/Ubuntu-Medium.ttf");
+static UBUNTU_BOLD: &[u8] = include_bytes!("assets/Ubuntu-Bold.ttf");
+static LOGO: &[u8] = include_bytes!("assets/parabible-196.png");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Font {

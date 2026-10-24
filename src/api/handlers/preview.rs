@@ -22,8 +22,8 @@ use crate::models::reference::lookup_book_by_reference_token;
 use crate::models::search::SearchScope;
 use crate::preview::{self, Card, Column, Piece, Row, Script, Word};
 
-static FALLBACK: &[u8] = include_bytes!("../../../assets/preview/og-card.png");
-static VALUE_LABELS: &str = include_str!("../../../assets/preview/value-labels.json");
+static FALLBACK: &[u8] = include_bytes!("../../preview/assets/og-card.png");
+static VALUE_LABELS: &str = include_str!("../../preview/assets/value-labels.json");
 
 /// The texts a card shows when a link names none: the reader's own defaults.
 const DEFAULT_EDITIONS: [&str; 4] = ["bible.bhsa", "bible.rahlfs_lxx", "bible.sblgnt", "bible.net"];
