@@ -41,11 +41,15 @@ fn face(font: Font) -> &'static Face<'static> {
     &faces[font as usize]
 }
 
-/// A word of a passage, and whether the search found it.
-#[derive(Clone, Debug)]
+/// A word of a passage, and whether the search found it or a word aligned to what it found.
+#[derive(Clone, Debug, Default)]
 pub struct Word {
     pub text: String,
+    /// a hit: a full chip behind it
     pub hot: bool,
+    /// aligned to a hit (the original a translation renders, a version's rendering of it): a band under it,
+    /// as the reader marks it (.hit-aligned)
+    pub aligned: bool,
 }
 
 /// One text's column: its name, and whether it runs right to left.
@@ -233,6 +237,7 @@ fn size_for(script: Script, large: bool) -> f32 {
 struct Placed {
     shaped: Shaped,
     hot: bool,
+    aligned: bool,
 }
 
 /// A column's words broken into lines no wider than `max`.
@@ -248,7 +253,7 @@ fn lines(words: &[Word], column: &Column, size: f32, max: f32) -> (Vec<Vec<Place
             w = 0.0;
         }
         w += if w > 0.0 { space } else { 0.0 } + ww;
-        out.last_mut().unwrap().push(Placed { shaped, hot: word.hot });
+        out.last_mut().unwrap().push(Placed { shaped, hot: word.hot, aligned: word.aligned && !word.hot });
     }
     if out.last().map(|l| l.is_empty()).unwrap_or(false) {
         out.pop();
@@ -259,6 +264,7 @@ fn lines(words: &[Word], column: &Column, size: f32, max: f32) -> (Vec<Vec<Place
 fn draw_lines(pixmap: &mut Pixmap, lines: &[Vec<Placed>], space: f32, size: f32, leading: f32, x: f32, top: f32, max: f32, rtl: bool) {
     let ink = paint(INK, 255);
     let hit = paint(BLUE, 115);
+    let band = paint(BLUE, 107);
     for (i, line) in lines.iter().enumerate() {
         let baseline = top + leading * i as f32 + size * 1.0;
         let total: f32 = line.iter().map(|p| p.shaped.width(size)).sum::<f32>() + space * (line.len().saturating_sub(1)) as f32;
@@ -269,6 +275,9 @@ fn draw_lines(pixmap: &mut Pixmap, lines: &[Vec<Placed>], space: f32, size: f32,
             let w = p.shaped.width(size);
             if p.hot {
                 rounded(pixmap, pen - size * 0.07, baseline - size * 0.9, w + size * 0.14, size * 1.2, 3.0, &hit);
+            } else if p.aligned {
+                // The lower 36% of the word's box, as the reader's .hit-aligned::after.
+                rounded(pixmap, pen - 1.0, baseline + size * 0.3 - size * 1.2 * 0.36, w + 2.0, size * 1.2 * 0.36, 2.0, &band);
             }
             draw(pixmap, &p.shaped, size, pen, baseline, &ink);
             pen += w + space;
@@ -393,7 +402,7 @@ mod tests {
     use super::*;
 
     fn words(s: &str, hot: &[&str]) -> Vec<Word> {
-        s.split_whitespace().map(|w| Word { text: w.into(), hot: hot.contains(&w) }).collect()
+        s.split_whitespace().map(|w| Word { text: w.into(), hot: hot.contains(&w), aligned: false }).collect()
     }
 
     fn sample(rows: usize) -> Card {

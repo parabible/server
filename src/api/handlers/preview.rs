@@ -149,7 +149,7 @@ async fn search_card(
     )));
     Ok(Some(Card {
         heading,
-        rows: rows.iter().map(|r| row_of(r, &columns, catalogue)).collect(),
+        rows: rows.iter().map(|r| row_of(r, &columns, &prefixes(catalogue))).collect(),
         columns: columns.into_iter().map(|(_, c)| c).collect(),
     }))
 }
@@ -190,7 +190,7 @@ async fn text_card(
     let shown_rows = units
         .iter()
         .map(|units| {
-            let mut row = cells_of(units, &columns, catalogue);
+            let mut row = cells_of(units, &columns, &prefixes(catalogue));
             if several {
                 row.reference = verse_label(units, &columns);
             }
@@ -214,6 +214,11 @@ fn link_numbering(book_id: u32) -> Option<&'static str> {
         4001..=4999 => "josephus.whiston",
         _ => return None,
     })
+}
+
+/// Each word-level text's coordinate prefix ("h" for the BHSA): how other texts name its words.
+fn prefixes(catalogue: &HashMap<String, Edition>) -> HashMap<String, String> {
+    catalogue.iter().filter_map(|(slug, e)| Some((slug.clone(), e.coordinate_prefix.clone()?))).collect()
 }
 
 /// "JHN/3/16" (or "JHN 3:16") as the API's passage range "JHN 3:16".
@@ -243,8 +248,8 @@ fn columns_for(shown: &[String], rows: &[&Vec<EditionContent>], catalogue: &Hash
         .collect()
 }
 
-fn row_of(row: &SearchResultRow, columns: &[(String, Column)], catalogue: &HashMap<String, Edition>) -> Row {
-    let mut out = cells_of(&row.editions, columns, catalogue);
+fn row_of(row: &SearchResultRow, columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
+    let mut out = cells_of(&row.editions, columns, prefixes);
     out.reference = Some(place_label(&row.display_ref));
     out
 }
@@ -255,22 +260,33 @@ struct Token {
     txt: Option<String>,
     tr: Option<String>,
     temp: Option<String>,
+    /// the coordinates of the words this one is aligned to (a version's word: the original's it renders)
+    h: Option<Vec<String>>,
 }
 
-/// A row's words in each column, the hits marked: a word-level text's own hot words, and in a translation the
-/// words aligned to them (its markup names the tokens each word renders).
-fn cells_of(units: &[EditionContent], columns: &[(String, Column)], catalogue: &HashMap<String, Edition>) -> Row {
-    let tokens: HashMap<&str, Vec<Token>> = units
+/// A row's words in each column, the hits marked as the reader marks them (lib/searchAlignment.ts): each hot
+/// word's own coordinate and those it is aligned to are the row's hits, and any other word whose coordinate,
+/// alignment or markup names one of them is aligned to a hit. So a hit in the LXX lights the BHSA word it
+/// renders, and the NET words that render that.
+fn cells_of(units: &[EditionContent], columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
+    let prefix = |edition: &str| prefixes.get(edition).cloned().unwrap_or_default();
+    let tokens: Vec<(&EditionContent, Vec<Token>)> = units
         .iter()
-        .filter_map(|u| Some((u.edition.as_str(), serde_json::from_str::<Vec<Token>>(u.content_json.as_ref()?.get()).ok()?)))
+        .filter_map(|u| Some((u, serde_json::from_str::<Vec<Token>>(u.content_json.as_ref()?.get()).ok()?)))
         .collect();
-    let hot: HashSet<String> = tokens
-        .iter()
-        .flat_map(|(edition, toks)| {
-            let prefix = catalogue.get(*edition).and_then(|e| e.coordinate_prefix.clone()).unwrap_or_default();
-            toks.iter().filter(|t| t.temp.as_deref() == Some("hot")).filter_map(move |t| Some(format!("{prefix}{}", t.id?)))
-        })
-        .collect();
+    let mut hits: HashSet<String> = HashSet::new();
+    for (u, toks) in &tokens {
+        let p = prefix(&u.edition);
+        for t in toks.iter().filter(|t| t.temp.as_deref() == Some("hot")) {
+            if let (Some(id), false) = (t.id, p.is_empty()) {
+                hits.insert(format!("{p}{id}"));
+            }
+            hits.extend(t.h.iter().flatten().cloned());
+        }
+    }
+    for u in units.iter().filter(|u| u.content_json.is_none()) {
+        hits.extend(html_hot_coordinates(u.content_html.as_deref().unwrap_or("")));
+    }
     let cells = columns
         .iter()
         .map(|(slug, _)| {
@@ -278,8 +294,8 @@ fn cells_of(units: &[EditionContent], columns: &[(String, Column)], catalogue: &
                 .iter()
                 .filter(|u| &u.edition == slug && u.content_type != "heading")
                 .flat_map(|u| match &u.content_json {
-                    Some(raw) => json_words(serde_json::from_str::<Vec<Token>>(raw.get()).unwrap_or_default()),
-                    None => html_words(u.content_html.as_deref().unwrap_or(""), &hot),
+                    Some(raw) => json_words(serde_json::from_str::<Vec<Token>>(raw.get()).unwrap_or_default(), &prefix(&u.edition), &hits),
+                    None => html_words(u.content_html.as_deref().unwrap_or(""), &hits),
                 })
                 .collect()
         })
@@ -287,31 +303,51 @@ fn cells_of(units: &[EditionContent], columns: &[(String, Column)], catalogue: &
     Row { reference: None, cells }
 }
 
-/// A word-level text's words: tokens joined until one is followed by a space (Hebrew prefixes run on).
-fn json_words(tokens: Vec<Token>) -> Vec<Word> {
+/// A word-level text's words: tokens joined until one is followed by a space (Hebrew prefixes run on). A word
+/// is hot if a token in it is, and aligned to a hit if a token's own coordinate or alignment is a hit.
+fn json_words(tokens: Vec<Token>, prefix: &str, hits: &HashSet<String>) -> Vec<Word> {
     let mut out = Vec::new();
-    let (mut text, mut hot) = (String::new(), false);
+    let mut word = Word::default();
     for t in tokens {
         // Critical signs (⸀, ⸂ …) are not the words.
-        text.extend(t.txt.unwrap_or_default().chars().filter(|c| !('\u{2E00}'..='\u{2E7F}').contains(c)));
-        hot |= t.temp.as_deref() == Some("hot");
+        word.text.extend(t.txt.as_deref().unwrap_or_default().chars().filter(|c| !('\u{2E00}'..='\u{2E7F}').contains(c)));
+        let hot = t.temp.as_deref() == Some("hot");
+        word.hot |= hot;
+        let own = t.id.filter(|_| !prefix.is_empty()).map(|id| format!("{prefix}{id}"));
+        word.aligned |= !hot && (own.is_some_and(|c| hits.contains(&c)) || t.h.iter().flatten().any(|c| hits.contains(c)));
         let tr = t.tr.unwrap_or_default();
-        text.push_str(tr.trim_end());
-        if tr.chars().any(char::is_whitespace) && !text.is_empty() {
-            out.push(Word { text: std::mem::take(&mut text), hot });
-            hot = false;
+        word.text.push_str(tr.trim_end());
+        if tr.chars().any(char::is_whitespace) && !word.text.is_empty() {
+            out.push(std::mem::take(&mut word));
         }
     }
-    if !text.is_empty() {
-        out.push(Word { text, hot });
+    if !word.text.is_empty() {
+        out.push(word);
     }
     out
 }
 
-/// A translation's words from its markup; a word is hot when a span in it renders a hot token.
-fn html_words(html: &str, hot: &HashSet<String>) -> Vec<Word> {
-    let mut chars: Vec<(char, bool)> = Vec::new();
-    let mut lit = false;
+/// The coordinates a translation's own hot words render (an edition whose markup marks hits itself).
+fn html_hot_coordinates(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<span") {
+        let end = rest[i..].find('>').map(|j| i + j + 1).unwrap_or(rest.len());
+        let tag = &rest[i..end];
+        if attribute(tag, "class").is_some_and(|c| c.split_whitespace().any(|c| c == "hot")) {
+            out.extend(attribute(tag, "data-h").unwrap_or_default().split_whitespace().map(String::from));
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// A translation's words from its markup: hot where its markup says so, aligned to a hit where a span in the
+/// word renders one.
+fn html_words(html: &str, hits: &HashSet<String>) -> Vec<Word> {
+    // (char, hot, aligned)
+    let mut chars: Vec<(char, bool, bool)> = Vec::new();
+    let mut lit = (false, false);
     let mut skip = 0usize; // inside a note (<sup>…</sup>)
     let mut rest = html;
     while let Some(c) = rest.chars().next() {
@@ -324,11 +360,12 @@ fn html_words(html: &str, hot: &HashSet<String>) -> Vec<Word> {
             } else if lower.starts_with("</sup") {
                 skip = skip.saturating_sub(1);
             } else if lower.starts_with("<br") || lower.starts_with("</p") || lower.starts_with("</div") || lower.starts_with("</li") {
-                chars.push((' ', false));
+                chars.push((' ', false, false));
             } else if lower.starts_with("<span") {
-                lit = attribute(tag, "data-h").map(|h| h.split_whitespace().any(|c| hot.contains(c))).unwrap_or(false);
+                let hot = attribute(tag, "class").is_some_and(|c| c.split_whitespace().any(|c| c == "hot"));
+                lit = (hot, !hot && attribute(tag, "data-h").is_some_and(|h| h.split_whitespace().any(|c| hits.contains(c))));
             } else if lower.starts_with("</span") {
-                lit = false;
+                lit = (false, false);
             }
             rest = &rest[end..];
         } else if c == '&' {
@@ -343,31 +380,31 @@ fn html_words(html: &str, hot: &HashSet<String>) -> Vec<Word> {
                 _ => '&',
             };
             if skip == 0 {
-                chars.push((decoded, lit));
+                chars.push((decoded, lit.0, lit.1));
             }
             rest = &rest[end..];
         } else {
             if skip == 0 {
-                chars.push((c, lit));
+                chars.push((c, lit.0, lit.1));
             }
             rest = &rest[c.len_utf8()..];
         }
     }
     let mut out = Vec::new();
-    let (mut text, mut on) = (String::new(), false);
-    for (c, l) in chars {
+    let mut word = Word::default();
+    for (c, hot, aligned) in chars {
         if c.is_whitespace() {
-            if !text.is_empty() {
-                out.push(Word { text: std::mem::take(&mut text), hot: on });
+            if !word.text.is_empty() {
+                out.push(std::mem::take(&mut word));
             }
-            on = false;
         } else {
-            text.push(c);
-            on |= l;
+            word.text.push(c);
+            word.hot |= hot;
+            word.aligned |= aligned;
         }
     }
-    if !text.is_empty() {
-        out.push(Word { text, hot: on });
+    if !word.text.is_empty() {
+        out.push(word);
     }
     out
 }
@@ -536,19 +573,48 @@ fn thousands(n: u64) -> String {
 mod tests {
     use super::*;
 
+    fn marks(words: &[Word]) -> Vec<(&str, bool, bool)> {
+        words.iter().map(|w| (w.text.as_str(), w.hot, w.aligned)).collect()
+    }
+
     #[test]
-    fn a_translations_words_are_hot_where_they_render_a_hit() {
-        let hot: HashSet<String> = ["g2430".to_string()].into();
-        let html = r#"<span data-w="1" data-h="g2429">For</span> <span data-w="2" data-h="g2430">love</span><sup>a</sup>, <span data-h="g2431">those</span><br/>Line"#;
-        let w = html_words(html, &hot);
-        assert_eq!(w.iter().map(|w| (w.text.as_str(), w.hot)).collect::<Vec<_>>(), [("For", false), ("love,", true), ("those", false), ("Line", false)]);
+    fn a_translations_words_are_aligned_where_they_render_a_hit() {
+        let hits: HashSet<String> = ["g2430".to_string()].into();
+        let html = r#"<span data-w="1" data-h="g2429">For</span> <span data-w="2" data-h="g2430">love</span><sup>a</sup>, <span class="hot" data-h="g9">those</span><br/>Line"#;
+        assert_eq!(marks(&html_words(html, &hits)), [("For", false, false), ("love,", false, true), ("those", true, false), ("Line", false, false)]);
     }
 
     #[test]
     fn a_word_level_texts_tokens_join_into_words() {
         let toks: Vec<Token> = serde_json::from_str(r#"[{"id":1,"txt":"⸂בְּ"},{"id":2,"txt":"רֵאשִׁ֖ית","tr":" "},{"id":3,"txt":"בָּרָ֣א","tr":" ","temp":"hot"},{"id":4,"txt":"ὑμᾶς","tr":", "}]"#).unwrap();
-        let w = json_words(toks);
-        assert_eq!(w.iter().map(|w| (w.text.as_str(), w.hot)).collect::<Vec<_>>(), [("בְּרֵאשִׁ֖ית", false), ("בָּרָ֣א", true), ("ὑμᾶς,", false)]);
+        assert_eq!(marks(&json_words(toks, "h", &HashSet::new())), [("בְּרֵאשִׁ֖ית", false, false), ("בָּרָ֣א", true, false), ("ὑμᾶς,", false, false)]);
+    }
+
+    #[test]
+    fn a_hit_in_one_text_lights_the_words_aligned_to_it_in_the_others() {
+        // The LXX's ἐφοβήθην is the hit and renders BHSA token h7; the NET's "afraid" renders h7 too.
+        let unit = |edition: &str, json: Option<&str>, html: Option<&str>| EditionContent {
+            edition: edition.into(),
+            display_ref: vec!["GEN".into(), "3".into(), "10".into()],
+            content_type: "verse".into(),
+            offset: 0,
+            content_html: html.map(String::from),
+            content_json: json.map(|j| serde_json::value::RawValue::from_string(j.into()).unwrap()),
+        };
+        let units = vec![
+            unit("bible.rahlfs_lxx", Some(r#"[{"id":50,"txt":"καὶ","tr":" "},{"id":51,"txt":"ἐφοβήθην","tr":" ","temp":"hot","h":["h7"]}]"#), None),
+            unit("bible.bhsa", Some(r#"[{"id":6,"txt":"וָ"},{"id":7,"txt":"אִירָ֑א","tr":" "},{"id":8,"txt":"כִּֽי","tr":" "}]"#), None),
+            unit("bible.net", None, Some(r#"I <span data-h="h7">was afraid</span> because"#)),
+        ];
+        let columns: Vec<(String, Column)> = ["bible.bhsa", "bible.rahlfs_lxx", "bible.net"]
+            .iter()
+            .map(|s| (s.to_string(), Column { label: s.to_string(), rtl: false, script: Script::Latin }))
+            .collect();
+        let prefixes: HashMap<String, String> = [("bible.bhsa".into(), "h".into()), ("bible.rahlfs_lxx".into(), "l".into())].into();
+        let row = cells_of(&units, &columns, &prefixes);
+        assert_eq!(marks(&row.cells[0]), [("וָאִירָ֑א", false, true), ("כִּֽי", false, false)]);
+        assert_eq!(marks(&row.cells[1]), [("καὶ", false, false), ("ἐφοβήθην", true, false)]);
+        assert_eq!(marks(&row.cells[2]), [("I", false, false), ("was", false, true), ("afraid", false, true), ("because", false, false)]);
     }
 
     #[test]
