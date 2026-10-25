@@ -1,12 +1,16 @@
-//! `GET /v1/preview.png`: the image a shared link unfurls with. The clients'
-//! link-preview Worker (parabible-link-previews) points `og:image` here with
-//! the link's passage (`ref`, `scheme`) or its search (the `t.N.…` terms,
-//! `scope`, `range`, `searchEditions`, `at`, `hit`), and the texts it shows
+//! The image a shared link unfurls with. The clients' link-preview Worker
+//! (parabible-link-previews) points `og:image` at `GET /v1/card/{spec}.png`,
+//! where `spec` is the link's passage or search, compactly, in base64url (see
+//! `compact_params`): an address of letters and digits alone, short enough
+//! for WhatsApp, which shows no image for a long, percent-encoded one.
+//! `GET /v1/preview.png` takes the same as plain parameters: the link's
+//! passage (`ref`, `scheme`) or its search (the `t.N.…` terms, `scope`,
+//! `range`, `searchEditions` or `texts`, `at`, `hit`), and the texts it shows
 //! (`editions`). Everything on the card comes from the data, never from text
 //! the caller supplies. Anything that cannot be drawn gets the fixed card.
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
 };
@@ -42,6 +46,8 @@ pub struct PreviewParams {
     range: Option<String>,
     #[serde(rename = "searchEditions")]
     search_editions: Option<String>,
+    /// what the link searched, as it says it (`main`, `all`, or texts named, `main` among them or not)
+    texts: Option<String>,
     at: Option<String>,
     hit: Option<String>,
     #[serde(flatten)]
@@ -49,7 +55,112 @@ pub struct PreviewParams {
 }
 
 pub async fn preview(State(state): State<Arc<AppState>>, Query(params): Query<PreviewParams>) -> Response {
-    let card = match card(&state, params).await {
+    respond(&state, params).await
+}
+
+/// `GET /v1/card/{spec}.png`: the same card, its passage or search in the path.
+pub async fn card_png(State(state): State<Arc<AppState>>, Path(spec): Path<String>) -> Response {
+    match compact_params(&spec) {
+        Some(params) => respond(&state, params).await,
+        None => png_response(FALLBACK.to_vec(), 3_600),
+    }
+}
+
+/// A card's parameters from its compact spec: base64url of `key=value` pairs joined by `&`, unescaped. A term's
+/// feature is `N:name` (`0:lexeme=λόγος`), its partner's `Na:name` / `Nu:name` (aligned, unaligned; `edition`
+/// among them), and `N!` inverts it; `s` is the scope, `r` the range, `x` the texts searched (main when absent),
+/// `e` the texts shown (an edition without a dot is a Bible's: `bhsa` is bible.bhsa; the reader's defaults when
+/// absent), `a` the result at the top, `h` the result pointed at, `ref` a passage and `n` its numbering (the
+/// corpus's own when absent).
+fn compact_params(spec: &str) -> Option<PreviewParams> {
+    let bytes = base64url(spec.strip_suffix(".png").unwrap_or(spec))?;
+    let text = String::from_utf8(bytes).ok()?;
+    let mut params = PreviewParams {
+        reference: None,
+        editions: None,
+        scheme: None,
+        scope: None,
+        range: None,
+        search_editions: None,
+        texts: None,
+        at: None,
+        hit: None,
+        other: HashMap::new(),
+    };
+    for pair in text.split('&').filter(|p| !p.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = value.to_string();
+        match key {
+            "ref" => params.reference = Some(value),
+            "n" => params.scheme = Some(value),
+            "s" => params.scope = serde_json::from_value(serde_json::Value::String(value)).ok(),
+            "r" => params.range = Some(value),
+            "x" => params.texts = Some(value),
+            "e" => params.editions = Some(value.split(',').map(|e| if e.contains('.') { e.to_string() } else { format!("bible.{e}") }).collect::<Vec<_>>().join(",")),
+            "a" => params.at = Some(value),
+            "h" => params.hit = Some(value),
+            _ => {
+                let (term, name) = key.split_once(':').unwrap_or((key, ""));
+                let (n, side) = match term.strip_suffix(['a', 'u', '!']) {
+                    Some(n) => (n, &term[n.len()..]),
+                    None => (term, ""),
+                };
+                if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let key = match (side, name) {
+                    ("!", _) => format!("t.{n}.inverted"),
+                    ("", name) if !name.is_empty() => format!("t.{n}.features.{name}"),
+                    ("a", name) if !name.is_empty() => format!("t.{n}.aligned.{name}"),
+                    ("u", name) if !name.is_empty() => format!("t.{n}.unaligned.{name}"),
+                    _ => continue,
+                };
+                params.other.insert(key, if side == "!" { "true".into() } else { value });
+            }
+        }
+    }
+    Some(params)
+}
+
+/// Unpadded base64url, as the Worker writes it.
+fn base64url(s: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for chunk in s.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= value(c)? << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        match chunk.len() {
+            4 => out.extend_from_slice(&bytes[1..4]),
+            3 => out.extend_from_slice(&bytes[1..3]),
+            2 => out.push(bytes[1]),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn png_response(body: Vec<u8>, max_age: u32) -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/png".to_string()), (header::CACHE_CONTROL, format!("public, max-age={max_age}"))],
+        body,
+    )
+        .into_response()
+}
+
+async fn respond(state: &Arc<AppState>, params: PreviewParams) -> Response {
+    let card = match card(state, params).await {
         Ok(card) => card,
         Err(e) => {
             tracing::warn!(event = "preview_failed", error = %e);
@@ -61,15 +172,10 @@ pub async fn preview(State(state): State<Arc<AppState>>, Query(params): Query<Pr
         None => None,
     };
     // A card stays good as long as the data does; the fixed one is not worth keeping long in its place.
-    let (body, max_age) = match png {
-        Some(png) => (png, 86_400),
-        None => (FALLBACK.to_vec(), 3_600),
-    };
-    (
-        [(header::CONTENT_TYPE, "image/png".to_string()), (header::CACHE_CONTROL, format!("public, max-age={max_age}"))],
-        body,
-    )
-        .into_response()
+    match png {
+        Some(png) => png_response(png, 86_400),
+        None => png_response(FALLBACK.to_vec(), 3_600),
+    }
 }
 
 async fn card(state: &Arc<AppState>, params: PreviewParams) -> Result<Option<Card>, AppError> {
@@ -97,7 +203,12 @@ async fn card(state: &Arc<AppState>, params: PreviewParams) -> Result<Option<Car
     if !terms.is_empty() {
         search_card(state, &params, terms, shown, &catalogue).await
     } else if let Some(reference) = params.reference.as_deref() {
-        text_card(state, reference, params.scheme.as_deref(), shown, &catalogue).await
+        // A passage is in its corpus's own numbering unless the link names another.
+        let scheme = params
+            .scheme
+            .clone()
+            .or_else(|| reference.split_whitespace().next().and_then(lookup_book_by_reference_token).and_then(|b| link_numbering(b.id)).map(String::from));
+        text_card(state, reference, scheme.as_deref(), shown, &catalogue).await
     } else {
         Ok(None)
     }
@@ -112,9 +223,10 @@ async fn search_card(
 ) -> Result<Option<Card>, AppError> {
     let scope = params.scope.unwrap_or_default();
     let at = params.at.as_deref().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1).max(1);
+    let searched = params.search_editions.clone().unwrap_or_else(|| search_editions(params.texts.as_deref()));
     let ask = |range: Option<String>, page: u32, page_size: u32| search::SearchParams {
         editions: shown.join(","),
-        search_editions: params.search_editions.clone(),
+        search_editions: Some(searched.clone()),
         range,
         scope,
         page,
@@ -219,6 +331,26 @@ fn link_numbering(book_id: u32) -> Option<&'static str> {
 /// Each word-level text's coordinate prefix ("h" for the BHSA): how other texts name its words.
 fn prefixes(catalogue: &HashMap<String, Edition>) -> HashMap<String, String> {
     catalogue.iter().filter_map(|(slug, e)| Some((slug.clone(), e.coordinate_prefix.clone()?))).collect()
+}
+
+/// The main text of each corpus, as the clients' mainTexts: what `texts=main` searches.
+const MAIN_TEXTS: [&str; 6] = ["bible.bhsa", "bible.rahlfs_lxx", "bible.sblgnt", "af.grc", "philo.grc", "josephus.grc"];
+
+/// The API's `searchEditions` for a link's `texts`: `all`, or the texts named, the main ones among them.
+fn search_editions(texts: Option<&str>) -> String {
+    let texts = texts.unwrap_or("main");
+    if texts == "all" {
+        return "all".into();
+    }
+    let tokens: Vec<&str> = texts.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    let mut list: Vec<&str> = if tokens.is_empty() || tokens.contains(&"main") { MAIN_TEXTS.to_vec() } else { vec![] };
+    for t in tokens.into_iter().filter(|t| *t != "main") {
+        if !list.contains(&t) {
+            list.push(t);
+        }
+    }
+    list.truncate(10);
+    list.join(",")
 }
 
 /// "JHN/3/16" (or "JHN 3:16") as the API's passage range "JHN 3:16".
@@ -615,6 +747,34 @@ mod tests {
         assert_eq!(marks(&row.cells[0]), [("וָאִירָ֑א", false, true), ("כִּֽי", false, false)]);
         assert_eq!(marks(&row.cells[1]), [("καὶ", false, false), ("ἐφοβήθην", true, false)]);
         assert_eq!(marks(&row.cells[2]), [("I", false, false), ("was", false, true), ("afraid", false, true), ("because", false, false)]);
+    }
+
+    #[test]
+    fn a_compact_spec_says_what_the_plain_parameters_do() {
+        let b64 = |s: &str| {
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let b = s.as_bytes();
+            let mut out = String::new();
+            for c in b.chunks(3) {
+                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                for i in 0..c.len() + 1 {
+                    out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                }
+            }
+            out
+        };
+        let p = compact_params(&format!("{}.png", b64("0:lexeme=כחשׁ&1:lexeme=שָׂרָה&1a:edition=bible.net&2!&s=verse&r=ot,nt&e=bhsa,josephus.grc&a=21&h=GEN/18/15"))).unwrap();
+        assert_eq!(p.other.get("t.0.features.lexeme").map(String::as_str), Some("כחשׁ"));
+        assert_eq!(p.other.get("t.1.features.lexeme").map(String::as_str), Some("שָׂרָה"));
+        assert_eq!(p.other.get("t.1.aligned.edition").map(String::as_str), Some("bible.net"));
+        assert_eq!(p.other.get("t.2.inverted").map(String::as_str), Some("true"));
+        assert!(matches!(p.scope, Some(SearchScope::Verse)));
+        assert_eq!((p.range.as_deref(), p.editions.as_deref(), p.at.as_deref(), p.hit.as_deref()), (Some("ot,nt"), Some("bible.bhsa,josephus.grc"), Some("21"), Some("GEN/18/15")));
+        assert!(compact_params("not*base64.png").is_none());
+        assert_eq!(search_editions(None), MAIN_TEXTS.join(","));
+        assert_eq!(search_editions(Some("main,dss.1qisaa")), format!("{},dss.1qisaa", MAIN_TEXTS.join(",")));
+        assert_eq!(search_editions(Some("sp.sp")), "sp.sp");
+        assert_eq!(search_editions(Some("all")), "all");
     }
 
     #[test]

@@ -147,6 +147,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Search
         .route("/v1/search", get(handlers::search::search))
         .route("/v1/preview.png", get(handlers::preview::preview))
+        .route("/v1/card/{spec}", get(handlers::preview::card_png))
         .route("/v1/features", get(handlers::features::get_features))
         // Lexicon
         .route("/v1/lexemes", get(handlers::lexemes::suggest_lexemes))
