@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::analytics::Analytics;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::services::{
@@ -15,11 +16,20 @@ pub struct AppState {
     pub lexicon_service: LexiconService,
     pub lexeme_service: LexemeService,
     pub resource_service: ResourceService,
+    pub analytics: Analytics,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self::open(Path::new(&CONFIG.artifact_dir))
+        let mut state = Self::open(Path::new(&CONFIG.artifact_dir));
+        if let Some(path) = &CONFIG.analytics_db {
+            // Not fatal: a server that cannot count visitors should still serve them.
+            match Analytics::open(path) {
+                Ok(analytics) => state.analytics = analytics,
+                Err(err) => tracing::error!(%err, path, "could not open the analytics database"),
+            }
+        }
+        state
     }
 
     /// The state over one artifact directory, as `new` builds it from
@@ -62,6 +72,7 @@ impl AppState {
             lexeme_service: LexemeService::new(artifacts.clone()),
             edition_service: EditionService::new(artifacts.clone()),
             resource_service: ResourceService::new(artifacts.clone()),
+            analytics: Analytics::disabled(),
             artifacts,
         }
     }

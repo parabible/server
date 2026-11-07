@@ -1,4 +1,8 @@
-use axum::{routing::get, Router};
+use axum::{
+    extract::DefaultBodyLimit,
+    routing::{get, post},
+    Router,
+};
 use std::sync::Arc;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
@@ -149,6 +153,11 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/v1/preview.png", get(handlers::preview::preview))
         .route("/v1/card/{spec}", get(handlers::preview::card_png))
         .route("/v1/features", get(handlers::features::get_features))
+        // Analytics: the clients' own events, not part of the documented API
+        .route(
+            "/v1/e",
+            post(handlers::events::record).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         // Lexicon
         .route("/v1/lexemes", get(handlers::lexemes::suggest_lexemes))
         .route(
