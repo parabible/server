@@ -302,7 +302,7 @@ async fn text_card(
     let shown_rows = units
         .iter()
         .map(|units| {
-            let mut row = cells_of(units, &columns, &prefixes(catalogue));
+            let mut row = cells_of(units, &[], &columns, &prefixes(catalogue));
             if several {
                 row.reference = verse_label(units, &columns);
             }
@@ -381,7 +381,7 @@ fn columns_for(shown: &[String], rows: &[&Vec<EditionContent>], catalogue: &Hash
 }
 
 fn row_of(row: &SearchResultRow, columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
-    let mut out = cells_of(&row.editions, columns, prefixes);
+    let mut out = cells_of(&row.editions, &row.hidden_hits, columns, prefixes);
     out.reference = Some(place_label(&row.display_ref));
     out
 }
@@ -399,14 +399,15 @@ struct Token {
 /// A row's words in each column, the hits marked as the reader marks them (lib/searchAlignment.ts): each hot
 /// word's own coordinate and those it is aligned to are the row's hits, and any other word whose coordinate,
 /// alignment or markup names one of them is aligned to a hit. So a hit in the LXX lights the BHSA word it
-/// renders, and the NET words that render that.
-fn cells_of(units: &[EditionContent], columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
+/// renders, and the NET words that render that. `hidden_hits` are the row's hits in texts not shown (the
+/// search row's own), so the NET's "meek" is lit for a hit in a hidden SBLGNT.
+fn cells_of(units: &[EditionContent], hidden_hits: &[String], columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
     let prefix = |edition: &str| prefixes.get(edition).cloned().unwrap_or_default();
     let tokens: Vec<(&EditionContent, Vec<Token>)> = units
         .iter()
         .filter_map(|u| Some((u, serde_json::from_str::<Vec<Token>>(u.content_json.as_ref()?.get()).ok()?)))
         .collect();
-    let mut hits: HashSet<String> = HashSet::new();
+    let mut hits: HashSet<String> = hidden_hits.iter().cloned().collect();
     for (u, toks) in &tokens {
         let p = prefix(&u.edition);
         for t in toks.iter().filter(|t| t.temp.as_deref() == Some("hot")) {
@@ -743,10 +744,25 @@ mod tests {
             .map(|s| (s.to_string(), Column { label: s.to_string(), rtl: false, script: Script::Latin }))
             .collect();
         let prefixes: HashMap<String, String> = [("bible.bhsa".into(), "h".into()), ("bible.rahlfs_lxx".into(), "l".into())].into();
-        let row = cells_of(&units, &columns, &prefixes);
+        let row = cells_of(&units, &[], &columns, &prefixes);
         assert_eq!(marks(&row.cells[0]), [("וָאִירָ֑א", false, true), ("כִּֽי", false, false)]);
         assert_eq!(marks(&row.cells[1]), [("καὶ", false, false), ("ἐφοβήθην", true, false)]);
         assert_eq!(marks(&row.cells[2]), [("I", false, false), ("was", false, true), ("afraid", false, true), ("because", false, false)]);
+    }
+
+    #[test]
+    fn a_hit_in_a_hidden_text_lights_the_shown_words_aligned_to_it() {
+        let units = vec![EditionContent {
+            edition: "bible.net".into(),
+            display_ref: vec!["MAT".into(), "5".into(), "5".into()],
+            content_type: "verse".into(),
+            offset: 0,
+            content_html: Some(r#"<span data-h="g1694">Blessed</span> <span data-h="g1696">meek</span>"#.into()),
+            content_json: None,
+        }];
+        let columns = vec![("bible.net".to_string(), Column { label: "NET".into(), rtl: false, script: Script::Latin })];
+        let row = cells_of(&units, &["g1696".into()], &columns, &HashMap::new());
+        assert_eq!(marks(&row.cells[0]), [("Blessed", false, false), ("meek", false, true)]);
     }
 
     #[test]

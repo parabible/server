@@ -710,11 +710,17 @@ impl TextService {
                 .filter(|edition| !editions.contains(edition))
                 .cloned()
                 .collect();
+            let hidden_hits = if hidden_match_editions.is_empty() {
+                Vec::new()
+            } else {
+                hidden_hit_coordinates(&self.artifacts, editions, &hit.hot_token_keys)
+            };
 
             rows.push(SearchResultRow {
                 display_ref,
                 search_edition: hit.search_edition.clone(),
                 hidden_match_editions,
+                hidden_hits,
                 editions: editions_content,
             });
         }
@@ -1444,6 +1450,30 @@ fn index_text_units(
         .push(unit.clone());
     }
     map
+}
+
+/// A row's `hidden_hits`: the coordinates its hits in undisplayed editions
+/// light, less those its displayed hits light already. A Hebrew search with
+/// the BHSA shown and the scrolls hidden adds nothing; with only the NET
+/// shown, it adds the BHSA words the NET renders.
+fn hidden_hit_coordinates(artifacts: &Artifacts, editions: &[String], hot_token_keys: &[String]) -> Vec<String> {
+    let mut shown: HashSet<String> = HashSet::new();
+    let mut hidden: BTreeSet<String> = BTreeSet::new();
+    for key in hot_token_keys {
+        let Some((edition, id)) = key.rsplit_once(':') else {
+            continue;
+        };
+        let Ok(id) = id.parse::<u64>() else {
+            continue;
+        };
+        let coordinates = artifacts.hit_coordinates(edition, id);
+        if editions.iter().any(|e| e == edition) {
+            shown.extend(coordinates);
+        } else {
+            hidden.extend(coordinates);
+        }
+    }
+    hidden.into_iter().filter(|c| !shown.contains(c)).collect()
 }
 
 /// Inject `"temp": "hot"` or `"temp": "warm"` into `content_json` token objects.

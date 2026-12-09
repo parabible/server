@@ -65,6 +65,10 @@ pub struct Artifacts {
     /// Pentateuch and the scrolls to the BHSA, the Septuagint's alternate
     /// texts to the primary Rahlfs. See `is_witness`.
     witnesses: std::collections::HashSet<String>,
+    /// edition slug -> the prefix its token ids carry as word coordinates
+    /// (`textual_editions.coordinate_prefix`: `g` for the SBLGNT, `h` for the
+    /// BHSA). Only original-language editions have one.
+    coordinate_prefixes: HashMap<String, String>,
     /// tradition -> its reference edition (fixtures/traditions.json): the complete
     /// edition whose labels define what a passage is in that reading order.
     reference_editions: HashMap<String, String>,
@@ -121,6 +125,22 @@ pub fn languages_from_meta(meta: &serde_json::Value) -> (HashMap<String, String>
         })
         .collect();
     (languages, witnesses)
+}
+
+/// `edition_slug -> coordinate_prefix` from meta.json's `textual_editions`, for
+/// the editions that have one.
+pub fn coordinate_prefixes_from_meta(meta: &serde_json::Value) -> HashMap<String, String> {
+    meta.get("textual_editions")
+        .and_then(|v| v.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let prefix = row.get("coordinate_prefix")?.as_str().filter(|p| !p.is_empty())?;
+                    Some((row.get("edition_slug")?.as_str()?.to_string(), prefix.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn navigation_editions_from_meta(meta: &serde_json::Value) -> HashMap<String, String> {
@@ -196,6 +216,7 @@ impl Artifacts {
         let reference_editions = reference_editions_from_meta(&docs.meta);
         let navigation_editions = navigation_editions_from_meta(&docs.meta);
         let (languages, witnesses) = languages_from_meta(&docs.meta);
+        let coordinate_prefixes = coordinate_prefixes_from_meta(&docs.meta);
         let surfaces = SurfaceTable::build(docs.surfaces());
         Ok(Self {
             range: RangeIndex::open(dir)?,
@@ -215,7 +236,26 @@ impl Artifacts {
             navigation_editions,
             languages,
             witnesses,
+            coordinate_prefixes,
         })
+    }
+
+    /// The coordinates a word lights as a search hit, as the clients read a
+    /// hot word (lib/searchAlignment.ts): its own, when its edition's words
+    /// are coordinates, and those of the originals it renders (what a
+    /// translation's markup names in `data-h` and a token list in `h`). A
+    /// displayed word naming any of them is aligned to the hit.
+    pub fn hit_coordinates(&self, edition: &str, token_id: u64) -> Vec<String> {
+        let Some(token) = self.docs.token_number(edition, token_id) else {
+            return Vec::new();
+        };
+        std::iter::once(token)
+            .chain(self.align.coordinates(token))
+            .filter_map(|t| {
+                let prefix = self.coordinate_prefixes.get(self.docs.token_edition(t)?)?;
+                Some(format!("{prefix}{}", self.docs.token_local_id(t)?))
+            })
+            .collect()
     }
 
     /// The edition whose labels define a passage in `tradition`, if declared.

@@ -309,6 +309,14 @@ pub struct SearchResultRow {
     /// are not displayed. The client uses this to explain undisplayed matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_match_editions: Vec<String>,
+    /// The word coordinates of the hits in those editions that the displayed
+    /// hits do not already account for: each hot word's own coordinate and
+    /// those of the originals it renders (`g1696` for a hidden SBLGNT hit).
+    /// A displayed word whose `data-h` or `h` names one is aligned to a hit,
+    /// so a translation can show where the match is though its source is
+    /// hidden. Sorted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_hits: Vec<String>,
     /// Text content from each requested edition
     pub editions: Vec<EditionContent>,
 }
