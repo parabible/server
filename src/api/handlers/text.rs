@@ -21,7 +21,7 @@ pub struct TextParams {
     #[param(example = "bible.sblgnt,bible.net")]
     pub editions: String,
     /// Read `ref` in this edition's reference scheme instead of the base
-    /// edition's: `ref=AJ 1.1&scheme=josephus.whiston` is Whiston's chapter 1
+    /// edition's: `ref=Ant 1.1&scheme=josephus.whiston` is Whiston's chapter 1
     /// (Niese 1.27-33) whichever edition is the base. `/v1/structure` says
     /// which scheme a book's chapters follow.
     #[param(example = "josephus.whiston")]

@@ -1006,17 +1006,16 @@
       "display_name": "Ignatius to Ephesians",
       "abbrev": "IgnEph",
       "aliases": [
-        "igneph",
         "Ign.Eph"
       ]
     },
     {
       "id": 1004,
       "display_name": "Ignatius to Magnesians",
-      "abbrev": "IgnMag",
+      "abbrev": "IgnMagn",
       "aliases": [
-        "ignmag",
-        "Ign.Magn"
+        "Ign.Magn",
+        "IgnMag"
       ]
     },
     {
@@ -1024,7 +1023,6 @@
       "display_name": "Ignatius to Trallians",
       "abbrev": "IgnTrall",
       "aliases": [
-        "igntrall",
         "Ign.Trall"
       ]
     },
@@ -1033,7 +1031,6 @@
       "display_name": "Ignatius to Romans",
       "abbrev": "IgnRom",
       "aliases": [
-        "ignrom",
         "Ign.Rom"
       ]
     },
@@ -1042,7 +1039,6 @@
       "display_name": "Ignatius to Philadelphians",
       "abbrev": "IgnPhld",
       "aliases": [
-        "ignphld",
         "Ign.Phld"
       ]
     },
@@ -1051,7 +1047,6 @@
       "display_name": "Ignatius to Smyrnaeans",
       "abbrev": "IgnSmyrn",
       "aliases": [
-        "ignsmyrn",
         "Ign.Smyrn"
       ]
     },
@@ -1060,7 +1055,6 @@
       "display_name": "Ignatius to Polycarp",
       "abbrev": "IgnPol",
       "aliases": [
-        "ignpol",
         "Ign.Poly"
       ]
     },
@@ -1069,7 +1063,6 @@
       "display_name": "Polycarp to Philippians",
       "abbrev": "PolPhil",
       "aliases": [
-        "polphil",
         "Pol.Phil"
       ]
     },
@@ -1077,18 +1070,13 @@
       "id": 1011,
       "display_name": "Didache",
       "abbrev": "Did",
-      "aliases": [
-        "did",
-        "didache"
-      ]
+      "aliases": []
     },
     {
       "id": 1012,
       "display_name": "Epistle of Barnabas",
       "abbrev": "Barn",
       "aliases": [
-        "barn",
-        "barnabas",
         "Barnabas"
       ]
     },
@@ -1097,8 +1085,6 @@
       "display_name": "Shepherd of Hermas",
       "abbrev": "Herm",
       "aliases": [
-        "herm",
-        "hermas",
         "Hermas"
       ]
     },
@@ -1107,18 +1093,16 @@
       "display_name": "Martyrdom of Polycarp",
       "abbrev": "MartPol",
       "aliases": [
-        "martpol",
         "Mart.Pol"
       ]
     },
     {
       "id": 1015,
       "display_name": "Epistle to Diognetus",
-      "abbrev": "Diog",
+      "abbrev": "Diogn",
       "aliases": [
-        "diog",
-        "diognetus",
-        "Diognetus"
+        "Diognetus",
+        "Diog"
       ]
     },
     {
@@ -1403,7 +1387,6 @@
         "abraham",
         "abrahamo",
         "de abrahamo",
-        "life",
         "on the life of abraham"
       ]
     },
@@ -1417,7 +1400,6 @@
         "ios.",
         "iosepho",
         "joseph",
-        "life",
         "on the life of joseph"
       ]
     },
@@ -1427,12 +1409,10 @@
       "abbrev": "Mos",
       "aliases": [
         "de vita mosis",
-        "life",
         "mos",
         "mos.",
         "moses",
         "on the life of moses",
-        "vita",
         "vita mosis"
       ]
     },
@@ -1517,9 +1497,7 @@
         "contempl.",
         "contemplative",
         "de vita contemplativa",
-        "life",
         "on the contemplative life",
-        "vita",
         "vita contemplativa"
       ]
     },
@@ -1570,48 +1548,43 @@
     {
       "id": 4001,
       "display_name": "Jewish Antiquities",
-      "abbrev": "AJ",
+      "abbrev": "Ant",
       "aliases": [
+        "AJ",
         "a.j.",
-        "aj",
         "aj.",
-        "ant",
         "ant.",
         "antiquitates",
         "antiquitates judaicae",
         "antiquities",
         "jewish",
-        "jewish antiquities",
         "josephus ant"
       ]
     },
     {
       "id": 4002,
       "display_name": "The Life",
-      "abbrev": "Vita",
+      "abbrev": "Life",
       "aliases": [
-        "life",
-        "the life",
+        "Vita",
         "vit",
         "vit.",
-        "vita",
         "vita."
       ]
     },
     {
       "id": 4003,
       "display_name": "Against Apion",
-      "abbrev": "CAp",
+      "abbrev": "AgAp",
       "aliases": [
+        "CAp",
         "ag ap",
         "ag. ap.",
         "ag.ap.",
         "against",
-        "against apion",
         "ap",
         "apion",
         "c.ap.",
-        "cap",
         "cap.",
         "contra",
         "contra apionem"
@@ -1620,18 +1593,16 @@
     {
       "id": 4004,
       "display_name": "Jewish War",
-      "abbrev": "BJ",
+      "abbrev": "JW",
       "aliases": [
+        "BJ",
         "b.j.",
         "bell",
         "bellum",
         "bellum judaicum",
-        "bj",
         "bj.",
         "j.w.",
         "jewish",
-        "jewish war",
-        "jw",
         "war"
       ]
     }

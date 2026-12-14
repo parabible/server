@@ -120,6 +120,22 @@ Book identifiers map to numeric IDs:
 - Matthew = 40, Mark = 41, ..., Revelation = 66
 - 1 Clement = 1001, ..., Shepherd of Hermas = 1013
 
+A book goes by one name and one number everywhere, and the data decides them
+(data3's `lib/work_ids.py`): the token its references use is its `abbrev` in
+`src/data/books.json`, so `/v1/corpora`, `/v1/structure`, an edition's `books`
+and the first part of a `display_ref` agree, and the clients' book tables are
+keyed the same way. A token is one word with no period in it, since a
+reference divides its numbers with periods: the USFM code for a book of the
+Bible (`GEN`, `1MA`), and for the Apostolic Fathers, Philo and Josephus the SBL
+Handbook abbreviation without its periods and spaces (`IgnEph`, `Barn`, `Opif`,
+`Ant`, `JW`).
+Whatever else a book has gone by is an alias there and still read in a
+reference: the Fathers' and Josephus's tokens until November 2026 (`Ign.Eph`, `Barnabas`,
+`AJ`, `Vita`) and the abbreviations this table once had of its own (`IgnMag`,
+`Diog`). `api/catalogue_tests.rs` reads the artifacts' reference dictionary
+and fails when it names a book otherwise, as artifacts built before a renaming
+do.
+
 ### 4.3 Response Format
 
 All responses use JSON. Text retrieval returns rows aligned by master_ref_start:

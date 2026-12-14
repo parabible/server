@@ -156,8 +156,8 @@ impl TextService {
                 positions.dedup();
                 if positions.is_empty() {
                     // Not a unit of this edition but perhaps a level above one:
-                    // `AJ 1.1` in Whiston's book.chapter.paragraph is chapter 1,
-                    // every row whose reference begins AJ|1|1.
+                    // `Ant 1.1` in Whiston's book.chapter.paragraph is chapter 1,
+                    // every row whose reference begins Ant|1|1.
                     let prefixes: Vec<Vec<String>> = book
                         .reference_tokens
                         .iter()
@@ -585,18 +585,27 @@ impl TextService {
             .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
         let base_tradition = self.order_tradition_for(base).await?;
         let index = &artifacts.range;
-        let span_in = |edition: &str, book: &str| -> Option<(String, u32, u32)> {
+        // A book's rows are found by the name the edition's references give it. That is the
+        // abbreviation the book list goes by (`api/catalogue_tests.rs` holds the two together), but
+        // nothing here depends on it: any name the book answers to will do, as when a reference is
+        // resolved.
+        let span_in = |edition: &str, names: &[String]| -> Option<(String, String, u32, u32)> {
             let tradition = artifacts.order_tradition(edition)?;
-            index
-                .prefix_span(edition, tradition, std::slice::from_ref(&book.to_string()))
-                .map(|(lo, hi)| (tradition.to_string(), lo, hi))
+            names.iter().find_map(|name| {
+                index
+                    .prefix_span(edition, tradition, std::slice::from_ref(name))
+                    .map(|(lo, hi)| (name.clone(), tradition.to_string(), lo, hi))
+            })
         };
         let mut books = Vec::new();
         for book in self.get_books_for_editions(editions).await? {
             let token = book.abbreviation;
+            let names = lookup_book_by_reference_token(&token)
+                .map(|spec| spec.reference_tokens)
+                .unwrap_or_else(|| vec![token.clone()]);
             // The book's corpus, from whichever displayed edition has it.
             let corpus = editions.iter().find_map(|edition| {
-                let (tradition, lo, _) = span_in(edition, &token)?;
+                let (_, tradition, lo, _) = span_in(edition, &names)?;
                 index.verse_at(edition, &tradition, lo).map(|verse| verse.corpus)
             });
             let mut candidates: Vec<&str> = Vec::new();
@@ -607,9 +616,9 @@ impl TextService {
                 candidates.push(reference);
             }
             candidates.extend(editions.iter().map(String::as_str));
-            let Some((scheme, tradition, lo, hi)) = candidates
+            let Some((scheme, name, tradition, lo, hi)) = candidates
                 .iter()
-                .find_map(|edition| span_in(edition, &token).map(|(t, lo, hi)| (edition.to_string(), t, lo, hi)))
+                .find_map(|edition| span_in(edition, &names).map(|(name, t, lo, hi)| (edition.to_string(), name, t, lo, hi)))
             else {
                 continue;
             };
@@ -617,7 +626,8 @@ impl TextService {
                 .filter_map(|pos| index.verse_at(&scheme, &tradition, pos))
                 .map(|verse| verse.verse_reference);
             books.push(BookStructure {
-                chapters: structure_nodes(&token, references),
+                // Its chapters are named as the scheme's references name the book, so each can be asked for as it stands.
+                chapters: structure_nodes(&name, references),
                 book: token,
                 scheme,
             });
@@ -2442,7 +2452,7 @@ mod tests {
 
 /// The chapter tree of one book from its references in reading order. A
 /// reference's chapter path is every token between the book and the unit
-/// (`["AJ","1","1","4"]` -> 1 > 1; `["SIR","prologue","3"]` -> prologue); a
+/// (`["Ant","1","1","4"]` -> 1 > 1; `["SIR","prologue","3"]` -> prologue); a
 /// chapter-level row such as a Psalm's superscription (`["PSA","3"]`) counts
 /// toward its chapter. Nodes keep first-seen order, which is reading order.
 pub fn structure_nodes(book: &str, references: impl Iterator<Item = Vec<String>>) -> Vec<StructureNode> {
@@ -2483,13 +2493,13 @@ mod structure_tests {
 
     #[test]
     fn two_level_scheme_nests_chapters_under_books() {
-        let nodes = structure_nodes("AJ", refs(&["AJ|1|pr|1", "AJ|1|pr|2", "AJ|1|1|1", "AJ|2|1|1", "BJ|1|1|1"]));
+        let nodes = structure_nodes("Ant", refs(&["Ant|1|pr|1", "Ant|1|pr|2", "Ant|1|1|1", "Ant|2|1|1", "JW|1|1|1"]));
         assert_eq!(nodes.len(), 2);
-        assert_eq!(nodes[0].reference, "AJ 1");
+        assert_eq!(nodes[0].reference, "Ant 1");
         assert_eq!(nodes[0].units, 3);
         let chapters: Vec<&str> = nodes[0].children.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(chapters, ["pr", "1"]);
-        assert_eq!(nodes[0].children[0].reference, "AJ 1.pr");
+        assert_eq!(nodes[0].children[0].reference, "Ant 1.pr");
         assert_eq!(nodes[0].children[0].units, 2);
         assert!(nodes[0].children[0].children.is_empty());
     }

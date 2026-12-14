@@ -8,6 +8,7 @@ use tokio::sync::RwLock;
 use crate::models::rows::TextualEditionRow;
 use crate::error::AppError;
 use crate::models::domain::{Edition, EditionUrl};
+use crate::models::reference::lookup_book_by_reference_token;
 
 pub struct EditionService {
     cache: RwLock<Option<EditionCache>>,
@@ -125,10 +126,20 @@ impl EditionService {
             // original-language edition's token ids carry, and the parents a
             // translation is aligned to (lib/word_alignment.py).
             let extras = raw.as_array().cloned().unwrap_or_default();
+            let mut books = self.artifacts.range.edition_books();
             rows.into_iter()
                 .zip(extras)
                 .map(|(row, extra)| {
                     let mut edition: Edition = row.into();
+                    // Listed under the name the book table gives each, which the data's
+                    // own is held to (`api/catalogue_tests.rs`); a token the table does
+                    // not know is passed on as it stands.
+                    for token in books.remove(&edition.slug).unwrap_or_default() {
+                        let name = lookup_book_by_reference_token(&token).map_or(token, |book| book.abbrev);
+                        if !edition.books.contains(&name) {
+                            edition.books.push(name);
+                        }
+                    }
                     edition.coordinate_prefix = extra
                         .get("coordinate_prefix")
                         .and_then(|v| v.as_str())
@@ -183,6 +194,7 @@ impl From<TextualEditionRow> for Edition {
             copyright_holders: row.copyright_holders,
             urls,
             corpora: row.corpora,
+            books: Vec::new(),
             order_tradition: row.order_tradition,
             has_word_level_data: row.has_word_level_data != 0,
             has_apparatus: row.has_apparatus != 0,

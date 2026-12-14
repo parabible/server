@@ -779,6 +779,41 @@ impl RangeIndex {
         out
     }
 
+    /// The book tokens each edition has text under, as its references name
+    /// them, in the edition's own reading order (its verse_id, as above, so
+    /// walking every tradition's spine of an edition changes nothing). This
+    /// is what an edition covers at the level a reader navigates by: a scroll
+    /// of Isaiah is in the Old Testament and has nothing for Genesis.
+    pub fn edition_books(&self) -> HashMap<String, Vec<String>> {
+        let mut first_seen: HashMap<&str, HashMap<&str, u32>> = HashMap::new();
+        for ((edition, _tradition), meta) in &self.meta {
+            let books = first_seen.entry(edition.as_str()).or_default();
+            for pos in 0..meta.len {
+                let base = (meta.row_base + pos) * ROW_BYTES;
+                let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
+                    continue;
+                };
+                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
+                let Some(book) = self.refs.get(ref_id).and_then(|reference| reference.first()) else {
+                    continue;
+                };
+                let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
+                books
+                    .entry(book.as_str())
+                    .and_modify(|seen| *seen = (*seen).min(verse_id))
+                    .or_insert(verse_id);
+            }
+        }
+        first_seen
+            .into_iter()
+            .map(|(edition, books)| {
+                let mut books: Vec<(&str, u32)> = books.into_iter().collect();
+                books.sort_by_key(|(book, verse_id)| (*verse_id, *book));
+                (edition.to_string(), books.into_iter().map(|(book, _)| book.to_string()).collect())
+            })
+            .collect()
+    }
+
     /// Raw record at a position, without materialising strings.
     fn raw_row(&self, meta: &SpineMeta, pos: usize) -> Option<(u32, u32, u8)> {
         let base = (meta.row_base + pos) * ROW_BYTES;

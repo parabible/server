@@ -630,7 +630,7 @@ fn split_fallback_tail(book: &BookSpec, tokens: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Works cited with dotted references (1Clem 5.2, Opif 12, AJ 1.12) rather
+/// Works cited with dotted references (1Clem 5.2, Opif 12, Ant 1.12) rather
 /// than chapter:verse: everything outside the biblical id range.
 fn is_dotted_reference_book(book: &BookSpec) -> bool {
     book.id >= 1001
@@ -702,7 +702,7 @@ mod tests {
         let ant = parse_reference("Ant. 18:62").unwrap();
         match ant.selector {
             ReferenceSelector::Exact { book, tail } => {
-                assert_eq!(book.abbrev, "AJ");
+                assert_eq!(book.abbrev, "Ant");
                 assert_eq!(tail, vec!["18", "62"]);
             }
             other => panic!("unexpected selector: {:?}", other),
@@ -710,7 +710,7 @@ mod tests {
         let apion = parse_reference("Ag. Ap. 2:52-53").unwrap();
         match apion.selector {
             ReferenceSelector::Range { book, start_tail, end_tail } => {
-                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(book.abbrev, "AgAp");
                 assert_eq!(start_tail, vec!["2", "52"]);
                 assert_eq!(end_tail, vec!["2", "53"]);
             }
@@ -719,7 +719,7 @@ mod tests {
         let dotted = parse_reference("Ag. Ap. 2.52").unwrap();
         match dotted.selector {
             ReferenceSelector::Exact { book, tail } => {
-                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(book.abbrev, "AgAp");
                 assert_eq!(tail, vec!["2", "52"]);
             }
             other => panic!("unexpected selector: {:?}", other),
@@ -727,7 +727,7 @@ mod tests {
         let spaced = parse_reference("Against Apion 2").unwrap();
         match spaced.selector {
             ReferenceSelector::Chapter { book, chapter } => {
-                assert_eq!(book.abbrev, "CAp");
+                assert_eq!(book.abbrev, "AgAp");
                 assert_eq!(chapter, 2);
             }
             other => panic!("unexpected selector: {:?}", other),
@@ -782,15 +782,6 @@ mod tests {
 
     #[test]
     fn parses_dotted_af_references() {
-        let hermas = parse_reference("Hermas 1.1.1").unwrap();
-        match hermas.selector {
-            ReferenceSelector::Exact { book, tail } => {
-                assert_eq!(book.abbrev, "Herm");
-                assert_eq!(tail, vec!["1", "1", "1"]);
-            }
-            other => panic!("unexpected selector: {:?}", other),
-        }
-
         let herm = parse_reference("Herm 1.1.1").unwrap();
         match herm.selector {
             ReferenceSelector::Exact { book, tail } => {
@@ -800,10 +791,21 @@ mod tests {
             other => panic!("unexpected selector: {:?}", other),
         }
 
-        let barn = parse_reference("Barn 1.1").unwrap();
-        match barn.selector {
+        // What a book went by before it took its SBL abbreviation is still read.
+        let hermas = parse_reference("Hermas 1.1.1").unwrap();
+        match hermas.selector {
             ReferenceSelector::Exact { book, tail } => {
-                assert_eq!(book.abbrev, "Barn");
+                assert_eq!(book.abbrev, "Herm");
+                assert_eq!(tail, vec!["1", "1", "1"]);
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+
+        // A former name with a period in it, before a reference divided by periods.
+        let ignatius = parse_reference("Ign.Eph 1.1").unwrap();
+        match ignatius.selector {
+            ReferenceSelector::Exact { book, tail } => {
+                assert_eq!(book.abbrev, "IgnEph");
                 assert_eq!(tail, vec!["1", "1"]);
             }
             other => panic!("unexpected selector: {:?}", other),
@@ -854,15 +856,53 @@ mod tests {
     }
 
     #[test]
-    fn resolves_af_database_reference_tokens() {
-        let ignatius = lookup_book_by_reference_token("Ign.Eph").unwrap();
-        assert_eq!(ignatius.abbrev, "IgnEph");
+    fn josephus_goes_by_his_sbl_abbreviations_and_still_by_the_latin() {
+        for (name, abbrev) in [
+            ("Ant", "Ant"),
+            ("AJ", "Ant"),
+            ("JW", "JW"),
+            ("BJ", "JW"),
+            ("AgAp", "AgAp"),
+            ("CAp", "AgAp"),
+            ("Life", "Life"),
+            ("Vita", "Life"),
+        ] {
+            assert_eq!(lookup_book_by_reference_token(name).unwrap().abbrev, abbrev, "{name}");
+        }
+        // Artifacts built before the renaming are still asked under the old token.
+        let war = parse_reference("JW 1.1").unwrap();
+        let candidates = war.exact_references();
+        assert!(candidates.contains(&vec!["JW".into(), "1".into(), "1".into()]));
+        assert!(candidates.contains(&vec!["BJ".into(), "1".into(), "1".into()]));
+    }
 
+    #[test]
+    fn resolves_af_database_reference_tokens() {
+        // Every name each of the Apostolic Fathers has gone by names the same book: the
+        // SBL abbreviation, the data's token until November 2026, and the abbreviations
+        // this table once had of its own.
+        for (name, abbrev) in [
+            ("IgnEph", "IgnEph"),
+            ("Ign.Eph", "IgnEph"),
+            ("IgnMagn", "IgnMagn"),
+            ("Ign.Magn", "IgnMagn"),
+            ("IgnMag", "IgnMagn"),
+            ("Ign.Poly", "IgnPol"),
+            ("Pol.Phil", "PolPhil"),
+            ("Didache", "Did"),
+            ("Barnabas", "Barn"),
+            ("Mart.Pol", "MartPol"),
+            ("Diognetus", "Diogn"),
+            ("Diog", "Diogn"),
+        ] {
+            assert_eq!(lookup_book_by_reference_token(name).unwrap().abbrev, abbrev, "{name}");
+        }
+
+        // A reference is looked for under each of them, so artifacts built before the
+        // renaming still answer.
         let barnabas = parse_reference("Barn 1:1").unwrap();
-        assert!(barnabas.exact_references().contains(&vec![
-            "Barnabas".into(),
-            "1".into(),
-            "1".into()
-        ]));
+        let candidates = barnabas.exact_references();
+        assert!(candidates.contains(&vec!["Barn".into(), "1".into(), "1".into()]));
+        assert!(candidates.contains(&vec!["Barnabas".into(), "1".into(), "1".into()]));
     }
 }

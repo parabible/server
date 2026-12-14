@@ -49,7 +49,7 @@ pub struct BookStructure {
 pub struct StructureNode {
     /// the level's token ("3", "prologue", "pr")
     pub id: String,
-    /// a reference `/v1/text` resolves to exactly this node ("AJ 1.pr", "SIR prologue")
+    /// a reference `/v1/text` resolves to exactly this node ("Ant 1.pr", "SIR prologue")
     pub reference: String,
     /// alignable units under the node
     pub units: u32,
@@ -77,6 +77,14 @@ pub struct Edition {
     pub copyright_holders: Vec<String>,
     pub urls: Vec<EditionUrl>,
     pub corpora: Vec<String>,
+    /// The books the edition has any text for, each by its token (`GEN`,
+    /// `IgnEph`: what `/v1/corpora` and `/v1/structure` call it, what `ref=`
+    /// takes and the first part of a `display_ref`), in the edition's reading
+    /// order. `corpora` says where an edition belongs; this says where it can
+    /// be read, which for a fragmentary witness is far less: a scroll of
+    /// Isaiah is `ot` and has no Genesis. A client showing several texts uses
+    /// it to tell which of them have the book being read.
+    pub books: Vec<String>,
     /// Reading order the edition follows: `default`, `bhs` or `lxx`.
     pub order_tradition: String,
     pub has_word_level_data: bool,
