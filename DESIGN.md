@@ -439,6 +439,10 @@ Environment-based configuration with sensible defaults:
 | `ARTIFACT_DIR` | `/artifacts` | Serving artifacts built by data3 (`pb3-compile`); the server will not start without them |
 | `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `3000` | Server port |
+| `COMPUTE_PERMITS` | the cores available | Request jobs that may run at once (§7.4); half of them, at least one, may be heavy |
+| `REQUEST_TIMEOUT_SECS` | `8` (`300` in a debug build) | The longest a request may take (§7.4); a job waits at most 3/8 of it for a permit |
+| `ANALYTICS_DB` | unset | The SQLite file analytics events go to; unset, they are dropped |
+| `ANALYTICS_MAX_MB` | `1024` | The most that file may grow to; events past it are dropped (§7.4) |
 
 ### 6.6 Input Validation Strategy
 
@@ -510,6 +514,45 @@ All list endpoints support pagination to avoid large result sets:
 - `/v1/search`: page, pageSize parameters
 - Results include total count for UI pagination
 
+### 7.4 Request Isolation
+
+Searches, passages, profiles and preview cards read the mapped artifacts
+without awaiting anything, so on the async workers they held a worker for
+their whole length: with 32 wide searches in flight on 16 cores, `/health`
+took 1.9 s to answer. They now run as jobs on the blocking pool
+(`api/compute.rs`), each holding a permit: `COMPUTE_PERMITS` in all, at most
+half of them heavy (a lexeme profile, a search with `searchEditions=all` or
+an `aligned`/`unaligned` predicate, a preview card), so the async workers
+stay free and heavy work cannot crowd out light. Production's container has
+two CPUs, so two permits, one of them heavy. A job that cannot get its
+permits within 3/8 of the request timeout (3 s) is refused with 503, code
+`BUSY` and `Retry-After`, while there is still time to do the work. The
+permits travel with the job: a request that times out or whose client leaves
+does not free them until its work is done, so retries cannot stack work up.
+The services are `async fn`s whose bodies never wait on I/O, and a job drives
+one with `Handle::block_on` and serializes its response on the same thread.
+
+Measured on 16 cores against the previous build: `/health` and a light
+`/v1/text` stay at 1-5 ms under 32 and 96 concurrent wide searches (were 1.2
+and 4.2 s); at 96 the excess is refused rather than queued for 8.7 s; the
+search benchmark's payloads are identical and its timings unchanged.
+
+Every request is limited to `REQUEST_TIMEOUT_SECS` (8 s; 503 after that) and
+a panic is a 500 (`api/routes.rs`). At two CPUs the slowest request measured
+is the first profile of καί, about 1.6 s; the rest of a first profile is
+0.2-0.4 s, a wide search 0.45 s, the largest passage 0.1 s. A first profile
+used to be far slower: a lemma's rendering grouping was worked out one
+edition at a time, each a walk over every occurrence and its partners in all
+editions (over 15 s for καί), and is now worked out for every edition in one
+walk and cached (`Artifacts::grouping`). The profile tables are built at
+startup rather than by the first profile. The server stops on SIGTERM or Ctrl-C by draining the
+requests in flight, then committing queued analytics events: a request only
+queues its events, and one writer thread commits them every 5 s or 500
+events, dropping them when its 1,000-submission queue is full. The file stops
+at `ANALYTICS_MAX_MB` (SQLite's `max_page_count`; an event is about 150 bytes,
+so the default gigabyte is some seven million): writes past it fail and are
+logged, and nothing is deleted, so a flood cannot push out the history.
+
 ## 8. Security Considerations
 
 ### 8.1 No Query Language
@@ -523,7 +566,17 @@ where an unknown value is simply an empty term.
 
 - Reference strings limited to reasonable length
 - Pagination bounds enforced (max page_size: 100)
-- Edition list limited to keep per-request work bounded
+- Edition list limited to keep per-request work bounded: 10 displayed, 200
+  searched or counted
+- A passage draws at most 4,000 verses from all its editions together
+  (`MAX_PASSAGE_VERSES`), refused before any content is read. Any three
+  adjacent chapters fit with every edition that has them -- the largest are
+  Ps 117-119 in ten editions (about 1,800), Josephus' JW 1 in three (about
+  2,000) and Philo's Spec 1-3 in two (1,632) -- and `api/hardening_tests.rs`
+  walks every edition's largest three-chapter window against the cap. The
+  Psalter in ten editions (25 MB) is refused.
+- A search has at most 16 terms, and a term at most 32 features counting its
+  partners'
 
 ### 8.3 CORS Configuration
 
@@ -535,8 +588,8 @@ Tower-http CORS middleware configured for frontend origins.
 
 - **WebSocket support**: Real-time search results
 - **GraphQL endpoint**: Flexible querying for complex UIs
-- **Response caching**: Redis/memcached for hot queries
-- **Rate limiting**: Tower middleware for API protection
+- **Rate limiting**: per address at Cloudflare, in front of the tunnel;
+  per key in the server once there are keys
 
 ### 9.2 Schema Evolution
 

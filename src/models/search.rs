@@ -44,6 +44,11 @@ pub enum SearchScope {
     Parallel,
 }
 
+/// The most terms one search may have.
+pub const MAX_TERMS: usize = 16;
+/// The most features one term may name, its partners' included.
+pub const MAX_TERM_FEATURES: usize = 32;
+
 /// Parse search terms from query parameters.
 ///
 /// `t.0.features.part_of_speech=noun` and `t.0.inverted=true` describe the
@@ -103,7 +108,27 @@ pub fn parse_search_terms(params: &HashMap<String, String>) -> Result<Vec<Search
         }
     }
 
+    // Each further term can multiply the work of matching distinct words to
+    // terms; each feature only narrows a term. Both caps sit well above what
+    // a person composes.
+    if terms.len() > MAX_TERMS {
+        return Err(AppError::BadRequest(format!(
+            "Too many search terms ({}; at most {MAX_TERMS})",
+            terms.len()
+        )));
+    }
     for (index, term) in &terms {
+        let features = term.features.len()
+            + [&term.aligned, &term.unaligned]
+                .iter()
+                .filter_map(|spec| spec.as_ref())
+                .map(|spec| spec.features.len())
+                .sum::<usize>();
+        if features > MAX_TERM_FEATURES {
+            return Err(AppError::BadRequest(format!(
+                "t.{index} has too many features ({features}; at most {MAX_TERM_FEATURES})"
+            )));
+        }
         for (side, spec) in [("aligned", &term.aligned), ("unaligned", &term.unaligned)] {
             if spec.as_ref().is_some_and(PartnerSpec::is_empty) {
                 return Err(AppError::BadRequest(format!(
@@ -195,5 +220,22 @@ mod tests {
         params.insert("t.0.features.lexeme".into(), "λόγος".into());
         params.insert("t.0.aligned.edition".into(), " ".into());
         assert!(parse_search_terms(&params).is_err());
+    }
+
+    #[test]
+    fn terms_and_features_are_capped() {
+        let terms = |n: usize| -> HashMap<String, String> {
+            (0..n).map(|i| (format!("t.{i}.features.part_of_speech"), "verb".into())).collect()
+        };
+        assert_eq!(parse_search_terms(&terms(MAX_TERMS)).unwrap().len(), MAX_TERMS);
+        assert!(parse_search_terms(&terms(MAX_TERMS + 1)).is_err());
+
+        let mut wide: HashMap<String, String> = (0..MAX_TERM_FEATURES - 1)
+            .map(|i| (format!("t.0.features.f{i}"), "x".into()))
+            .collect();
+        wide.insert("t.0.aligned.lexeme".into(), "x".into());
+        assert!(parse_search_terms(&wide).is_ok());
+        wide.insert("t.0.unaligned.lexeme".into(), "x".into());
+        assert!(parse_search_terms(&wide).is_err());
     }
 }

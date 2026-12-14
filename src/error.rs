@@ -1,5 +1,5 @@
 use axum::{
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -24,6 +24,11 @@ pub enum AppError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+
+    /// The server has more work in hand than it can start within a few
+    /// seconds (`crate::api::compute`).
+    #[error("The server is busy; try again shortly")]
+    Busy,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -55,15 +60,19 @@ impl IntoResponse for AppError {
                 tracing::warn!(error_type = "unknown_feature", error = %msg, "Unknown feature");
                 (StatusCode::BAD_REQUEST, "UNKNOWN_FEATURE")
             }
+            AppError::Busy => {
+                tracing::warn!(error_type = "busy", "Refused: no compute permit in time");
+                (StatusCode::SERVICE_UNAVAILABLE, "BUSY")
+            }
         };
 
-        (
-            status,
-            Json(ErrorResponse {
-                error: self.to_string(),
-                code,
-            }),
-        )
-            .into_response()
+        let body = Json(ErrorResponse {
+            error: self.to_string(),
+            code,
+        });
+        if matches!(self, AppError::Busy) {
+            return (status, [(header::RETRY_AFTER, "2"), (header::CACHE_CONTROL, "no-store")], body).into_response();
+        }
+        (status, body).into_response()
     }
 }

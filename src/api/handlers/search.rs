@@ -1,6 +1,6 @@
 use axum::{
     extract::{Query, State},
-    Json,
+    response::Response,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use utoipa::IntoParams;
 
+use crate::api::compute::{self, Cost};
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::SearchResponse;
@@ -164,7 +165,34 @@ fn default_page_size() -> u32 {
 pub async fn search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchParams>,
-) -> Result<Json<SearchResponse>, AppError> {
+) -> Result<Response, AppError> {
+    let cost = search_cost(&params);
+    let job_state = Arc::clone(&state);
+    state
+        .compute
+        .run(cost, move || async move { compute::json(&run_search(job_state, params).await?) })
+        .await
+}
+
+/// A search over every edition, or one that walks the alignment, reads
+/// several times the postings of an ordinary one: half a second or more.
+fn search_cost(params: &SearchParams) -> Cost {
+    let everywhere = params
+        .search_editions
+        .as_deref()
+        .is_some_and(|spec| spec.trim().eq_ignore_ascii_case("all"));
+    let aligned = params
+        .other
+        .keys()
+        .any(|key| key.starts_with("t.") && (key.contains(".aligned.") || key.contains(".unaligned.")));
+    if everywhere || aligned {
+        Cost::Heavy
+    } else {
+        Cost::Light
+    }
+}
+
+pub(crate) async fn run_search(state: Arc<AppState>, params: SearchParams) -> Result<SearchResponse, AppError> {
     let editions = validate_editions(&params.editions)?;
     state
         .edition_service
@@ -286,10 +314,10 @@ pub async fn search(
         "Search executed"
     );
 
-    Ok(Json(SearchResponse {
+    Ok(SearchResponse {
         total_results: total,
         page,
         page_size,
         results,
-    }))
+    })
 }

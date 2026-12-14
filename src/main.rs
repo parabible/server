@@ -32,6 +32,11 @@ async fn main() {
 
     // Create application state
     let state = Arc::new(AppState::new());
+    tracing::info!(
+        compute_permits = CONFIG.compute_permits,
+        request_timeout_secs = CONFIG.request_timeout.as_secs(),
+        "Request limits"
+    );
     // The first profile would otherwise build these tables itself.
     let warm = Arc::clone(&state);
     tokio::spawn(async move {
@@ -47,7 +52,7 @@ async fn main() {
     });
 
     // Build router with middleware
-    let app = create_router(state)
+    let app = create_router(state.clone())
         .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
@@ -61,5 +66,39 @@ async fn main() {
     tracing::info!("Starting Parabible API server on {}", addr);
 
     let listener = TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+
+    // Requests have drained; commit the analytics still queued.
+    state.analytics.close();
+    tracing::info!("Stopped");
+}
+
+/// SIGTERM (a deploy stopping the container) or Ctrl-C: stop accepting and
+/// let requests in flight finish.
+async fn shutdown_signal() {
+    let interrupt = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(%err, "could not listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = interrupt => {},
+        _ = terminate => {},
+    }
+    tracing::info!("Shutting down");
 }

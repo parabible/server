@@ -38,6 +38,13 @@ struct BookChapterRow {
     min_verse_id: u32,
 }
 
+/// The most verses one passage may draw from all its editions together. Any
+/// three adjacent chapters fit with every edition that has them: the largest
+/// are Ps 117-119 in ten editions (about 1,800), Josephus' JW 1 in its three
+/// (about 2,000) and Philo's Spec 1-3 in his two (1,632). A test walks every
+/// edition's largest three-chapter windows against it.
+pub const MAX_PASSAGE_VERSES: usize = 4_000;
+
 /// Lightweight ref_lookup row for cross-edition search result assembly.
 #[derive(Debug, Clone)]
 struct DisplayRefRow {
@@ -430,6 +437,15 @@ impl TextService {
             .await?;
 
         trim_beyond_passage_tail(&mut display_verses, last_slot, &tail_verse);
+
+        // Refused before any content is read: past this a request is a bulk
+        // download (the Psalter in ten editions was 25 MB), not a page to read.
+        if display_verses.len() > MAX_PASSAGE_VERSES {
+            return Err(AppError::BadRequest(format!(
+                "Passage too long to serve at once: {} verses across the editions requested (at most {MAX_PASSAGE_VERSES}); ask for fewer chapters or editions",
+                display_verses.len()
+            )));
+        }
 
         // Every unit some displayed edition has inside the passage but the base
         // does not gets a row of its own, with the base's cell empty, in the

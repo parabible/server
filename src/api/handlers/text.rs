@@ -1,11 +1,12 @@
 use axum::{
     extract::{Query, State},
-    Json,
+    response::Response,
 };
 use serde::Deserialize;
 use std::sync::Arc;
 use utoipa::IntoParams;
 
+use crate::api::compute::{self, Cost};
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::TextResponse;
@@ -42,7 +43,7 @@ pub struct TextParams {
     params(TextParams),
     responses(
         (status = 200, description = "Parallel text content", body = TextResponse),
-        (status = 400, description = "Invalid reference or editions", body = crate::error::ErrorResponse),
+        (status = 400, description = "Invalid reference or editions, or a passage too long to serve at once (about three chapters in ten editions is the most)", body = crate::error::ErrorResponse),
         (status = 500, description = "Internal error", body = crate::error::ErrorResponse)
     ),
     tag = "Text"
@@ -51,7 +52,15 @@ pub struct TextParams {
 pub async fn get_text(
     State(state): State<Arc<AppState>>,
     Query(params): Query<TextParams>,
-) -> Result<Json<TextResponse>, AppError> {
+) -> Result<Response, AppError> {
+    let job_state = Arc::clone(&state);
+    state
+        .compute
+        .run(Cost::Light, move || async move { compute::json(&run_text(job_state, params).await?) })
+        .await
+}
+
+pub(crate) async fn run_text(state: Arc<AppState>, params: TextParams) -> Result<TextResponse, AppError> {
     let editions = validate_editions(&params.editions)?;
     state
         .edition_service
@@ -84,5 +93,5 @@ pub async fn get_text(
         "Text viewed"
     );
 
-    Ok(Json(response))
+    Ok(response)
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::analytics::Analytics;
 use crate::api::caching::build_tag;
+use crate::api::compute::Compute;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::services::{
@@ -18,6 +19,7 @@ pub struct AppState {
     pub lexeme_service: LexemeService,
     pub resource_service: ResourceService,
     pub analytics: Analytics,
+    pub compute: Compute,
     /// The ETag of every cacheable response (`crate::api::caching`).
     pub cache_tag: String,
 }
@@ -27,7 +29,7 @@ impl AppState {
         let mut state = Self::open(Path::new(&CONFIG.artifact_dir));
         if let Some(path) = &CONFIG.analytics_db {
             // Not fatal: a server that cannot count visitors should still serve them.
-            match Analytics::open(path) {
+            match Analytics::open(path, CONFIG.analytics_max_bytes) {
                 Ok(analytics) => state.analytics = analytics,
                 Err(err) => tracing::error!(%err, path, "could not open the analytics database"),
             }
@@ -76,6 +78,7 @@ impl AppState {
             edition_service: EditionService::new(artifacts.clone()),
             resource_service: ResourceService::new(artifacts.clone()),
             analytics: Analytics::disabled(),
+            compute: Compute::new(CONFIG.compute_permits, CONFIG.request_timeout * 3 / 8),
             cache_tag: build_tag(dir),
             artifacts,
         }

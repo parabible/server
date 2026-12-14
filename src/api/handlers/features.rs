@@ -1,11 +1,12 @@
 use axum::{
     extract::{Query, State},
-    Json,
+    response::Response,
 };
 use serde::Deserialize;
 use std::sync::Arc;
 use utoipa::IntoParams;
 
+use crate::api::compute::{self, Cost};
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::FeaturesResponse;
@@ -61,7 +62,15 @@ pub struct FeaturesParams {
 pub async fn get_features(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FeaturesParams>,
-) -> Result<Json<FeaturesResponse>, AppError> {
+) -> Result<Response, AppError> {
+    let job_state = Arc::clone(&state);
+    state
+        .compute
+        .run(Cost::Light, move || async move { compute::json(&run_features(job_state, params).await?) })
+        .await
+}
+
+async fn run_features(state: Arc<AppState>, params: FeaturesParams) -> Result<FeaturesResponse, AppError> {
     let editions = match params.editions.as_deref().map(str::trim) {
         None | Some("") => state.edition_service.word_level_edition_slugs().await?,
         Some(spec) => {
@@ -84,5 +93,5 @@ pub async fn get_features(
         .search_service
         .features(&editions, feature, prefix, limit as usize)
         .await?;
-    Ok(Json(response))
+    Ok(response)
 }

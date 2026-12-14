@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    Json,
+    response::Response,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use utoipa::IntoParams;
 
+use crate::api::compute::{self, Cost};
 use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{LexemeProfileResponse, LexemeSuggestion, LexiconEntryRef};
@@ -93,7 +94,18 @@ pub struct LexemeSuggestParams {
 pub async fn suggest_lexemes(
     State(state): State<Arc<AppState>>,
     Query(params): Query<LexemeSuggestParams>,
-) -> Result<Json<Vec<LexemeSuggestion>>, AppError> {
+) -> Result<Response, AppError> {
+    let job_state = Arc::clone(&state);
+    state
+        .compute
+        .run(Cost::Light, move || async move { compute::json(&run_suggest(job_state, params).await?) })
+        .await
+}
+
+async fn run_suggest(
+    state: Arc<AppState>,
+    params: LexemeSuggestParams,
+) -> Result<Vec<LexemeSuggestion>, AppError> {
     let prefix = params.prefix.trim();
     if prefix.is_empty() || prefix.chars().count() > 100 {
         return Err(AppError::BadRequest("prefix must be 1-100 characters".into()));
@@ -115,7 +127,7 @@ pub async fn suggest_lexemes(
         .lexeme_service
         .suggest(index, prefix, language.as_deref(), limit)
         .await?;
-    Ok(Json(rows))
+    Ok(rows)
 }
 
 /// Usage profile of a lexeme across the texts in its language
@@ -139,7 +151,21 @@ pub async fn get_lexeme_profile(
     State(state): State<Arc<AppState>>,
     Path(lexeme): Path<String>,
     Query(params): Query<LexemeProfileParams>,
-) -> Result<Json<LexemeProfileResponse>, AppError> {
+) -> Result<Response, AppError> {
+    let job_state = Arc::clone(&state);
+    state
+        .compute
+        .run(Cost::Heavy, move || async move {
+            compute::json(&run_profile(job_state, lexeme, params).await?)
+        })
+        .await
+}
+
+async fn run_profile(
+    state: Arc<AppState>,
+    lexeme: String,
+    params: LexemeProfileParams,
+) -> Result<LexemeProfileResponse, AppError> {
     let lexeme = lexeme.trim();
     if lexeme.is_empty() || lexeme.chars().count() > 100 {
         return Err(AppError::BadRequest("Lexeme must be 1-100 characters".into()));
@@ -255,5 +281,5 @@ pub async fn get_lexeme_profile(
         "Lexeme profile built"
     );
 
-    Ok(Json(profile))
+    Ok(profile)
 }

@@ -1,16 +1,20 @@
 use axum::{
     extract::DefaultBodyLimit,
+    http::StatusCode,
     middleware,
     routing::{get, post},
     Router,
 };
 use std::sync::Arc;
+use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::timeout::TimeoutLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::api::caching;
 use crate::api::handlers;
 use crate::api::state::AppState;
+use crate::config::CONFIG;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, BookDistribution, BookStructure, ChapterDistribution, Collocate, Collocations,
@@ -128,6 +132,7 @@ use crate::models::search::SearchScope;
 )]
 pub struct ApiDoc;
 
+
 pub fn create_router(state: Arc<AppState>) -> Router {
     Router::new()
         // OpenAPI/Swagger
@@ -183,6 +188,15 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/v1/lexicons/{lexicon_slug}/headwords",
             get(handlers::lexicon::get_headwords),
         )
+        // Innermost first: a panic is a 500, a request over the limit
+        // (`REQUEST_TIMEOUT_SECS`) a 503, and either is marked uncacheable on
+        // the way out. A job still running when its request times out
+        // finishes in the background (`crate::api::compute`).
+        .layer(CatchPanicLayer::new())
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            CONFIG.request_timeout,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             caching::cache_headers,

@@ -11,7 +11,7 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::analytics::{is_bot, Event, Visit};
+use crate::analytics::{is_bot, Event, Submission, Visit};
 use crate::api::state::AppState;
 
 /// Bounds on what one batch may store; anything over is cut or dropped.
@@ -71,19 +71,18 @@ pub async fn record(State(state): State<Arc<AppState>>, headers: HeaderMap, body
         "phone" | "tablet" | "desktop" => batch.device,
         _ => "unknown".into(),
     };
-    tokio::task::spawn_blocking(move || {
-        let visit = Visit {
-            app: &batch.app,
-            session: &session,
-            device: &device,
-            address: &address,
-            user_agent: &user_agent,
-            country: country.as_deref(),
-        };
-        if let Err(err) = state.analytics.record(&visit, &events) {
-            tracing::warn!(%err, "could not record analytics events");
-        }
-    });
+    // Queued, not written: the writer commits in batches (`crate::analytics`).
+    state.analytics.submit(Submission::now(
+        Visit {
+            app: batch.app,
+            session,
+            device,
+            address,
+            user_agent,
+            country,
+        },
+        events,
+    ));
     StatusCode::NO_CONTENT
 }
 

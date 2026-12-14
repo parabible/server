@@ -18,6 +18,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use crate::api::compute::Cost;
 use crate::api::handlers::{search, text};
 use crate::api::state::AppState;
 use crate::error::AppError;
@@ -55,13 +56,13 @@ pub struct PreviewParams {
 }
 
 pub async fn preview(State(state): State<Arc<AppState>>, Query(params): Query<PreviewParams>) -> Response {
-    respond(&state, params).await
+    respond(state, params).await
 }
 
 /// `GET /v1/card/{spec}.png`: the same card, its passage or search in the path.
 pub async fn card_png(State(state): State<Arc<AppState>>, Path(spec): Path<String>) -> Response {
     match compact_params(&spec) {
-        Some(params) => respond(&state, params).await,
+        Some(params) => respond(state, params).await,
         None => png_response(FALLBACK.to_vec(), 3_600),
     }
 }
@@ -159,22 +160,28 @@ fn png_response(body: Vec<u8>, max_age: u32) -> Response {
         .into_response()
 }
 
-async fn respond(state: &Arc<AppState>, params: PreviewParams) -> Response {
-    let card = match card(state, params).await {
-        Ok(card) => card,
+async fn respond(state: Arc<AppState>, params: PreviewParams) -> Response {
+    let job_state = Arc::clone(&state);
+    let png = state
+        .compute
+        .run(Cost::Heavy, move || async move { Ok(draw(&job_state, params).await) })
+        .await;
+    // A card stays good as long as the data does; the fixed one is not worth keeping long in its place.
+    // A busy server says so rather than handing an unfurler the fixed card to keep.
+    match png {
+        Ok(Some(png)) => png_response(png, 86_400),
+        Err(AppError::Busy) => AppError::Busy.into_response(),
+        Ok(None) | Err(_) => png_response(FALLBACK.to_vec(), 3_600),
+    }
+}
+
+async fn draw(state: &Arc<AppState>, params: PreviewParams) -> Option<Vec<u8>> {
+    match card(state, params).await {
+        Ok(card) => card.map(|card| preview::render(&card)),
         Err(e) => {
             tracing::warn!(event = "preview_failed", error = %e);
             None
         }
-    };
-    let png = match card {
-        Some(card) => tokio::task::spawn_blocking(move || preview::render(&card)).await.ok(),
-        None => None,
-    };
-    // A card stays good as long as the data does; the fixed one is not worth keeping long in its place.
-    match png {
-        Some(png) => png_response(png, 86_400),
-        None => png_response(FALLBACK.to_vec(), 3_600),
     }
 }
 
@@ -233,13 +240,14 @@ async fn search_card(
         page_size,
         other: terms.clone(),
     };
-    let found = search::search(State(state.clone()), Query(ask(params.range.clone(), (at - 1) / RESULTS, RESULTS))).await?.0;
+    // The card is already a compute job: call the search itself, not its handler, which would queue for another.
+    let found = search::run_search(state.clone(), ask(params.range.clone(), (at - 1) / RESULTS, RESULTS)).await?;
     let total = found.total_results;
     // A link to one result shows that one: the search again, over its passage only.
     let hit = params.hit.as_deref().and_then(hit_reference);
     let rows = match hit {
-        Some(range) => match search::search(State(state.clone()), Query(ask(Some(range), 0, 1))).await {
-            Ok(one) if !one.0.results.is_empty() => one.0.results,
+        Some(range) => match search::run_search(state.clone(), ask(Some(range), 0, 1)).await {
+            Ok(one) if !one.results.is_empty() => one.results,
             _ => found.results,
         },
         None => found.results,
@@ -273,12 +281,11 @@ async fn text_card(
     shown: Vec<String>,
     catalogue: &HashMap<String, Edition>,
 ) -> Result<Option<Card>, AppError> {
-    let response = text::get_text(
-        State(state.clone()),
-        Query(text::TextParams { reference: reference.to_string(), editions: shown.join(","), scheme: scheme.map(String::from), include: None }),
+    let response = text::run_text(
+        state.clone(),
+        text::TextParams { reference: reference.to_string(), editions: shown.join(","), scheme: scheme.map(String::from), include: None },
     )
-    .await?
-    .0;
+    .await?;
     let units: Vec<&Vec<EditionContent>> = response.rows.iter().filter(|r| r.iter().any(|u| u.content_type != "heading")).collect();
     if units.is_empty() {
         return Ok(None);
