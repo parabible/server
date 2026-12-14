@@ -131,6 +131,7 @@ impl EditionService {
                 .zip(extras)
                 .map(|(row, extra)| {
                     let mut edition: Edition = row.into();
+                    edition.has_page = self.artifacts.documents.has(&edition.slug);
                     // Listed under the name the book table gives each, which the data's
                     // own is held to (`api/catalogue_tests.rs`); a token the table does
                     // not know is passed on as it stands.
@@ -147,6 +148,11 @@ impl EditionService {
                         .map(str::to_string);
                     edition.alignments = extra
                         .get("alignments")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    edition.layout = extra
+                        .get("layout")
                         .cloned()
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or_default();
@@ -199,8 +205,10 @@ impl From<TextualEditionRow> for Edition {
             has_word_level_data: row.has_word_level_data != 0,
             has_apparatus: row.has_apparatus != 0,
             has_syntax_data: row.has_syntax_data != 0,
+            has_page: false,
             coordinate_prefix: None,
             alignments: Vec::new(),
+            layout: Vec::new(),
         }
     }
 }

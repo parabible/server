@@ -1710,6 +1710,7 @@ curl "http://localhost:3000/v1/lexemes/λόγος?witnesses=bible.rahlfs_lxx,bib
 | `GET /v1/corpora` | `corpora::get_corpora` | List corpora and books |
 | `GET /v1/editions` | `editions::get_editions` | List editions |
 | `GET /v1/text` | `text::get_text` | Fetch parallel text |
+| `GET /v1/page` | `page::get_page` | One chapter of one edition as its own USJ document (DESIGN.md 4.6) |
 | `GET /v1/editions/:slug/tokens/:id` | `tokens::get_token` | Get token data; `?include=lexicon` for entry refs |
 | `GET /v1/editions/:slug/notes/:id` | `notes::get_note` | Get footnote |
 | `GET /v1/search` | `search::search` | Multi-term search |

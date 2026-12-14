@@ -7,12 +7,13 @@ use crate::api::compute::Compute;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::services::{
-    EditionService, LexemeService, LexiconService, ResourceService, SearchService, TextService,
+    DocumentService, EditionService, LexemeService, LexiconService, ResourceService, SearchService, TextService,
 };
 
 pub struct AppState {
     pub artifacts: Arc<Artifacts>,
     pub text_service: TextService,
+    pub document_service: DocumentService,
     pub search_service: SearchService,
     pub edition_service: EditionService,
     pub lexicon_service: LexiconService,
@@ -48,6 +49,7 @@ impl AppState {
                     artifact_dir = %dir.display(),
                     schema_version = loaded.schema_version,
                     family_edges = loaded.families.edges(),
+                    document_chapters = loaded.documents.chapter_count(),
                     "Loaded serving artifacts"
                 );
                 Arc::new(loaded)
@@ -72,6 +74,7 @@ impl AppState {
 
         Self {
             text_service: TextService::new(artifacts.clone()),
+            document_service: DocumentService::new(artifacts.clone()),
             search_service: SearchService::new(artifacts.clone(), dir),
             lexicon_service: LexiconService::new(artifacts.clone()),
             lexeme_service: LexemeService::new(artifacts.clone()),

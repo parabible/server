@@ -6,6 +6,7 @@
 
 pub mod align;
 pub mod docs;
+pub mod documents;
 pub mod families;
 pub mod hydrate;
 pub mod lemmas;
@@ -17,6 +18,7 @@ pub mod surfaces;
 
 pub use align::AlignIndex;
 pub use docs::DocsIndex;
+pub use documents::DocumentIndex;
 pub use families::FamiliesIndex;
 pub use hydrate::HydrateIndex;
 pub use lemmas::LemmaTable;
@@ -38,6 +40,8 @@ use crate::error::AppError;
 pub struct Artifacts {
     pub range: RangeIndex,
     pub hydrate: HydrateIndex,
+    /// Each edition as its own text, by chapter, for reading it alone.
+    pub documents: DocumentIndex,
     pub docs: DocsIndex,
     pub lexicon: LexiconIndex,
     pub families: FamiliesIndex,
@@ -187,7 +191,7 @@ pub fn order_traditions_from_meta(meta: &serde_json::Value) -> Result<HashMap<St
 /// Layout version the server understands. `pb3-compile` stamps the artifacts with
 /// its own; a mismatch means the reader would misinterpret the bytes, so refuse to
 /// start rather than serve nonsense.
-pub const SUPPORTED_SCHEMA_VERSION: u32 = 2;
+pub const SUPPORTED_SCHEMA_VERSION: u32 = 3;
 
 impl Artifacts {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
@@ -221,6 +225,7 @@ impl Artifacts {
         Ok(Self {
             range: RangeIndex::open(dir)?,
             hydrate: HydrateIndex::open(dir)?,
+            documents: DocumentIndex::open(dir)?,
             docs,
             lexicon: LexiconIndex::open(dir)?,
             families: FamiliesIndex::open(dir)?,

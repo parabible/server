@@ -57,6 +57,7 @@ cannot be read.
 | Search postings and scopes | `crates/search-index` (`mapped.rs`); layout in `data3/compile/src/search.rs` | `/v1/search`, lexeme profiles |
 | Positional spine | `src/artifacts/range.rs` | reference resolution, passage windows, navigation, `range=`, `/v1/corpora`, `/v1/structure` |
 | Rendered text units | `src/artifacts/hydrate.rs` | the content of `/v1/text` and search rows |
+| Documents | `src/artifacts/documents.rs` | `/v1/page`: an edition as its own text, by chapter |
 | Token detail, footnotes, `meta.json` | `src/artifacts/docs.rs` | tokens, notes, `/v1/editions`, `/v1/resources`, traditions and corpora |
 | Lexicon entries and lookups | `src/artifacts/lexicon.rs` | `/v1/lexicons/*`, `?include=lexicon` |
 | Word alignment | `src/artifacts/align.rs` | `aligned.*` search predicates, token parents, equivalents |
@@ -95,6 +96,7 @@ range rather than a stored posting list.
 | `/v1/corpora` | GET | List available corpora and books |
 | `/v1/editions` | GET | List available text editions |
 | `/v1/text` | GET | Retrieve parallel text for reading |
+| `/v1/page` | GET | One chapter of one edition as its own document (USJ) |
 | `/v1/editions/{slug}/tokens/{id}` | GET | Get full token data |
 | `/v1/editions/{slug}/notes/{id}` | GET | Get footnote content |
 | `/v1/search` | GET | Advanced multi-term search |
@@ -317,6 +319,80 @@ parallel searches need no recovery. Additional scope recovery and highlight
 materialization are confined to the requested page; row selection needs no
 additional per-row state, and no per-match token lists are built for the complete
 result set.
+
+### 4.6 One Edition Read Alone: Documents
+
+`/v1/text` answers in rows of alignable units, and a unit is cut wherever any
+edition divides the text, so a row holds only what can stand beside the others:
+no paragraphs, no poetry levels, one rank of heading. That is right for a
+parallel view and wrong for reading one edition, where the page is the
+edition's own. `/v1/page?edition=&ref=` serves that page: the chapter the
+reference falls in, as the edition has it.
+
+| | `/v1/text` | `/v1/page` |
+|---|---|---|
+| Unit of the answer | rows of alignable units | a chapter |
+| Editions | up to ten, aligned | exactly one |
+| Numbering | the base edition's, in its order tradition | the edition's own |
+| Layout | what a cell can carry (`<br/>`) | the source's: every paragraph and poetry marker, headings of every rank, character styles, notes in place |
+| Navigation | within the book | across books, in the edition's reading order |
+
+The reference is read in the edition's own numbering, or with `scheme` in
+another edition's, as `/v1/text` reads one: a reader's chapters may follow
+another text's count (`edition=bible.rahlfs_lxx&ref=PSA 23&scheme=bible.bsb`
+is the Septuagint's Psalm 22). The reference is then resolved in the scheme
+edition and the chapter is the document's that holds the same units
+(`TextService::own_references`). Where it named a verse or a range, `verse`
+and `through` in the answer give them as the document numbers them (English
+Psalm 51:1 is the Hebrew's 51:3), which is what a client scrolls to.
+
+The document is **USJ**, the JSON form of USFM, kept by `data3` as the source
+its units are cut from (data3 ARCHITECTURE.md 3.4.1) and stored by chapter
+(`documents.tsv`, `documents.bin`). The server resolves the reference on the
+edition's own spine, as it does for a base edition, takes the book and chapter
+of its first verse, and hands the chapter's bytes through inside the response;
+nothing parses or rebuilds the JSON. A book's first chapter comes with the
+book's front matter (its titles) before it.
+
+Three additions to plain USJ, each made the way USFM provides for, tie the two
+views together:
+
+- a word is a `w` character span with `x-w`, its token id, and `x-h`, the
+  coordinates it is aligned to: the `data-w` and `data-h` of the same word in
+  `/v1/text`, so token lookup, alignment highlighting and a search's hits mean
+  the same thing in both;
+- `zunit-s` / `zunit-e` milestones bracket each alignable unit with its slug,
+  so a row of the parallel view can be found in the document and back;
+- a note carries `x-id`, the id `/v1/notes/{slug}/{id}` serves it under.
+
+An original-language edition has no source to read as a page: its document is
+built from its own token lists (data3 ARCHITECTURE.md 3.4.1), set out by what
+is known of its page, with marks between its words where the manuscript or
+the edition has them: `zpetucha` and `zsetuma` for the Leningrad Codex's open
+and closed sections, `zcolon` where a line of verse divides. Its apparatus
+sigla are notes called by the siglum. `layout` in `/v1/editions` says, a
+feature at a time, where an edition's layout comes from and whether it is the
+witness's own or derived (the Hebrew Bible's sections are the codex's; its
+lines of verse in Job, Proverbs and Psalms are worked out from the accents),
+so a client can tell a reader which is which. An edition with no evidence of
+its page (Rahlfs, the Samaritan Pentateuch) is a chapter to a paragraph.
+
+The build fails unless every document word is its unit's word, in order, and
+`api/page_tests.rs` holds the served artifacts to the same thing: every
+edition's chapters chain from first to last without a break or a loop, each
+served under its own reference; no chapter the edition has text for is
+missing from its document; and each chapter's words equal its units' words,
+id for id and in order. An edition says whether it can be read this way with
+`has_page` in `/v1/editions`; one that cannot answers 404.
+
+Which view a client asks for is a question of the place, not of how many
+texts are open: with the Hebrew Bible and the Greek New Testament both shown,
+Genesis is one text and so is Matthew. `books` in `/v1/editions` lists the
+books each edition has text for, by their tokens (read off the spine,
+`RangeIndex::edition_books`), and a client reads a book as a page
+when exactly one of its texts lists it. `corpora` cannot decide this: a scroll
+of Isaiah is `ot`. `api/catalogue_tests.rs` holds every edition's list to the
+books `/v1/structure` gives it chapters for.
 
 ## 5. Query Patterns
 

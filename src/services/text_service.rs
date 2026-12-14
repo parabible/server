@@ -754,7 +754,7 @@ impl TextService {
         Ok(rows)
     }
 
-    async fn get_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
+    pub(crate) async fn get_ref_delimiters(&self, edition: &str) -> Result<Vec<String>, AppError> {
         {
             let cache = self.ref_delimiters_cache.read().await;
             if let Some(delimiters) = cache.get(edition) {
@@ -805,6 +805,37 @@ impl TextService {
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The verses of `edition` a reference names, first and last, as the
+    /// edition itself numbers them; `None` when it has none of them.
+    ///
+    /// The reference is read in the edition's own numbering unless `scheme`
+    /// names another edition whose numbering it is written in (the reader's
+    /// chapters may follow another text's: Psalm 23 by the English count is
+    /// the Septuagint's Psalm 22). Then it is resolved there, and the verses
+    /// are the edition's that carry any of the same units.
+    pub(crate) async fn own_references(
+        &self,
+        edition: &str,
+        reference: &ParsedReference,
+        scheme: Option<&str>,
+    ) -> Result<Option<(VerseReference, VerseReference)>, AppError> {
+        let order_tradition = self.order_tradition_for(edition).await?;
+        let verses = match scheme.filter(|scheme| *scheme != edition) {
+            None => self.resolve_reference(edition, &order_tradition, reference).await?,
+            Some(scheme) => {
+                let scheme_tradition = self.order_tradition_for(scheme).await?;
+                let named = self.resolve_reference(scheme, &scheme_tradition, reference).await?;
+                let slugs = unique_slugs(named.iter().flat_map(|verse| verse.text_unit_slugs.iter().cloned()));
+                self.fetch_ordered_verses_for_slug_overlap(&[edition.to_string()], &order_tradition, &slugs)
+                    .await?
+            }
+        };
+        Ok(match (verses.first(), verses.last()) {
+            (Some(first), Some(last)) => Some((first.verse_reference.clone(), last.verse_reference.clone())),
+            _ => None,
+        })
     }
 
     async fn fetch_ordered_verses_for_slug_overlap(

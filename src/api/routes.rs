@@ -18,7 +18,7 @@ use crate::config::CONFIG;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, BookDistribution, BookStructure, ChapterDistribution, Collocate, Collocations,
-    CorporaResponse, Corpus, CorpusCount, EditionVocabulary, FeatureVocabulary, FeaturesResponse, CountedValue, DomainSiblings, Edition, EditionContent,
+    CorporaResponse, Corpus, CorpusCount, LayoutSource, PageResponse, EditionVocabulary, FeatureVocabulary, FeaturesResponse, CountedValue, DomainSiblings, Edition, EditionContent,
     EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
     StructureNode, StructureResponse,
     LexemeProfileResponse, LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary,
@@ -42,6 +42,7 @@ use crate::models::search::SearchScope;
         handlers::corpora::get_corpora,
         handlers::editions::get_editions,
         handlers::text::get_text,
+        handlers::page::get_page,
         handlers::structure::get_structure,
         handlers::tokens::get_token,
         handlers::lexemes::get_lexeme_profile,
@@ -72,6 +73,8 @@ use crate::models::search::SearchScope;
         EditionsResponse,
         Edition,
         TextResponse,
+        PageResponse,
+        LayoutSource,
         RangeInfo,
         EditionContent,
         TokenResponse,
@@ -149,6 +152,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         // Text Retrieval
         .route("/v1/text", get(handlers::text::get_text))
+        .route("/v1/page", get(handlers::page::get_page))
         .route("/v1/structure", get(handlers::structure::get_structure))
         .route(
             "/v1/editions/{slug}/tokens/{token_id}",

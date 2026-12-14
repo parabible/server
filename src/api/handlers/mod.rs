@@ -6,6 +6,7 @@ pub mod health;
 pub mod lexemes;
 pub mod lexicon;
 pub mod notes;
+pub mod page;
 pub mod preview;
 pub mod resources;
 pub mod search;

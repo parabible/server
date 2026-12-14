@@ -90,6 +90,9 @@ pub struct Edition {
     pub has_word_level_data: bool,
     pub has_apparatus: bool,
     pub has_syntax_data: bool,
+    /// Whether the edition can be read on its own as a page, with its
+    /// paragraphs, poetry and headings (`/v1/page`).
+    pub has_page: bool,
     /// For an original-language edition whose token ids are word coordinates:
     /// the prefix those coordinates carry (`g` for the SBLGNT, `h` for the
     /// BHSA). An aligned translation's words carry `data-h="g12 g13"`, naming
@@ -101,6 +104,25 @@ pub struct Edition {
     /// one per corpus, with the provenance of the alignment.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub alignments: Vec<AlignmentDecl>,
+    /// Where the layout of the edition's page comes from, a feature at a
+    /// time. A translation's is its source's and says nothing here; an
+    /// original-language edition says which of its paragraphs and lines are
+    /// its witness's own and which are derived.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<LayoutSource>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Default)]
+pub struct LayoutSource {
+    /// What is laid out: `sections`, `paragraphs`, `lines of verse`.
+    pub feature: String,
+    /// Where it comes from, for a reader.
+    #[serde(default)]
+    pub source: String,
+    /// `witness` when the manuscript or edition itself has it, `derived`
+    /// when it is worked out from the text.
+    #[serde(default)]
+    pub basis: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Default)]
@@ -163,6 +185,32 @@ pub struct EditionContent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub content_json: Option<Box<serde_json::value::RawValue>>,
+}
+
+// === Page Response ===
+
+#[derive(Serialize, ToSchema)]
+pub struct PageResponse {
+    pub edition: String,
+    /// The chapter served, as the edition writes it (`PSA 23`).
+    pub reference: String,
+    /// The book as the edition's references name it.
+    pub book: String,
+    pub chapter: String,
+    /// When the reference named a verse: that verse as this edition numbers
+    /// it, which is not always as the reference did (`scheme`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verse: Option<String>,
+    /// When it named a range within the chapter: the range's last verse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+    /// The chapters read before and after this one, across books.
+    pub navigation: NavigationInfo,
+    /// The chapter as USJ, the JSON form of USFM: `{"type": "USJ", "version":
+    /// "3.1", "content": [...]}`. A book's first chapter is preceded by the
+    /// book's titles. Passed through as stored, never rebuilt.
+    #[schema(value_type = Object)]
+    pub document: Box<serde_json::value::RawValue>,
 }
 
 // === Token Response ===
