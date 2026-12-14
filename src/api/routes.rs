@@ -18,15 +18,15 @@ use crate::config::CONFIG;
 use crate::error::ErrorResponse;
 use crate::models::domain::{
     Book, BookDistribution, BookStructure, ChapterDistribution, Collocate, Collocations,
-    CorporaResponse, Corpus, CorpusCount, LayoutSource, PageResponse, EditionVocabulary, FeatureVocabulary, FeaturesResponse, CountedValue, DomainSiblings, Edition, EditionContent,
-    EditionsResponse, ExcludedEdition, Facet, FacetAxis, FacetCell, Feature, FeatureBreakdown, LexemeDistribution,
-    StructureNode, StructureResponse,
-    LexemeProfileResponse, LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary,
-    Population, Spelling,
-    LexiconEntriesResponse, LexiconEntry, LexiconEntryRef, LexiconEntryResponse, LexiconHeadword,
-    LexiconHeadwordsResponse, LexiconsResponse, NoteResponse, RangeInfo, Resource,
-    RelatedLexemes, ResourcesResponse, SearchResponse, TextResponse, TokenResponse, WordFamily,
-    FamilyMember, EditionRenderings, RenderingGroup, EditionEquivalents, EquivalentLexeme,
+    CorporaResponse, Corpus, CorpusCount, CountedValue, DomainSiblings, Edition, EditionContent,
+    EditionEquivalents, EditionRenderings, EditionVocabulary, EditionsResponse, EquivalentLexeme,
+    ExcludedEdition, Facet, FacetAxis, FacetCell, FamilyMember, Feature, FeatureBreakdown,
+    FeatureVocabulary, FeaturesResponse, LayoutSource, LexemeDistribution, LexemeProfileResponse,
+    LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary, LexiconEntriesResponse, LexiconEntry,
+    LexiconEntryRef, LexiconEntryResponse, LexiconHeadword, LexiconHeadwordsResponse,
+    LexiconsResponse, NoteResponse, PageResponse, Population, RangeInfo, RelatedLexemes,
+    RenderingGroup, Resource, ResourcesResponse, SearchResponse, Spelling, StructureNode,
+    StructureResponse, TextResponse, TokenResponse, WordFamily,
 };
 use crate::models::search::SearchScope;
 
@@ -134,7 +134,6 @@ use crate::models::search::SearchScope;
     )
 )]
 pub struct ApiDoc;
-
 
 pub fn create_router(state: Arc<AppState>) -> Router {
     Router::new()

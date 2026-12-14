@@ -91,7 +91,10 @@ impl Compute {
     }
 }
 
-async fn acquire(semaphore: &Arc<Semaphore>, deadline: Instant) -> Result<OwnedSemaphorePermit, AppError> {
+async fn acquire(
+    semaphore: &Arc<Semaphore>,
+    deadline: Instant,
+) -> Result<OwnedSemaphorePermit, AppError> {
     match tokio::time::timeout_at(deadline, Arc::clone(semaphore).acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
         // The semaphores are never closed.

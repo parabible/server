@@ -42,24 +42,44 @@ impl DocumentService {
                 "{edition} cannot be read as a page yet; `has_page` in /v1/editions marks the editions that can"
             )));
         }
-        let missing = || AppError::NotFound(format!("No content found for reference '{}'", reference.input));
-        let (first, last) = text.own_references(edition, reference, scheme).await?.ok_or_else(missing)?;
+        let missing = || {
+            AppError::NotFound(format!(
+                "No content found for reference '{}'",
+                reference.input
+            ))
+        };
+        let (first, last) = text
+            .own_references(edition, reference, scheme)
+            .await?
+            .ok_or_else(missing)?;
         // The verses meant, as the edition numbers them: what a reader is brought to.
         let verse_of = |own: &[String]| (own.len() > 2).then(|| own[2..].concat());
         let (verse, through) = match reference.granularity() {
             ReferenceGranularity::Chapter => (None, None),
             ReferenceGranularity::SingleVerse => (verse_of(&first), None),
-            ReferenceGranularity::VerseRange => (verse_of(&first), verse_of(&last).filter(|_| last[..2] == first[..2])),
+            ReferenceGranularity::VerseRange => (
+                verse_of(&first),
+                verse_of(&last).filter(|_| last[..2] == first[..2]),
+            ),
         };
         let (Some(book), Some(label)) = (first.first(), first.get(1)) else {
             return Err(missing());
         };
-        let position = documents.position(edition, book, label).ok_or_else(missing)?;
+        let position = documents
+            .position(edition, book, label)
+            .ok_or_else(missing)?;
         let chapter = documents.chapter(edition, position).ok_or_else(missing)?;
 
         let delimiters = text.get_ref_delimiters(edition).await?;
-        let name = |chapter: &Chapter| format_reference(&[chapter.book.clone(), chapter.chapter.clone()], &delimiters);
-        let front = documents.front_matter(edition, position).map(|front| documents.content(front));
+        let name = |chapter: &Chapter| {
+            format_reference(
+                &[chapter.book.clone(), chapter.chapter.clone()],
+                &delimiters,
+            )
+        };
+        let front = documents
+            .front_matter(edition, position)
+            .map(|front| documents.content(front));
         let document = usj(front, documents.content(chapter));
 
         Ok(PageResponse {
@@ -73,8 +93,11 @@ impl DocumentService {
                 prev: documents.neighbour(edition, position, true).map(name),
                 next: documents.neighbour(edition, position, false).map(name),
             },
-            document: serde_json::value::RawValue::from_string(document)
-                .map_err(|err| AppError::Internal(format!("{edition} {book} {label}: stored document is not JSON: {err}")))?,
+            document: serde_json::value::RawValue::from_string(document).map_err(|err| {
+                AppError::Internal(format!(
+                    "{edition} {book} {label}: stored document is not JSON: {err}"
+                ))
+            })?,
         })
     }
 }
@@ -85,10 +108,23 @@ impl DocumentService {
 fn usj(front: Option<&str>, chapter: &str) -> String {
     let inner = |array: &str| {
         let array = array.trim();
-        array.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(array).trim().to_string()
+        array
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(array)
+            .trim()
+            .to_string()
     };
-    let parts: Vec<String> = front.into_iter().chain([chapter]).map(inner).filter(|part| !part.is_empty()).collect();
-    format!(r#"{{"type":"USJ","version":"3.1","content":[{}]}}"#, parts.join(","))
+    let parts: Vec<String> = front
+        .into_iter()
+        .chain([chapter])
+        .map(inner)
+        .filter(|part| !part.is_empty())
+        .collect();
+    format!(
+        r#"{{"type":"USJ","version":"3.1","content":[{}]}}"#,
+        parts.join(",")
+    )
 }
 
 #[cfg(test)]
@@ -98,7 +134,10 @@ mod tests {
     #[test]
     fn a_chapter_is_wrapped_as_a_usj_document() {
         assert_eq!(
-            usj(None, r#"[{"type":"chapter","number":"2"},{"type":"para","marker":"p"}]"#),
+            usj(
+                None,
+                r#"[{"type":"chapter","number":"2"},{"type":"para","marker":"p"}]"#
+            ),
             r#"{"type":"USJ","version":"3.1","content":[{"type":"chapter","number":"2"},{"type":"para","marker":"p"}]}"#
         );
     }
@@ -106,10 +145,16 @@ mod tests {
     #[test]
     fn front_matter_precedes_the_first_chapter() {
         assert_eq!(
-            usj(Some(r#"[{"type":"book","code":"GEN"}]"#), r#"[{"type":"chapter","number":"1"}]"#),
+            usj(
+                Some(r#"[{"type":"book","code":"GEN"}]"#),
+                r#"[{"type":"chapter","number":"1"}]"#
+            ),
             r#"{"type":"USJ","version":"3.1","content":[{"type":"book","code":"GEN"},{"type":"chapter","number":"1"}]}"#
         );
-        assert_eq!(usj(Some("[]"), "[]"), r#"{"type":"USJ","version":"3.1","content":[]}"#);
+        assert_eq!(
+            usj(Some("[]"), "[]"),
+            r#"{"type":"USJ","version":"3.1","content":[]}"#
+        );
     }
 
     #[test]

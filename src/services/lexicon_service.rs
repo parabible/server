@@ -70,10 +70,12 @@ impl LexiconService {
                 lexicon_entries: h
                     .entries
                     .into_iter()
-                    .map(|(lexicon_slug, entry_id)| crate::models::rows::LexiconEntry {
-                        lexicon_slug,
-                        entry_id,
-                    })
+                    .map(
+                        |(lexicon_slug, entry_id)| crate::models::rows::LexiconEntry {
+                            lexicon_slug,
+                            entry_id,
+                        },
+                    )
                     .collect(),
             })
             .collect())
@@ -98,10 +100,7 @@ impl LexiconService {
         };
         let (prev, next) = index.neighbours(lexicon_slug, entry_id);
         let nav = |v: Option<(u32, String)>| {
-            v.map(|(entry_id, headword)| LexiconNavEntry {
-                entry_id,
-                headword,
-            })
+            v.map(|(entry_id, headword)| LexiconNavEntry { entry_id, headword })
         };
         Ok(Some((
             LexiconEntryRow {

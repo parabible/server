@@ -64,7 +64,9 @@ impl FamiliesIndex {
             for line in text.lines() {
                 let mut parts = line.split('\t');
                 // language, alias, key
-                if let (Some(_language), Some(alias), Some(key)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Some(_language), Some(alias), Some(key)) =
+                    (parts.next(), parts.next(), parts.next())
+                {
                     index.aliases.insert(alias.to_string(), key.to_string());
                 }
             }
@@ -82,11 +84,15 @@ impl FamiliesIndex {
                 ) else {
                     continue;
                 };
-                index.related.entry(key.to_string()).or_default().push(Relation {
-                    key: other.to_string(),
-                    relation: relation.to_string(),
-                    domain: domain.to_string(),
-                });
+                index
+                    .related
+                    .entry(key.to_string())
+                    .or_default()
+                    .push(Relation {
+                        key: other.to_string(),
+                        relation: relation.to_string(),
+                        domain: domain.to_string(),
+                    });
             }
         }
         let Some(text) = read_optional(&dir.join("families.tsv"))? else {
@@ -103,16 +109,24 @@ impl FamiliesIndex {
             ) else {
                 continue;
             };
-            index.derives_from.entry(key.to_string()).or_default().push(Edge {
-                key: base.to_string(),
-                relation: relation.to_string(),
-                source: source.to_string(),
-            });
-            index.derived_by.entry(base.to_string()).or_default().push(Edge {
-                key: key.to_string(),
-                relation: relation.to_string(),
-                source: source.to_string(),
-            });
+            index
+                .derives_from
+                .entry(key.to_string())
+                .or_default()
+                .push(Edge {
+                    key: base.to_string(),
+                    relation: relation.to_string(),
+                    source: source.to_string(),
+                });
+            index
+                .derived_by
+                .entry(base.to_string())
+                .or_default()
+                .push(Edge {
+                    key: key.to_string(),
+                    relation: relation.to_string(),
+                    source: source.to_string(),
+                });
             index.edges += 1;
         }
         Ok(index)

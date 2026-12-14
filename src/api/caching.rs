@@ -48,19 +48,28 @@ pub fn build_tag(artifact_dir: &Path) -> String {
         hash.update(len.to_le_bytes());
         hash.update(modified.to_le_bytes());
     }
-    let digest: String = hash.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let digest: String = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     format!("W/\"{digest}\"")
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, u64, u128)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         // Not followed through symlinks, which could loop.
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             collect_files(root, &path, out);
         } else if let Some((len, modified)) = stamp(&path) {
-            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
             out.push((relative, len, modified));
         }
     }
@@ -68,7 +77,12 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, u64, u128)>) {
 
 fn stamp(path: &Path) -> Option<(u64, u128)> {
     let meta = std::fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     Some((meta.len(), modified))
 }
 
@@ -83,10 +97,16 @@ fn applies(request: &Request) -> bool {
 /// Whether an `If-None-Match` list names `tag`, by weak comparison.
 fn matches_tag(if_none_match: &str, tag: &str) -> bool {
     let bare = |t: &str| t.trim().trim_start_matches("W/").to_owned();
-    if_none_match.split(',').any(|candidate| candidate.trim() == "*" || bare(candidate) == bare(tag))
+    if_none_match
+        .split(',')
+        .any(|candidate| candidate.trim() == "*" || bare(candidate) == bare(tag))
 }
 
-pub async fn cache_headers(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+pub async fn cache_headers(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if !applies(&request) {
         return next.run(request).await;
     }
@@ -100,7 +120,10 @@ pub async fn cache_headers(State(state): State<Arc<AppState>>, request: Request,
         let mut response = (StatusCode::NOT_MODIFIED, Body::empty()).into_response();
         let headers = response.headers_mut();
         headers.insert(header::ETAG, tag);
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE_CONTROL));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(CACHE_CONTROL),
+        );
         return response;
     }
     let mut response = next.run(request).await;
@@ -108,7 +131,10 @@ pub async fn cache_headers(State(state): State<Arc<AppState>>, request: Request,
     let headers = response.headers_mut();
     if ok {
         headers.insert(header::ETAG, tag);
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE_CONTROL));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(CACHE_CONTROL),
+        );
     } else {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

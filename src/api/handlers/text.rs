@@ -56,11 +56,16 @@ pub async fn get_text(
     let job_state = Arc::clone(&state);
     state
         .compute
-        .run(Cost::Light, move || async move { compute::json(&run_text(job_state, params).await?) })
+        .run(Cost::Light, move || async move {
+            compute::json(&run_text(job_state, params).await?)
+        })
         .await
 }
 
-pub(crate) async fn run_text(state: Arc<AppState>, params: TextParams) -> Result<TextResponse, AppError> {
+pub(crate) async fn run_text(
+    state: Arc<AppState>,
+    params: TextParams,
+) -> Result<TextResponse, AppError> {
     let editions = validate_editions(&params.editions)?;
     state
         .edition_service
@@ -74,10 +79,21 @@ pub(crate) async fn run_text(state: Arc<AppState>, params: TextParams) -> Result
     }
     let reference = parse_reference(&params.reference)?;
     let mut lexemes = false;
-    for part in params.include.as_deref().unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()) {
+    for part in params
+        .include
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         match part {
             "lexemes" => lexemes = true,
-            other => return Err(AppError::BadRequest(format!("unknown include `{other}` (expected `lexemes`)"))),
+            other => {
+                return Err(AppError::BadRequest(format!(
+                    "unknown include `{other}` (expected `lexemes`)"
+                )))
+            }
         }
     }
     let response = state

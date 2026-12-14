@@ -349,7 +349,14 @@ impl SearchService {
                 edition: slug.clone(),
                 tokens: id.map_or(0, |id| mapped.edition_tokens(id).len() as u32),
                 scopes: id
-                    .map(|id| vocabulary.scopes(id).iter().copied().map(SearchScope::from).collect())
+                    .map(|id| {
+                        vocabulary
+                            .scopes(id)
+                            .iter()
+                            .copied()
+                            .map(SearchScope::from)
+                            .collect()
+                    })
                     .unwrap_or_default(),
             });
         }
@@ -541,9 +548,15 @@ fn term_mask(
 }
 
 /// Tokens spelt as `word` once folded, among `within` (every token when `None`).
-fn surface_tokens(artifacts: &Artifacts, within: Option<&RoaringBitmap>, word: &str) -> RoaringBitmap {
+fn surface_tokens(
+    artifacts: &Artifacts,
+    within: Option<&RoaringBitmap>,
+    word: &str,
+) -> RoaringBitmap {
     match artifacts.surfaces.folded_id(word) {
-        Some(folded) => artifacts.surfaces.tokens_with(&artifacts.docs, folded, within),
+        Some(folded) => artifacts
+            .surfaces
+            .tokens_with(&artifacts.docs, folded, within),
         None => RoaringBitmap::new(),
     }
 }
@@ -578,7 +591,14 @@ impl RenderingTest {
     /// Whether `anchor`, rendered `rendering` in `edition`, passes. A group
     /// is judged by the grouping of the anchor's lemma in the edition, worked
     /// out (once, then cached) from every occurrence of that lemma.
-    fn holds(&self, artifacts: &Artifacts, index: &SearchIndex, edition: &str, rendering: &str, anchor: u32) -> bool {
+    fn holds(
+        &self,
+        artifacts: &Artifacts,
+        index: &SearchIndex,
+        edition: &str,
+        rendering: &str,
+        anchor: u32,
+    ) -> bool {
         match self {
             RenderingTest::Exactly(phrase) => rendering == phrase,
             RenderingTest::Grouped(member) => {
@@ -603,9 +623,16 @@ impl RenderingTest {
 }
 
 impl Partner {
-    fn resolve(index: &SearchIndex, artifacts: &Artifacts, spec: &PartnerSpec) -> Result<Self, AppError> {
+    fn resolve(
+        index: &SearchIndex,
+        artifacts: &Artifacts,
+        spec: &PartnerSpec,
+    ) -> Result<Self, AppError> {
         let mut features = spec.features.clone();
-        let rendering = match (features.remove("rendering"), features.remove("rendering_group")) {
+        let rendering = match (
+            features.remove("rendering"),
+            features.remove("rendering_group"),
+        ) {
             (Some(_), Some(_)) => {
                 return Err(AppError::BadRequest(
                     "A partner may name a rendering or a rendering_group, not both".into(),
@@ -622,16 +649,18 @@ impl Partner {
                 .editions
                 .iter()
                 .map(|slug| {
-                    index
-                        .edition_id(slug)
-                        .ok_or_else(|| AppError::BadRequest(format!("Unknown edition slug: {slug}")))
+                    index.edition_id(slug).ok_or_else(|| {
+                        AppError::BadRequest(format!("Unknown edition slug: {slug}"))
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             tokens = Some(index.tokens_of_editions(&ids));
         }
         for (key, value) in &features {
             // A value the index has never seen admits nothing.
-            let found = index.feature_tokens(normalize_feature_key(key), value).unwrap_or_default();
+            let found = index
+                .feature_tokens(normalize_feature_key(key), value)
+                .unwrap_or_default();
             tokens = Some(match tokens {
                 Some(mut have) => {
                     have &= found;
@@ -646,7 +675,9 @@ impl Partner {
         // A rendering in a named edition already implies alignment to that
         // edition, so the token test is only worth running when it narrows
         // further than the editions.
-        let by_tokens = !features.is_empty() || surface.is_some() || (!spec.editions.is_empty() && rendering.is_none());
+        let by_tokens = !features.is_empty()
+            || surface.is_some()
+            || (!spec.editions.is_empty() && rendering.is_none());
         Ok(Self {
             tokens,
             by_tokens,
@@ -657,7 +688,12 @@ impl Partner {
     }
 
     /// The anchors the description holds of.
-    fn matching(&self, anchors: &RoaringBitmap, artifacts: &Artifacts, index: &SearchIndex) -> RoaringBitmap {
+    fn matching(
+        &self,
+        anchors: &RoaringBitmap,
+        artifacts: &Artifacts,
+        index: &SearchIndex,
+    ) -> RoaringBitmap {
         let aligned = match (&self.tokens, self.by_tokens) {
             (Some(partners), true) => aligned_subset(anchors, partners, &artifacts.align),
             _ => anchors.clone(),
@@ -669,7 +705,8 @@ impl Partner {
             .iter()
             .filter(|anchor| {
                 artifacts.renderings_of(*anchor).iter().any(|r| {
-                    (self.editions.is_empty() || self.editions.iter().any(|named| named == r.edition))
+                    (self.editions.is_empty()
+                        || self.editions.iter().any(|named| named == r.edition))
                         && test.holds(artifacts, index, r.edition, &r.phrase, *anchor)
                 })
             })
@@ -689,12 +726,16 @@ impl Partner {
             ..
         } = self;
         Arc::new(move |token: u32| {
-            let named = |edition: &str| editions.is_empty() || editions.iter().any(|slug| slug == edition);
+            let named =
+                |edition: &str| editions.is_empty() || editions.iter().any(|slug| slug == edition);
             if let Some(test) = &rendering {
                 return artifacts
                     .renderings_of(token)
                     .into_iter()
-                    .filter(|r| named(r.edition) && test.holds(&artifacts, &index, r.edition, &r.phrase, token))
+                    .filter(|r| {
+                        named(r.edition)
+                            && test.holds(&artifacts, &index, r.edition, &r.phrase, token)
+                    })
                     .flat_map(|r| r.tokens)
                     .collect();
             }
@@ -870,7 +911,9 @@ mod alignment_tests {
     fn artifact_dir() -> Option<PathBuf> {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
+            .unwrap_or_else(|_| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts")
+            });
         dir.join("MANIFEST.json").exists().then_some(dir)
     }
 
@@ -937,7 +980,9 @@ mod alignment_tests {
 
     #[tokio::test]
     async fn grouped_search_hydrates_both_genesis_41_32_phrases() {
-        let Some((artifacts, index)) = open() else { return };
+        let Some((artifacts, index)) = open() else {
+            return;
+        };
         let search = SearchService::new(artifacts.clone(), &artifact_dir().unwrap());
         assert!(search.index.set(index.clone()).is_ok());
         let editions = vec!["bible.net".to_string(), "bible.bhsa".to_string()];
@@ -985,7 +1030,9 @@ mod alignment_tests {
 
     #[tokio::test]
     async fn an_equivalents_row_is_one_search() {
-        let Some((artifacts, index)) = open() else { return };
+        let Some((artifacts, index)) = open() else {
+            return;
+        };
         let lexemes = LexemeService::new(artifacts.clone());
         let population = lexemes
             .resolve_population(index.clone(), "hbo", Some(&["bible.bhsa".to_string()]))
@@ -1017,32 +1064,65 @@ mod alignment_tests {
         let row = &block.items[0];
         let bhsa = index.edition_id("bible.bhsa").unwrap();
         let lxx = index.edition_id("bible.rahlfs_lxx").unwrap();
-        let anchor = |aligned, unaligned| {
-            term(&[("lexeme_normalized", &profile.key)], aligned, unaligned)
-        };
+        let anchor =
+            |aligned, unaligned| term(&[("lexeme_normalized", &profile.key)], aligned, unaligned);
 
         // The row: this key, aligned to that key in the Septuagint.
         let partner = spec("bible.rahlfs_lxx", &[("lexeme_normalized", &row.key)]);
-        let (masked, output) = run(&index, &artifacts, &[bhsa], None, vec![anchor(Some(partner.clone()), None)]);
-        assert_eq!(masked[0], row.count as u64, "occurrences aligned to {}", row.lexeme);
-        assert_eq!(output.total, row.verses as u64, "verses with an occurrence aligned to {}", row.lexeme);
+        let (masked, output) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![anchor(Some(partner.clone()), None)],
+        );
+        assert_eq!(
+            masked[0], row.count as u64,
+            "occurrences aligned to {}",
+            row.lexeme
+        );
+        assert_eq!(
+            output.total, row.verses as u64,
+            "verses with an occurrence aligned to {}",
+            row.lexeme
+        );
         for hit in &output.hits {
-            assert!(hit.hot_token_keys.iter().any(|k| k.edition == bhsa), "the Hebrew word is hot");
-            assert!(hit.hot_token_keys.iter().any(|k| k.edition == lxx), "its Greek partner is hot");
+            assert!(
+                hit.hot_token_keys.iter().any(|k| k.edition == bhsa),
+                "the Hebrew word is hot"
+            );
+            assert!(
+                hit.hot_token_keys.iter().any(|k| k.edition == lxx),
+                "its Greek partner is hot"
+            );
         }
 
         // The block's own figure: aligned to any Septuagint word at all.
-        let (masked, _) = run(&index, &artifacts, &[bhsa], None, vec![anchor(Some(spec("bible.rahlfs_lxx", &[])), None)]);
+        let (masked, _) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![anchor(Some(spec("bible.rahlfs_lxx", &[])), None)],
+        );
         assert_eq!(masked[0], block.aligned as u64);
 
         // Negation is the complement, token for token.
-        let (unaligned, _) = run(&index, &artifacts, &[bhsa], None, vec![anchor(None, Some(partner))]);
+        let (unaligned, _) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![anchor(None, Some(partner))],
+        );
         assert_eq!(unaligned[0], occurrences - row.count as u64);
     }
 
     #[tokio::test]
     async fn a_renderings_row_and_a_form_are_one_search_each() {
-        let Some((artifacts, index)) = open() else { return };
+        let Some((artifacts, index)) = open() else {
+            return;
+        };
         let lexemes = LexemeService::new(artifacts.clone());
         let population = lexemes
             .resolve_population(index.clone(), "hbo", Some(&["bible.bhsa".to_string()]))
@@ -1072,7 +1152,11 @@ mod alignment_tests {
             &artifacts,
             &[bhsa],
             None,
-            vec![term(&[("lexeme_normalized", key), ("surface", &form.value)], None, None)],
+            vec![term(
+                &[("lexeme_normalized", key), ("surface", &form.value)],
+                None,
+                None,
+            )],
         );
         assert_eq!(masked[0], form.count as u64, "tokens spelt {}", form.value);
         assert!(output.total > 0);
@@ -1092,41 +1176,124 @@ mod alignment_tests {
             spec
         };
         // The group row: every occurrence the BSB words with any form of the core word.
-        let (masked, output) = run(&index, &artifacts, &[bhsa], None, vec![term(&[("lexeme_normalized", key)], Some(partner("rendering_group", &row.key)), None)]);
-        assert_eq!(masked[0], row.count as u64, "occurrences in the group {:?}", row.key);
+        let (masked, output) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![term(
+                &[("lexeme_normalized", key)],
+                Some(partner("rendering_group", &row.key)),
+                None,
+            )],
+        );
+        assert_eq!(
+            masked[0], row.count as u64,
+            "occurrences in the group {:?}",
+            row.key
+        );
         for hit in &output.hits {
-            assert!(hit.hot_token_keys.iter().any(|k| k.edition == bsb), "the English words are hot");
+            assert!(
+                hit.hot_token_keys.iter().any(|k| k.edition == bsb),
+                "the English words are hot"
+            );
         }
         assert!(
             row.variants.len() >= 2,
             "the commonest rendering of אמר has variants: {:?}",
-            row.variants.iter().map(|v| (&v.value, v.count)).collect::<Vec<_>>()
+            row.variants
+                .iter()
+                .map(|v| (&v.value, v.count))
+                .collect::<Vec<_>>()
         );
         let listed: u32 = row.variants.iter().map(|v| v.count).sum();
         assert!(listed <= row.count && (row.variants.len() == 30 || listed == row.count));
         // Each variant row: the occurrences the BSB words exactly so.
         for variant in row.variants.iter().take(2) {
-            let (masked, _) = run(&index, &artifacts, &[bhsa], None, vec![term(&[("lexeme_normalized", key)], Some(partner("rendering", &variant.value)), None)]);
-            assert_eq!(masked[0], variant.count as u64, "occurrences rendered {:?}", variant.value);
+            let (masked, _) = run(
+                &index,
+                &artifacts,
+                &[bhsa],
+                None,
+                vec![term(
+                    &[("lexeme_normalized", key)],
+                    Some(partner("rendering", &variant.value)),
+                    None,
+                )],
+            );
+            assert_eq!(
+                masked[0], variant.count as u64,
+                "occurrences rendered {:?}",
+                variant.value
+            );
         }
         // Naming the group by any member finds the same group.
-        let other = row.variants.iter().flat_map(|v| v.value.split(' ')).find(|w| *w != row.key && artifacts.rendering_keys_named_by("bible.bsb", w).iter().any(|k| *k == row.key));
+        let other = row
+            .variants
+            .iter()
+            .flat_map(|v| v.value.split(' '))
+            .find(|w| {
+                *w != row.key
+                    && artifacts
+                        .rendering_keys_named_by("bible.bsb", w)
+                        .iter()
+                        .any(|k| *k == row.key)
+            });
         if let Some(other) = other {
-            let (by_member, _) = run(&index, &artifacts, &[bhsa], None, vec![term(&[("lexeme_normalized", key)], Some(partner("rendering_group", other)), None)]);
+            let (by_member, _) = run(
+                &index,
+                &artifacts,
+                &[bhsa],
+                None,
+                vec![term(
+                    &[("lexeme_normalized", key)],
+                    Some(partner("rendering_group", other)),
+                    None,
+                )],
+            );
             assert_eq!(by_member[0], row.count as u64, "group named by {other:?}");
         }
         // A word of a rendering, as a partner surface, admits at least the
         // occurrences worded exactly so.
         let top = &row.variants[0].value;
         let word = top.split(' ').next().unwrap();
-        let (exact, _) = run(&index, &artifacts, &[bhsa], None, vec![term(&[("lexeme_normalized", key)], Some(partner("rendering", top)), None)]);
-        let (wider, _) = run(&index, &artifacts, &[bhsa], None, vec![term(&[("lexeme_normalized", key)], Some(partner("surface", word)), None)]);
+        let (exact, _) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![term(
+                &[("lexeme_normalized", key)],
+                Some(partner("rendering", top)),
+                None,
+            )],
+        );
+        let (wider, _) = run(
+            &index,
+            &artifacts,
+            &[bhsa],
+            None,
+            vec![term(
+                &[("lexeme_normalized", key)],
+                Some(partner("surface", word)),
+                None,
+            )],
+        );
         assert!(wider[0] >= exact[0], "{word:?} admits at least {top:?}");
 
         // The same word searched for on its own, in the translation.
-        let (masked, output) = run(&index, &artifacts, &[bsb], None, vec![term(&[("surface", word)], None, None)]);
+        let (masked, output) = run(
+            &index,
+            &artifacts,
+            &[bsb],
+            None,
+            vec![term(&[("surface", word)], None, None)],
+        );
         assert!(masked[0] > 0 && output.total > 0, "BSB has {word:?}");
-        assert!(output.hits[0].hot_token_keys.iter().all(|k| k.edition == bsb));
+        assert!(output.hits[0]
+            .hot_token_keys
+            .iter()
+            .all(|k| k.edition == bsb));
     }
 
     /// Calibration aid, not a test: `cargo test explain_forms -- --ignored --nocapture`.
@@ -1142,27 +1309,48 @@ mod alignment_tests {
             println!("{edition:10} {forms} aligned forms rendering {lemmas} distinct lemmas; most promiscuous: {}", ranked.iter().take(60).map(|(f, n)| format!("{f}:{n}")).collect::<Vec<_>>().join(" "));
             for pct in [90u32, 95, 98, 99, 99.5f32 as u32] {
                 let i = (ranked.len() as f64 * (1.0 - pct as f64 / 100.0)) as usize;
-                if let Some((f, n)) = ranked.get(i) { println!("   p{pct}: {f} renders {n}"); }
+                if let Some((f, n)) = ranked.get(i) {
+                    println!("   p{pct}: {f} renders {n}");
+                }
             }
         }
-        let probe = vec!["up", "out", "down", "away", "go", "went", "come", "came", "will", "shall", "would", "have", "has", "had", "is", "was", "were", "be", "been", "do", "did", "let", "may", "all", "one", "there", "again", "back", "deep", "after"];
+        let probe = vec![
+            "up", "out", "down", "away", "go", "went", "come", "came", "will", "shall", "would",
+            "have", "has", "had", "is", "was", "were", "be", "been", "do", "did", "let", "may",
+            "all", "one", "there", "again", "back", "deep", "after",
+        ];
         for (edition, forms) in [
             ("bible.net", probe.clone()),
             ("bible.bsb", probe),
-            ("bible.hausa", vec!["wa", "da", "ya", "ta", "za", "mai", "gode", "godiya", "haura", "hau", "hawa"]),
+            (
+                "bible.hausa",
+                vec![
+                    "wa", "da", "ya", "ta", "za", "mai", "gode", "godiya", "haura", "hau", "hawa",
+                ],
+            ),
         ] {
             for form in forms {
-                let Some((freq, lemmas, _label, renders)) = groups.explain(&artifacts.surfaces, edition, form) else {
+                let Some((freq, lemmas, _label, renders)) =
+                    groups.explain(&artifacts.surfaces, edition, form)
+                else {
                     println!("{edition:10} {form:8} -");
                     continue;
                 };
                 let top: Vec<String> = renders
                     .iter()
                     .take(3)
-                    .map(|(key, count)| format!("{}:{count}", artifacts.docs.feature_value(fi, *key).unwrap_or("?")))
+                    .map(|(key, count)| {
+                        format!(
+                            "{}:{count}",
+                            artifacts.docs.feature_value(fi, *key).unwrap_or("?")
+                        )
+                    })
                     .collect();
                 let share = renders.first().map_or(0, |(_, c)| c * 100 / freq.max(1));
-                println!("{edition:10} {form:8} freq {freq:>6} lemmas {lemmas:>4} top {share:>3}% {}", top.join(" "));
+                println!(
+                    "{edition:10} {form:8} freq {freq:>6} lemmas {lemmas:>4} top {share:>3}% {}",
+                    top.join(" ")
+                );
             }
         }
     }
@@ -1172,42 +1360,84 @@ mod alignment_tests {
     #[test]
     #[ignore]
     fn explain_renderings() {
-        let Some((artifacts, index)) = open() else { return };
+        let Some((artifacts, index)) = open() else {
+            return;
+        };
         let mapped = index.mapped();
-        for (lexeme, edition) in [("ευαγγελιον", "bible.net"), ("ευαγγελιον", "bible.bsb"), ("ευαγγελιον", "bible.hausa"), ("שׁלח", "bible.net")] {
-            let Some(occ) = index.feature_tokens("lexeme_normalized", lexeme) else { continue };
+        for (lexeme, edition) in [
+            ("ευαγγελιον", "bible.net"),
+            ("ευαγγελιον", "bible.bsb"),
+            ("ευαγγελιον", "bible.hausa"),
+            ("שׁלח", "bible.net"),
+        ] {
+            let Some(occ) = index.feature_tokens("lexeme_normalized", lexeme) else {
+                continue;
+            };
             println!("== {lexeme} in {edition}: {} occurrences", occ.len());
             let mut shown = 0;
             for anchor in occ.iter() {
-                if artifacts.docs.token_edition(anchor) != Some("bible.sblgnt") && lexeme == "ευαγγελιον" { continue; }
+                if artifacts.docs.token_edition(anchor) != Some("bible.sblgnt")
+                    && lexeme == "ευαγγελιον"
+                {
+                    continue;
+                }
                 let unit = mapped.token_text_unit(anchor);
-                let members: Vec<u32> = artifacts.align.family(anchor).into_iter().map(|(m, _)| m).filter(|m| artifacts.docs.token_edition(*m) == Some(edition)).collect();
-                if members.is_empty() { continue; }
+                let members: Vec<u32> = artifacts
+                    .align
+                    .family(anchor)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .filter(|m| artifacts.docs.token_edition(*m) == Some(edition))
+                    .collect();
+                if members.is_empty() {
+                    continue;
+                }
                 let mut line = String::new();
                 for m in &members {
                     // Neighbours: the token before and after, if in the same unit.
                     let ctx = |t: u32| -> String {
-                        if mapped.token_text_unit(t) != unit || artifacts.docs.token_edition(t) != Some(edition) { return "|".into(); }
+                        if mapped.token_text_unit(t) != unit
+                            || artifacts.docs.token_edition(t) != Some(edition)
+                        {
+                            return "|".into();
+                        }
                         let s = artifacts.docs.token_surface(t).unwrap_or("?");
                         let parents = artifacts.align.parents(t);
-                        let tag = if parents.is_empty() { "" } else if artifacts.align.family(anchor).iter().any(|(f, _)| *f == t) { "=" } else { "*" };
+                        let tag = if parents.is_empty() {
+                            ""
+                        } else if artifacts.align.family(anchor).iter().any(|(f, _)| *f == t) {
+                            "="
+                        } else {
+                            "*"
+                        };
                         format!("{s}{tag}")
                     };
-                    line.push_str(&format!("[{} <{}> {}] ", ctx(m.wrapping_sub(1)), artifacts.docs.token_surface(*m).unwrap_or("?"), ctx(m + 1)));
+                    line.push_str(&format!(
+                        "[{} <{}> {}] ",
+                        ctx(m.wrapping_sub(1)),
+                        artifacts.docs.token_surface(*m).unwrap_or("?"),
+                        ctx(m + 1)
+                    ));
                 }
                 let slug = unit.and_then(|u| index.text_unit_slug(u)).unwrap_or("?");
                 println!("  {slug:22} {line}");
                 shown += 1;
-                if shown >= 40 { break; }
+                if shown >= 40 {
+                    break;
+                }
             }
         }
     }
 
     #[test]
     fn a_partner_in_the_next_verse_is_found_and_shown() {
-        let Some((artifacts, index)) = open() else { return };
+        let Some((artifacts, index)) = open() else {
+            return;
+        };
         let mapped = index.mapped();
-        let Some(bsb) = index.edition_id("bible.bsb") else { return };
+        let Some(bsb) = index.edition_id("bible.bsb") else {
+            return;
+        };
         // A translation's word whose original sits in another text unit: the
         // edge a join through a shared scope would lose.
         let mut found = None;
@@ -1215,9 +1445,10 @@ mod alignment_tests {
             let Some(parent) = artifacts.align.parents(child).first().copied() else {
                 continue;
             };
-            let (Some(child_unit), Some(parent_unit)) =
-                (mapped.token_text_unit(child), mapped.token_text_unit(parent))
-            else {
+            let (Some(child_unit), Some(parent_unit)) = (
+                mapped.token_text_unit(child),
+                mapped.token_text_unit(parent),
+            ) else {
                 continue;
             };
             if child_unit != parent_unit {
@@ -1225,7 +1456,9 @@ mod alignment_tests {
                 break;
             }
         }
-        let Some((child, parent, child_unit, parent_unit)) = found else { return };
+        let Some((child, parent, child_unit, parent_unit)) = found else {
+            return;
+        };
         let parent_edition = mapped.token_edition(parent).unwrap();
         let fi = artifacts.docs.feature_index("lexeme_normalized").unwrap();
         let key = artifacts
@@ -1239,12 +1472,21 @@ mod alignment_tests {
             &artifacts,
             &[parent_edition],
             Some(range),
-            vec![term(&[("lexeme_normalized", key)], Some(spec("bible.bsb", &[])), None)],
+            vec![term(
+                &[("lexeme_normalized", key)],
+                Some(spec("bible.bsb", &[])),
+                None,
+            )],
         );
         assert_eq!(output.total, 1);
         let hit = &output.hits[0];
         assert!(hit.text_units.contains(&parent_unit));
-        assert!(hit.text_units.contains(&child_unit), "the partner's verse rides along");
-        assert!(hit.hot_token_keys.contains(&mapped.token_key(child).unwrap()));
+        assert!(
+            hit.text_units.contains(&child_unit),
+            "the partner's verse rides along"
+        );
+        assert!(hit
+            .hot_token_keys
+            .contains(&mapped.token_key(child).unwrap()));
     }
 }

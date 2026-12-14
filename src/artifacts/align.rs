@@ -66,10 +66,15 @@ impl Csr {
         let (Some(off), Some(dat)) = (&self.off, &self.dat) else {
             return Vec::new();
         };
-        let (Some(lo), Some(hi)) = (Self::get(off, token as usize), Self::get(off, token as usize + 1)) else {
+        let (Some(lo), Some(hi)) = (
+            Self::get(off, token as usize),
+            Self::get(off, token as usize + 1),
+        ) else {
             return Vec::new();
         };
-        (lo..hi).filter_map(|i| Self::get(dat, i as usize)).collect()
+        (lo..hi)
+            .filter_map(|i| Self::get(dat, i as usize))
+            .collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -193,7 +198,11 @@ impl AlignIndex {
         for _ in 0..MAX_DEPTH {
             let mut next = Vec::new();
             for t in frontier.drain(..) {
-                let step = if up { self.parents(t) } else { self.children(t) };
+                let step = if up {
+                    self.parents(t)
+                } else {
+                    self.children(t)
+                };
                 for n in step {
                     if n != start && !seen.contains(&n) {
                         seen.push(n);

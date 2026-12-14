@@ -36,7 +36,12 @@ fn face(font: Font) -> &'static Face<'static> {
     static FACES: OnceLock<[Face<'static>; 4]> = OnceLock::new();
     let faces = FACES.get_or_init(|| {
         let load = |data: &'static [u8]| Face::from_slice(data, 0).expect("built-in font");
-        [load(BIBLIT), load(UBUNTU), load(UBUNTU_MEDIUM), load(UBUNTU_BOLD)]
+        [
+            load(BIBLIT),
+            load(UBUNTU),
+            load(UBUNTU_MEDIUM),
+            load(UBUNTU_BOLD),
+        ]
     });
     &faces[font as usize]
 }
@@ -115,17 +120,32 @@ fn shape(text: &str, font: Font, rtl: bool) -> Shaped {
     let f = face(font);
     let mut buf = UnicodeBuffer::new();
     buf.push_str(text);
-    buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+    buf.set_direction(if rtl {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
     buf.guess_segment_properties();
     let out = rustybuzz::shape(f, &[], buf);
     let glyphs: Vec<_> = out
         .glyph_infos()
         .iter()
         .zip(out.glyph_positions())
-        .map(|(i, p)| (GlyphId(i.glyph_id as u16), p.x_advance as f32, p.x_offset as f32, p.y_offset as f32))
+        .map(|(i, p)| {
+            (
+                GlyphId(i.glyph_id as u16),
+                p.x_advance as f32,
+                p.x_offset as f32,
+                p.y_offset as f32,
+            )
+        })
         .collect();
     let advance = glyphs.iter().map(|g| g.1).sum();
-    Shaped { glyphs, advance, font }
+    Shaped {
+        glyphs,
+        advance,
+        font,
+    }
 }
 
 impl Shaped {
@@ -149,7 +169,12 @@ impl OutlineBuilder for Outline<'_> {
         self.pb.line_to(self.x + x * self.k, self.y - y * self.k);
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.pb.quad_to(self.x + x1 * self.k, self.y - y1 * self.k, self.x + x * self.k, self.y - y * self.k);
+        self.pb.quad_to(
+            self.x + x1 * self.k,
+            self.y - y1 * self.k,
+            self.x + x * self.k,
+            self.y - y * self.k,
+        );
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         self.pb.cubic_to(
@@ -173,12 +198,23 @@ fn draw(pixmap: &mut Pixmap, s: &Shaped, size: f32, x: f32, y: f32, colour: &Pai
     let mut pb = PathBuilder::new();
     let mut pen = x;
     for &(g, ax, dx, dy) in &s.glyphs {
-        let mut o = Outline { pb: &mut pb, x: pen + dx * k, y: y - dy * k, k };
+        let mut o = Outline {
+            pb: &mut pb,
+            x: pen + dx * k,
+            y: y - dy * k,
+            k,
+        };
         f.outline_glyph(g, &mut o);
         pen += ax * k;
     }
     if let Some(path) = pb.finish() {
-        pixmap.fill_path(&path, colour, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            colour,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -196,7 +232,13 @@ fn rounded(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, colour: 
     pb.quad_to(x, y, x + r, y);
     pb.close();
     if let Some(path) = pb.finish() {
-        pixmap.fill_path(&path, colour, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            colour,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -217,7 +259,8 @@ fn font_for(text: &str, column: Script) -> Font {
 }
 
 fn is_rtl(text: &str) -> bool {
-    text.chars().any(|c| matches!(c as u32, 0x0590..=0x05FF | 0xFB1D..=0xFB4F))
+    text.chars()
+        .any(|c| matches!(c as u32, 0x0590..=0x05FF | 0xFB1D..=0xFB4F))
 }
 
 // === Layout ===
@@ -246,14 +289,22 @@ fn lines(words: &[Word], column: &Column, size: f32, max: f32) -> (Vec<Vec<Place
     let mut out: Vec<Vec<Placed>> = vec![vec![]];
     let mut w = 0.0;
     for word in words {
-        let shaped = shape(&word.text, font_for(&word.text, column.script), column.rtl || is_rtl(&word.text));
+        let shaped = shape(
+            &word.text,
+            font_for(&word.text, column.script),
+            column.rtl || is_rtl(&word.text),
+        );
         let ww = shaped.width(size);
         if w > 0.0 && w + space + ww > max {
             out.push(vec![]);
             w = 0.0;
         }
         w += if w > 0.0 { space } else { 0.0 } + ww;
-        out.last_mut().unwrap().push(Placed { shaped, hot: word.hot, aligned: word.aligned && !word.hot });
+        out.last_mut().unwrap().push(Placed {
+            shaped,
+            hot: word.hot,
+            aligned: word.aligned && !word.hot,
+        });
     }
     if out.last().map(|l| l.is_empty()).unwrap_or(false) {
         out.pop();
@@ -262,23 +313,54 @@ fn lines(words: &[Word], column: &Column, size: f32, max: f32) -> (Vec<Vec<Place
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_lines(pixmap: &mut Pixmap, lines: &[Vec<Placed>], space: f32, size: f32, leading: f32, x: f32, top: f32, max: f32, rtl: bool) {
+fn draw_lines(
+    pixmap: &mut Pixmap,
+    lines: &[Vec<Placed>],
+    space: f32,
+    size: f32,
+    leading: f32,
+    x: f32,
+    top: f32,
+    max: f32,
+    rtl: bool,
+) {
     let ink = paint(INK, 255);
     let hit = paint(BLUE, 115);
     let band = paint(BLUE, 107);
     for (i, line) in lines.iter().enumerate() {
         let baseline = top + leading * i as f32 + size * 1.0;
-        let total: f32 = line.iter().map(|p| p.shaped.width(size)).sum::<f32>() + space * (line.len().saturating_sub(1)) as f32;
+        let total: f32 = line.iter().map(|p| p.shaped.width(size)).sum::<f32>()
+            + space * (line.len().saturating_sub(1)) as f32;
         let mut pen = if rtl { x + max - total } else { x };
         // A right-to-left line's first word is its rightmost.
-        let order: Vec<&Placed> = if rtl { line.iter().rev().collect() } else { line.iter().collect() };
+        let order: Vec<&Placed> = if rtl {
+            line.iter().rev().collect()
+        } else {
+            line.iter().collect()
+        };
         for p in order {
             let w = p.shaped.width(size);
             if p.hot {
-                rounded(pixmap, pen - size * 0.07, baseline - size * 0.9, w + size * 0.14, size * 1.2, 3.0, &hit);
+                rounded(
+                    pixmap,
+                    pen - size * 0.07,
+                    baseline - size * 0.9,
+                    w + size * 0.14,
+                    size * 1.2,
+                    3.0,
+                    &hit,
+                );
             } else if p.aligned {
                 // The lower 36% of the word's box, as the reader's .hit-aligned::after.
-                rounded(pixmap, pen - 1.0, baseline + size * 0.3 - size * 1.2 * 0.36, w + 2.0, size * 1.2 * 0.36, 2.0, &band);
+                rounded(
+                    pixmap,
+                    pen - 1.0,
+                    baseline + size * 0.3 - size * 1.2 * 0.36,
+                    w + 2.0,
+                    size * 1.2 * 0.36,
+                    2.0,
+                    &band,
+                );
             }
             draw(pixmap, &p.shaped, size, pen, baseline, &ink);
             pen += w + space;
@@ -301,10 +383,29 @@ pub fn render(card: &Card) -> Vec<u8> {
         match piece {
             Piece::Chip(text) => {
                 let s = shape(text, font_for(text, Script::Latin), is_rtl(text));
-                let size = if s.font == Font::BibLit { heading_size * 1.15 } else { heading_size };
+                let size = if s.font == Font::BibLit {
+                    heading_size * 1.15
+                } else {
+                    heading_size
+                };
                 let w = s.width(size);
-                rounded(&mut pixmap, x, y - 2.0, w + 28.0, 50.0, 12.0, &paint(BLUE, 235));
-                draw(&mut pixmap, &s, size, x + 14.0, y + 34.0, &paint((255, 255, 255), 255));
+                rounded(
+                    &mut pixmap,
+                    x,
+                    y - 2.0,
+                    w + 28.0,
+                    50.0,
+                    12.0,
+                    &paint(BLUE, 235),
+                );
+                draw(
+                    &mut pixmap,
+                    &s,
+                    size,
+                    x + 14.0,
+                    y + 34.0,
+                    &paint((255, 255, 255), 255),
+                );
                 x += w + 28.0 + 14.0;
             }
             Piece::Text(text) => {
@@ -322,12 +423,17 @@ pub fn render(card: &Card) -> Vec<u8> {
     let refs = if several { 150.0 } else { 0.0 };
     let n = card.columns.len().max(1) as f32;
     let col = (width - refs - gutter * if several { n } else { n - 1.0 }) / n;
-    let col_x = |i: usize| PAD + refs + if several { gutter } else { 0.0 } + (col + gutter) * i as f32;
+    let col_x =
+        |i: usize| PAD + refs + if several { gutter } else { 0.0 } + (col + gutter) * i as f32;
 
     let label = paint(MUTED, 255);
     for (i, c) in card.columns.iter().enumerate() {
         let s = shape(&c.label, Font::UbuntuBold, false);
-        let lx = if c.rtl { col_x(i) + col - s.width(17.0) } else { col_x(i) };
+        let lx = if c.rtl {
+            col_x(i) + col - s.width(17.0)
+        } else {
+            col_x(i)
+        };
         draw(&mut pixmap, &s, 17.0, lx, y + 13.0, &label);
         rect(&mut pixmap, col_x(i), y + 25.0, col, 1.0, &paint(RULE, 255));
     }
@@ -349,31 +455,71 @@ pub fn render(card: &Card) -> Vec<u8> {
             .map(|(c, words)| {
                 let size = size_for(c.script, large);
                 let (ls, space) = lines(words, c, size, col);
-                (ls, space, size, size * if c.script == Script::Hebrew { 1.38 } else { 1.42 })
+                (
+                    ls,
+                    space,
+                    size,
+                    size * if c.script == Script::Hebrew {
+                        1.38
+                    } else {
+                        1.42
+                    },
+                )
             })
             .collect();
         let room = bottom - y;
-        let height = laid.iter().map(|(ls, _, _, lead)| ls.len() as f32 * lead).fold(0.0, f32::max);
+        let height = laid
+            .iter()
+            .map(|(ls, _, _, lead)| ls.len() as f32 * lead)
+            .fold(0.0, f32::max);
         if r > 0 && height > room && room < 80.0 {
             break;
         }
         if let Some(reference) = &row.reference {
             let s = shape(reference, Font::UbuntuMedium, false);
-            let size = if s.width(22.0) > refs { 22.0 * refs / s.width(22.0) } else { 22.0 };
+            let size = if s.width(22.0) > refs {
+                22.0 * refs / s.width(22.0)
+            } else {
+                22.0
+            };
             draw(&mut pixmap, &s, size, PAD, y + 26.0, &paint(BLUE, 255));
         }
         for (i, (ls, space, size, lead)) in laid.iter().enumerate() {
             let fit = ((room / lead).floor() as usize).max(1).min(ls.len());
-            draw_lines(&mut pixmap, &ls[..fit], *space, *size, *lead, col_x(i), y, col, card.columns[i].rtl);
+            draw_lines(
+                &mut pixmap,
+                &ls[..fit],
+                *space,
+                *size,
+                *lead,
+                col_x(i),
+                y,
+                col,
+                card.columns[i].rtl,
+            );
         }
         y += height.min(room) + 16.0;
         if r + 1 < card.rows.len() && y < bottom - 40.0 {
-            rect(&mut pixmap, PAD, y - 9.0, width, 1.0, &paint((0xf3, 0xf2, 0xf1), 255));
+            rect(
+                &mut pixmap,
+                PAD,
+                y - 9.0,
+                width,
+                1.0,
+                &paint((0xf3, 0xf2, 0xf1), 255),
+            );
         }
     }
 
     // Anything that ran past the space for it gives way to the band.
-    rect(&mut pixmap, 0.0, HEIGHT as f32 - BAND - 18.0, WIDTH as f32, 18.0, &paint((255, 255, 255), 255));
+    rect(
+        &mut pixmap,
+        0.0,
+        HEIGHT as f32 - BAND - 18.0,
+        WIDTH as f32,
+        18.0,
+        &paint((255, 255, 255), 255),
+    );
     band(&mut pixmap);
     pixmap.encode_png().expect("png")
 }
@@ -388,14 +534,44 @@ fn band(pixmap: &mut Pixmap) {
     let badge = 76.0;
     let x = WIDTH as f32 - PAD - text_w - 22.0 - badge;
     let y = top + (BAND - badge) / 2.0;
-    rounded(pixmap, x, y + 6.0, badge, badge, 18.0, &paint((0, 0, 0), 40));
-    rounded(pixmap, x, y, badge, badge, 18.0, &paint((255, 255, 255), 255));
+    rounded(
+        pixmap,
+        x,
+        y + 6.0,
+        badge,
+        badge,
+        18.0,
+        &paint((0, 0, 0), 40),
+    );
+    rounded(
+        pixmap,
+        x,
+        y,
+        badge,
+        badge,
+        18.0,
+        &paint((255, 255, 255), 255),
+    );
     if let Ok(logo) = Pixmap::decode_png(LOGO) {
         let k = 55.0 / logo.width() as f32;
         let off = (badge - 55.0) / 2.0;
-        pixmap.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint::default(), Transform::from_scale(k, k).post_translate(x + off, y + off), None);
+        pixmap.draw_pixmap(
+            0,
+            0,
+            logo.as_ref(),
+            &PixmapPaint::default(),
+            Transform::from_scale(k, k).post_translate(x + off, y + off),
+            None,
+        );
     }
-    draw(pixmap, &site, 40.0, x + badge + 22.0, top + BAND / 2.0 + 14.0, &paint((255, 255, 255), 255));
+    draw(
+        pixmap,
+        &site,
+        40.0,
+        x + badge + 22.0,
+        top + BAND / 2.0 + 14.0,
+        &paint((255, 255, 255), 255),
+    );
 }
 
 #[cfg(test)]
@@ -403,24 +579,59 @@ mod tests {
     use super::*;
 
     fn words(s: &str, hot: &[&str]) -> Vec<Word> {
-        s.split_whitespace().map(|w| Word { text: w.into(), hot: hot.contains(&w), aligned: false }).collect()
+        s.split_whitespace()
+            .map(|w| Word {
+                text: w.into(),
+                hot: hot.contains(&w),
+                aligned: false,
+            })
+            .collect()
     }
 
     fn sample(rows: usize) -> Card {
         let row = Row {
-            reference: if rows > 1 { Some("Genesis 1:1".into()) } else { None },
+            reference: if rows > 1 {
+                Some("Genesis 1:1".into())
+            } else {
+                None
+            },
             cells: vec![
                 words("בְּרֵאשִׁ֖ית בָּרָ֣א אֱלֹהִ֑ים אֵ֥ת הַשָּׁמַ֖יִם וְאֵ֥ת הָאָֽרֶץ׃", &["בָּרָ֣א"]),
-                words("ἐν ἀρχῇ ἐποίησεν ὁ θεὸς τὸν οὐρανὸν καὶ τὴν γῆν", &["ἐποίησεν"]),
-                words("In the beginning God created the heavens and the earth.", &["created"]),
+                words(
+                    "ἐν ἀρχῇ ἐποίησεν ὁ θεὸς τὸν οὐρανὸν καὶ τὴν γῆν",
+                    &["ἐποίησεν"],
+                ),
+                words(
+                    "In the beginning God created the heavens and the earth.",
+                    &["created"],
+                ),
             ],
         };
         Card {
-            heading: if rows > 1 { vec![Piece::Chip("ברא".into()), Piece::Text("54 verses in the Old Testament".into())] } else { vec![Piece::Text("Genesis 1:1".into())] },
+            heading: if rows > 1 {
+                vec![
+                    Piece::Chip("ברא".into()),
+                    Piece::Text("54 verses in the Old Testament".into()),
+                ]
+            } else {
+                vec![Piece::Text("Genesis 1:1".into())]
+            },
             columns: vec![
-                Column { label: "BHSA".into(), rtl: true, script: Script::Hebrew },
-                Column { label: "LXX".into(), rtl: false, script: Script::Greek },
-                Column { label: "NET".into(), rtl: false, script: Script::Latin },
+                Column {
+                    label: "BHSA".into(),
+                    rtl: true,
+                    script: Script::Hebrew,
+                },
+                Column {
+                    label: "LXX".into(),
+                    rtl: false,
+                    script: Script::Greek,
+                },
+                Column {
+                    label: "NET".into(),
+                    rtl: false,
+                    script: Script::Latin,
+                },
             ],
             rows: vec![row; rows],
         }

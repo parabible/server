@@ -50,7 +50,11 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .filter(|&s| s > 0)
-                .unwrap_or(if cfg!(debug_assertions) || cfg!(test) { 300 } else { 8 }),
+                .unwrap_or(if cfg!(debug_assertions) || cfg!(test) {
+                    300
+                } else {
+                    8
+                }),
         ),
         server_host: std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into()),
         server_port: std::env::var("PORT")

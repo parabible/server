@@ -95,9 +95,7 @@ pub fn parse_search_terms(params: &HashMap<String, String>) -> Result<Vec<Search
                 };
                 if parts[3] == "edition" {
                     if value.trim().is_empty() {
-                        return Err(AppError::BadRequest(format!(
-                            "{key} names no edition"
-                        )));
+                        return Err(AppError::BadRequest(format!("{key} names no edition")));
                     }
                     spec.editions = validate_editions(value)?;
                 } else {
@@ -201,14 +199,20 @@ mod tests {
         let mut params = HashMap::new();
         params.insert("t.0.features.lexeme_normalized".into(), "שׁמע".into());
         params.insert("t.0.aligned.lexeme_normalized".into(), "ακουω".into());
-        params.insert("t.0.aligned.edition".into(), "bible.rahlfs_lxx, bible.sblgnt".into());
+        params.insert(
+            "t.0.aligned.edition".into(),
+            "bible.rahlfs_lxx, bible.sblgnt".into(),
+        );
         params.insert("t.0.unaligned.edition".into(), "bible.bsb".into());
 
         let terms = parse_search_terms(&params).unwrap();
         assert_eq!(terms.len(), 1);
         let aligned = terms[0].aligned.as_ref().unwrap();
         assert_eq!(aligned.editions, vec!["bible.rahlfs_lxx", "bible.sblgnt"]);
-        assert_eq!(aligned.features.get("lexeme_normalized"), Some(&"ακουω".into()));
+        assert_eq!(
+            aligned.features.get("lexeme_normalized"),
+            Some(&"ακουω".into())
+        );
         let unaligned = terms[0].unaligned.as_ref().unwrap();
         assert_eq!(unaligned.editions, vec!["bible.bsb"]);
         assert!(unaligned.features.is_empty());
@@ -225,9 +229,14 @@ mod tests {
     #[test]
     fn terms_and_features_are_capped() {
         let terms = |n: usize| -> HashMap<String, String> {
-            (0..n).map(|i| (format!("t.{i}.features.part_of_speech"), "verb".into())).collect()
+            (0..n)
+                .map(|i| (format!("t.{i}.features.part_of_speech"), "verb".into()))
+                .collect()
         };
-        assert_eq!(parse_search_terms(&terms(MAX_TERMS)).unwrap().len(), MAX_TERMS);
+        assert_eq!(
+            parse_search_terms(&terms(MAX_TERMS)).unwrap().len(),
+            MAX_TERMS
+        );
         assert!(parse_search_terms(&terms(MAX_TERMS + 1)).is_err());
 
         let mut wide: HashMap<String, String> = (0..MAX_TERM_FEATURES - 1)

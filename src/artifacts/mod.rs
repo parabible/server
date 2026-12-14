@@ -108,10 +108,19 @@ pub fn reference_editions_from_meta(meta: &serde_json::Value) -> HashMap<String,
 /// Each edition's language, and the editions aligned to a parent in their own
 /// language (a witness to the text its parent prints, not a translation of it).
 pub fn languages_from_meta(meta: &serde_json::Value) -> (HashMap<String, String>, HashSet<String>) {
-    let rows = meta.get("textual_editions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let rows = meta
+        .get("textual_editions")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let languages: HashMap<String, String> = rows
         .iter()
-        .filter_map(|row| Some((row.get("edition_slug")?.as_str()?.to_string(), row.get("language")?.as_str()?.to_string())))
+        .filter_map(|row| {
+            Some((
+                row.get("edition_slug")?.as_str()?.to_string(),
+                row.get("language")?.as_str()?.to_string(),
+            ))
+        })
         .collect();
     let witnesses = rows
         .iter()
@@ -139,8 +148,14 @@ pub fn coordinate_prefixes_from_meta(meta: &serde_json::Value) -> HashMap<String
         .map(|rows| {
             rows.iter()
                 .filter_map(|row| {
-                    let prefix = row.get("coordinate_prefix")?.as_str().filter(|p| !p.is_empty())?;
-                    Some((row.get("edition_slug")?.as_str()?.to_string(), prefix.to_string()))
+                    let prefix = row
+                        .get("coordinate_prefix")?
+                        .as_str()
+                        .filter(|p| !p.is_empty())?;
+                    Some((
+                        row.get("edition_slug")?.as_str()?.to_string(),
+                        prefix.to_string(),
+                    ))
                 })
                 .collect()
         })
@@ -163,7 +178,9 @@ pub fn navigation_editions_from_meta(meta: &serde_json::Value) -> HashMap<String
         .unwrap_or_default()
 }
 
-pub fn order_traditions_from_meta(meta: &serde_json::Value) -> Result<HashMap<String, String>, AppError> {
+pub fn order_traditions_from_meta(
+    meta: &serde_json::Value,
+) -> Result<HashMap<String, String>, AppError> {
     let rows = meta
         .get("textual_editions")
         .and_then(|v| v.as_array())
@@ -305,14 +322,18 @@ impl Artifacts {
         self.rarity.get_or_init(|| {
             let started = std::time::Instant::now();
             let built = rarity::Rarity::build(self);
-            tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, "Counted lemma rarity");
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "Counted lemma rarity"
+            );
             built
         })
     }
 
     pub fn rendering_groups(&self) -> &RenderingGroups {
-        self.rendering_groups
-            .get_or_init(|| RenderingGroups::build(&self.docs, &self.align, &self.surfaces, &self.lemmas))
+        self.rendering_groups.get_or_init(|| {
+            RenderingGroups::build(&self.docs, &self.align, &self.surfaces, &self.lemmas)
+        })
     }
 
     /// How `edition` groups the renderings of the lemma `key`, worked out
@@ -322,8 +343,18 @@ impl Artifacts {
     /// often enough to be a word in its own right is a fact about the whole
     /// set, and the profile and the searches launched from it must agree.
     /// What the profile's `renderings` groups by and `aligned.rendering_group` tests.
-    pub fn grouping(&self, edition: &str, key: u16, occurrences: impl FnOnce() -> Vec<u32>) -> Arc<Grouping> {
-        if let Some(found) = self.groupings.lock().ok().and_then(|cache| cache.get(&(edition.to_string(), key)).cloned()) {
+    pub fn grouping(
+        &self,
+        edition: &str,
+        key: u16,
+        occurrences: impl FnOnce() -> Vec<u32>,
+    ) -> Arc<Grouping> {
+        if let Some(found) = self
+            .groupings
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&(edition.to_string(), key)).cloned())
+        {
             return found;
         }
         let occurrences = occurrences();
@@ -341,12 +372,21 @@ impl Artifacts {
         type PhraseCounts = HashMap<String, (u32, HashMap<Option<u16>, u32>, Option<char>)>;
         let mut by_edition: HashMap<&str, PhraseCounts> = HashMap::default();
         for token in &occurrences {
-            let root = self.align.coordinates(*token).first().copied().unwrap_or(*token);
+            let root = self
+                .align
+                .coordinates(*token)
+                .first()
+                .copied()
+                .unwrap_or(*token);
             let own = self.rendered(*token);
             let behind = self.rendered(root);
             for rendering in self.renderings_of(*token) {
                 let counts = by_edition.entry(rendering.edition).or_default();
-                let entry = counts.entry(rendering.phrase).or_insert((0, HashMap::default(), own.pos.or(behind.pos)));
+                let entry = counts.entry(rendering.phrase).or_insert((
+                    0,
+                    HashMap::default(),
+                    own.pos.or(behind.pos),
+                ));
                 entry.0 += 1;
                 *entry.1.entry(behind.lemma.or(own.lemma)).or_default() += 1;
             }
@@ -366,7 +406,12 @@ impl Artifacts {
                     (phrase.as_str(), *count, Rendered { lemma, pos: *pos })
                 })
                 .collect();
-            Arc::new(self.rendering_groups().grouping(&self.surfaces, &self.lemmas, edition, &phrases))
+            Arc::new(self.rendering_groups().grouping(
+                &self.surfaces,
+                &self.lemmas,
+                edition,
+                &phrases,
+            ))
         };
         let grouping = group(edition, by_edition.get(edition).unwrap_or(&empty));
         let others: Vec<(String, Arc<Grouping>)> = by_edition
@@ -390,11 +435,16 @@ impl Artifacts {
     /// word, else the rendering that is the key, or the commonest, trimmed of
     /// edge function words. `variants` come commonest first.
     pub fn rendering_label(&self, edition: &str, key: &str, variants: &[&str]) -> String {
-        self.rendering_groups().label_for(&self.surfaces, edition, key, variants)
+        self.rendering_groups()
+            .label_for(&self.surfaces, edition, key, variants)
     }
 
     /// Every key a request naming `member` may mean, in an edition.
-    pub fn rendering_keys_named_by<'a>(&'a self, edition: &str, member: &'a str) -> Vec<Cow<'a, str>> {
+    pub fn rendering_keys_named_by<'a>(
+        &'a self,
+        edition: &str,
+        member: &'a str,
+    ) -> Vec<Cow<'a, str>> {
         self.rendering_groups()
             .keys_named_by(&self.surfaces, &self.lemmas, edition, member)
     }
@@ -402,11 +452,17 @@ impl Artifacts {
     /// What a token is, for grouping the words that render it: its identity
     /// key and the dictionary class of its part of speech.
     pub fn rendered(&self, token: u32) -> Rendered {
-        let key = self.docs.feature_index("lexeme_normalized").map(|fi| self.docs.token_feature_id(token, fi));
+        let key = self
+            .docs
+            .feature_index("lexeme_normalized")
+            .map(|fi| self.docs.token_feature_id(token, fi));
         let pos = self
             .docs
             .feature_index("part_of_speech")
-            .and_then(|fi| self.docs.feature_value(fi, self.docs.token_feature_id(token, fi)))
+            .and_then(|fi| {
+                self.docs
+                    .feature_value(fi, self.docs.token_feature_id(token, fi))
+            })
             .and_then(|value| match value {
                 "noun" | "nmpr" => Some('n'),
                 "verb" => Some('v'),
@@ -442,7 +498,12 @@ impl Artifacts {
     /// the one is exactly a query in the other.
     pub fn renderings_of(&self, token: u32) -> Vec<Rendering<'_>> {
         let own = self.docs.token_edition(token);
-        let family: Vec<u32> = self.align.family(token).into_iter().map(|(member, _)| member).collect();
+        let family: Vec<u32> = self
+            .align
+            .family(token)
+            .into_iter()
+            .map(|(member, _)| member)
+            .collect();
         let groups = self.rendering_groups();
         let mut out = Vec::new();
         let mut i = 0;
@@ -463,11 +524,20 @@ impl Artifacts {
                 continue;
             }
             // Complete a unit the aligner cut short.
-            let word = |t: u32| self.surfaces.token_folded(&self.docs, t).filter(|w| !w.is_empty());
-            let same_verse = |a: u32, b: u32| {
-                self.docs.token_edition(b) == Some(edition) && self.docs.token_unit(a).is_some() && self.docs.token_unit(a) == self.docs.token_unit(b)
+            let word = |t: u32| {
+                self.surfaces
+                    .token_folded(&self.docs, t)
+                    .filter(|w| !w.is_empty())
             };
-            if let (Some(&first), Some(before)) = (tokens.first(), tokens.first().and_then(|t| t.checked_sub(1))) {
+            let same_verse = |a: u32, b: u32| {
+                self.docs.token_edition(b) == Some(edition)
+                    && self.docs.token_unit(a).is_some()
+                    && self.docs.token_unit(a) == self.docs.token_unit(b)
+            };
+            if let (Some(&first), Some(before)) = (
+                tokens.first(),
+                tokens.first().and_then(|t| t.checked_sub(1)),
+            ) {
                 if same_verse(first, before) {
                     if let (Some(a), Some(b)) = (word(before), word(first)) {
                         if groups.is_unit(&self.surfaces, edition, a, b) {

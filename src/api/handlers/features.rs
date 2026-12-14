@@ -66,11 +66,16 @@ pub async fn get_features(
     let job_state = Arc::clone(&state);
     state
         .compute
-        .run(Cost::Light, move || async move { compute::json(&run_features(job_state, params).await?) })
+        .run(Cost::Light, move || async move {
+            compute::json(&run_features(job_state, params).await?)
+        })
         .await
 }
 
-async fn run_features(state: Arc<AppState>, params: FeaturesParams) -> Result<FeaturesResponse, AppError> {
+async fn run_features(
+    state: Arc<AppState>,
+    params: FeaturesParams,
+) -> Result<FeaturesResponse, AppError> {
     let editions = match params.editions.as_deref().map(str::trim) {
         None | Some("") => state.edition_service.word_level_edition_slugs().await?,
         Some(spec) => {
@@ -86,8 +91,16 @@ async fn run_features(state: Arc<AppState>, params: FeaturesParams) -> Result<Fe
     if limit > 1000 {
         return Err(AppError::BadRequest("limit must be 0-1000".into()));
     }
-    let feature = params.feature.as_deref().map(str::trim).filter(|f| !f.is_empty());
-    let prefix = params.prefix.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let feature = params
+        .feature
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty());
+    let prefix = params
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
 
     let response = state
         .search_service

@@ -497,7 +497,8 @@ impl MappedIndex {
     /// Whether the index has a feature by this name, as a query names it
     /// (`case`, or the column name `case_`).
     pub fn has_feature(&self, name: &str) -> bool {
-        self.features.contains_key(crate::normalize_feature_key(name))
+        self.features
+            .contains_key(crate::normalize_feature_key(name))
     }
 
     /// The features the index has, in dictionary order.
@@ -584,12 +585,17 @@ impl MappedIndex {
         // few editions worth asking: most values live in one language.
         let mut ranges = self.edition_ranges.clone();
         ranges.sort_unstable_by_key(|r| r.1);
-        let edition_count = ranges.iter().map(|r| r.0 .0 as usize + 1).max().unwrap_or(0);
+        let edition_count = ranges
+            .iter()
+            .map(|r| r.0 .0 as usize + 1)
+            .max()
+            .unwrap_or(0);
 
         let mut postings = Vec::new();
         let mut counts = vec![Vec::new(); edition_count];
         for (key, &(offset, len)) in &self.bitmap_idx {
-            let Some((feature, value)) = key.strip_prefix('f').and_then(|k| k.split_once(':')) else {
+            let Some((feature, value)) = key.strip_prefix('f').and_then(|k| k.split_once(':'))
+            else {
                 continue;
             };
             let Ok(feature) = feature.parse::<usize>() else {

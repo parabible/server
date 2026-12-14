@@ -46,7 +46,10 @@ async fn main() {
             Err(err) => Err(err),
         };
         match warmed {
-            Ok(()) => tracing::info!(elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "Built profile tables"),
+            Ok(()) => tracing::info!(
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "Built profile tables"
+            ),
             Err(err) => tracing::warn!(%err, "could not build profile tables ahead of time"),
         }
     });

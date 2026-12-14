@@ -65,7 +65,10 @@ pub struct Submission {
 
 impl Submission {
     pub fn now(visit: Visit, events: Vec<Event>) -> Self {
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
         Self { ts, visit, events }
     }
 }
@@ -98,7 +101,11 @@ pub struct Analytics {
 
 impl Analytics {
     pub fn disabled() -> Self {
-        Self { queue: None, writer: Mutex::new(None), dropped: AtomicU64::new(0) }
+        Self {
+            queue: None,
+            writer: Mutex::new(None),
+            dropped: AtomicU64::new(0),
+        }
     }
 
     /// The store at `path`, never grown past `max_bytes`: an event is about
@@ -109,7 +116,11 @@ impl Analytics {
         Self::open_flushing_after(path, max_bytes, FLUSH_AFTER)
     }
 
-    fn open_flushing_after(path: &str, max_bytes: u64, flush_after: Duration) -> rusqlite::Result<Self> {
+    fn open_flushing_after(
+        path: &str,
+        max_bytes: u64,
+        flush_after: Duration,
+    ) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.pragma_update(None, "journal_mode", "DELETE")?;
@@ -117,13 +128,21 @@ impl Analytics {
         // Per connection, and only the writer's grows the file. A cap below
         // the current size holds it where it is.
         let page_size: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        conn.pragma_update(None, "max_page_count", (max_bytes / page_size.max(1)).max(1))?;
+        conn.pragma_update(
+            None,
+            "max_page_count",
+            (max_bytes / page_size.max(1)).max(1),
+        )?;
         let (queue, inbox) = mpsc::sync_channel(QUEUE);
         let writer = std::thread::Builder::new()
             .name("analytics-writer".into())
             .spawn(move || write_until_stopped(conn, inbox, flush_after))
             .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-        Ok(Self { queue: Some(queue), writer: Mutex::new(Some(writer)), dropped: AtomicU64::new(0) })
+        Ok(Self {
+            queue: Some(queue),
+            writer: Mutex::new(Some(writer)),
+            dropped: AtomicU64::new(0),
+        })
     }
 
     /// Queue a request's events for the writer, or drop them if it is behind.
@@ -144,7 +163,11 @@ impl Analytics {
         if let Some(queue) = &self.queue {
             let _ = queue.send(Message::Stop);
         }
-        let writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         if let Some(writer) = writer {
             let _ = writer.join();
         }
@@ -157,7 +180,9 @@ fn write_until_stopped(mut conn: Connection, inbox: Receiver<Message>, flush_aft
     let mut events = 0;
     let mut oldest: Option<Instant> = None;
     loop {
-        let wait = oldest.map_or(Duration::from_secs(3_600), |at| flush_after.saturating_sub(at.elapsed()));
+        let wait = oldest.map_or(Duration::from_secs(3_600), |at| {
+            flush_after.saturating_sub(at.elapsed())
+        });
         let stop = match inbox.recv_timeout(wait) {
             Ok(Message::Submit(submission)) => {
                 events += submission.events.len();
@@ -172,11 +197,17 @@ fn write_until_stopped(mut conn: Connection, inbox: Receiver<Message>, flush_aft
         if !pending.is_empty() && (stop || due || events >= FLUSH_EVENTS) {
             match write(&mut conn, &pending) {
                 Ok(()) => {}
-                Err(rusqlite::Error::SqliteFailure(failure, _)) if failure.code == rusqlite::ErrorCode::DiskFull => {
+                Err(rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.code == rusqlite::ErrorCode::DiskFull =>
+                {
                     full_batches += 1;
                     // 1, 2, 4, 8, ...: loud enough to notice, never a flood of its own.
                     if full_batches.is_power_of_two() {
-                        tracing::warn!(events, full_batches, "analytics database at ANALYTICS_MAX_MB; dropping events");
+                        tracing::warn!(
+                            events,
+                            full_batches,
+                            "analytics database at ANALYTICS_MAX_MB; dropping events"
+                        );
                     }
                 }
                 Err(err) => tracing::warn!(%err, events, "could not record analytics events"),
@@ -227,8 +258,13 @@ fn write(conn: &mut Connection, submissions: &[Submission]) -> rusqlite::Result<
 /// no hash can be recomputed once its day is over.
 fn salt(conn: &Connection, day: i64) -> rusqlite::Result<Vec<u8>> {
     conn.execute("DELETE FROM salts WHERE day < ?1", [day])?;
-    conn.execute("INSERT OR IGNORE INTO salts (day, salt) VALUES (?1, randomblob(32))", [day])?;
-    conn.query_row("SELECT salt FROM salts WHERE day = ?1", [day], |row| row.get(0))
+    conn.execute(
+        "INSERT OR IGNORE INTO salts (day, salt) VALUES (?1, randomblob(32))",
+        [day],
+    )?;
+    conn.query_row("SELECT salt FROM salts WHERE day = ?1", [day], |row| {
+        row.get(0)
+    })
 }
 
 fn visitor(salt: &[u8], address: &str, user_agent: &str) -> String {
@@ -237,7 +273,10 @@ fn visitor(salt: &[u8], address: &str, user_agent: &str) -> String {
     hash.update(address.as_bytes());
     hash.update([0]);
     hash.update(user_agent.as_bytes());
-    hash.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
+    hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Crawlers, link unfurlers, monitors and scripts. Cloudflare turns most
@@ -246,8 +285,21 @@ pub fn is_bot(user_agent: &str) -> bool {
     let ua = user_agent.to_ascii_lowercase();
     ua.is_empty()
         || [
-            "bot", "crawl", "spider", "slurp", "headless", "lighthouse", "pagespeed", "preview",
-            "facebookexternalhit", "curl", "wget", "python", "go-http", "node-fetch", "axios",
+            "bot",
+            "crawl",
+            "spider",
+            "slurp",
+            "headless",
+            "lighthouse",
+            "pagespeed",
+            "preview",
+            "facebookexternalhit",
+            "curl",
+            "wget",
+            "python",
+            "go-http",
+            "node-fetch",
+            "axios",
         ]
         .iter()
         .any(|marker| ua.contains(marker))
@@ -305,7 +357,10 @@ mod tests {
     }
 
     fn submission(address: &str, names: &[&str]) -> Submission {
-        Submission::now(visit(address, CHROME_MAC), names.iter().map(|n| event(n)).collect())
+        Submission::now(
+            visit(address, CHROME_MAC),
+            names.iter().map(|n| event(n)).collect(),
+        )
     }
 
     fn memory() -> Connection {
@@ -317,17 +372,26 @@ mod tests {
     fn event_count(path: &std::path::Path) -> i64 {
         let conn = Connection::open(path).unwrap();
         conn.busy_timeout(Duration::from_secs(2)).unwrap();
-        conn.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap()
+        conn.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn scratch_db(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("pb3-analytics-{name}-{}.sqlite", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "pb3-analytics-{name}-{}.sqlite",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&path);
         path
     }
 
     fn event(name: &str) -> Event {
-        Event { name: name.into(), path: Some("/".into()), referrer: None, props: None }
+        Event {
+            name: name.into(),
+            path: Some("/".into()),
+            referrer: None,
+            props: None,
+        }
     }
 
     #[test]
@@ -340,10 +404,16 @@ mod tests {
         ];
         write(&mut conn, &batch).unwrap();
         let (events, visitors): (i64, i64) = conn
-            .query_row("SELECT count(*), count(DISTINCT visitor) FROM events", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT count(*), count(DISTINCT visitor) FROM events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!((events, visitors), (4, 2));
-        let salts: i64 = conn.query_row("SELECT count(*) FROM salts", [], |r| r.get(0)).unwrap();
+        let salts: i64 = conn
+            .query_row("SELECT count(*) FROM salts", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(salts, 1);
     }
 
@@ -364,7 +434,10 @@ mod tests {
         let cap = 64 * 1024;
         let analytics = Analytics::open(path.to_str().unwrap(), cap).unwrap();
         for i in 0..2_000 {
-            analytics.submit(submission(&format!("10.0.{}.{}", i / 256, i % 256), &["pageview", "search"]));
+            analytics.submit(submission(
+                &format!("10.0.{}.{}", i / 256, i % 256),
+                &["pageview", "search"],
+            ));
         }
         analytics.close();
         assert!(std::fs::metadata(&path).unwrap().len() <= cap);
@@ -376,11 +449,19 @@ mod tests {
     #[test]
     fn a_waiting_event_is_committed_once_it_is_old_enough() {
         let path = scratch_db("age");
-        let analytics = Analytics::open_flushing_after(path.to_str().unwrap(), 1 << 30, Duration::from_millis(100)).unwrap();
+        let analytics = Analytics::open_flushing_after(
+            path.to_str().unwrap(),
+            1 << 30,
+            Duration::from_millis(100),
+        )
+        .unwrap();
         analytics.submit(submission("1.2.3.4", &["pageview"]));
         let started = Instant::now();
         while event_count(&path) == 0 {
-            assert!(started.elapsed() < Duration::from_secs(5), "never committed");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "never committed"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         analytics.close();
@@ -394,16 +475,26 @@ mod tests {
         let today = salt(&conn, 101).unwrap();
         assert_ne!(yesterday, today);
         assert_eq!(salt(&conn, 101).unwrap(), today);
-        let days: Vec<i64> =
-            conn.prepare("SELECT day FROM salts").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let days: Vec<i64> = conn
+            .prepare("SELECT day FROM salts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(days, [101]);
     }
 
     #[test]
     fn reads_browser_and_os() {
         assert_eq!((browser(CHROME_MAC), os(CHROME_MAC)), ("Chrome", "macOS"));
-        assert_eq!((browser(SAFARI_IPHONE), os(SAFARI_IPHONE)), ("Safari", "iOS"));
-        assert!(is_bot("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"));
+        assert_eq!(
+            (browser(SAFARI_IPHONE), os(SAFARI_IPHONE)),
+            ("Safari", "iOS")
+        );
+        assert!(is_bot(
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+        ));
         assert!(is_bot("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0.0.0 Safari/537.36"));
         assert!(!is_bot(SAFARI_IPHONE));
     }

@@ -225,7 +225,13 @@ impl LexiconIndex {
                 .anchor_keys
                 .get(i * ANCHOR_KEY_BYTES..i * ANCHOR_KEY_BYTES + ANCHOR_KEY_BYTES)?;
             let offset = u32_at(rec, 12) as u64 | ((u32_at(rec, 20) as u64) << 32);
-            Some((u16_at(rec, 0), u32_at(rec, 4), u32_at(rec, 8), offset, u32_at(rec, 16)))
+            Some((
+                u16_at(rec, 0),
+                u32_at(rec, 4),
+                u32_at(rec, 8),
+                offset,
+                u32_at(rec, 16),
+            ))
         };
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
@@ -260,7 +266,12 @@ impl LexiconIndex {
         let n = keys.len() / CSR_KEY_BYTES;
         let key_at = |i: usize| -> Option<(u16, u32, u32, u32)> {
             let rec = keys.get(i * CSR_KEY_BYTES..i * CSR_KEY_BYTES + CSR_KEY_BYTES)?;
-            Some((u16_at(rec, 0), u32_at(rec, 4), u32_at(rec, 8), u32_at(rec, 12)))
+            Some((
+                u16_at(rec, 0),
+                u32_at(rec, 4),
+                u32_at(rec, 8),
+                u32_at(rec, 12),
+            ))
         };
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
@@ -276,13 +287,7 @@ impl LexiconIndex {
         ((g, k) == (group, key)).then_some((start, count))
     }
 
-    fn refs_from(
-        &self,
-        data: &Mmap,
-        start: u32,
-        count: u32,
-        lexicons: &[String],
-    ) -> Vec<EntryRef> {
+    fn refs_from(&self, data: &Mmap, start: u32, count: u32, lexicons: &[String]) -> Vec<EntryRef> {
         let mut out = Vec::new();
         for i in 0..count as usize {
             let base = (start as usize + i) * TRIPLE_BYTES;
@@ -365,8 +370,7 @@ impl LexiconIndex {
 
         let mut out = Vec::new();
         for (normalized, key) in matches {
-            let Some((start, count)) = Self::csr_span(&self.lex_keys, GROUP_NORMALIZED, key)
-            else {
+            let Some((start, count)) = Self::csr_span(&self.lex_keys, GROUP_NORMALIZED, key) else {
                 continue;
             };
             let mut entries: Vec<(String, u32)> = Vec::new();
@@ -451,7 +455,9 @@ impl LexiconIndex {
         };
         let n = self.order.len() / ORDER_BYTES;
         let row = |i: usize| -> Option<(u16, u32, u32)> {
-            let rec = self.order.get(i * ORDER_BYTES..i * ORDER_BYTES + ORDER_BYTES)?;
+            let rec = self
+                .order
+                .get(i * ORDER_BYTES..i * ORDER_BYTES + ORDER_BYTES)?;
             Some((u16_at(rec, 0), u32_at(rec, 4), u32_at(rec, 8)))
         };
         // Ranks are dense per lexicon and the file is grouped by lexicon, so

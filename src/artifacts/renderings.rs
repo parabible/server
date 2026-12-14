@@ -92,10 +92,10 @@
 //! group. `Artifacts::rendering_key` is the one function the profile and the
 //! search both go through, so a group's count is a search's token count.
 
-use std::borrow::Cow;
 use crate::collections::HashMap;
 #[cfg(test)]
 use crate::collections::HashSet;
+use std::borrow::Cow;
 
 use super::align::AlignIndex;
 use super::docs::DocsIndex;
@@ -183,16 +183,22 @@ impl FormStats {
         if self.freq >= 20 && self.owned * 10 < self.freq * OWNED_MIN_TENTHS {
             return true;
         }
-        parents > 0 && (self.classes[CLASS_FUNCTION] * 2 >= parents || self.top_content * 10 < parents)
+        parents > 0
+            && (self.classes[CLASS_FUNCTION] * 2 >= parents || self.top_content * 10 < parents)
     }
 
     /// The part of speech the form usually renders, as a dictionary class.
     fn own_pos(&self) -> Option<char> {
-        [(CLASS_N, 'n'), (CLASS_V, 'v'), (CLASS_A, 'a'), (CLASS_R, 'r')]
-            .into_iter()
-            .filter(|(class, _)| self.classes[*class] > 0)
-            .max_by_key(|(class, _)| self.classes[*class])
-            .map(|(_, pos)| pos)
+        [
+            (CLASS_N, 'n'),
+            (CLASS_V, 'v'),
+            (CLASS_A, 'a'),
+            (CLASS_R, 'r'),
+        ]
+        .into_iter()
+        .filter(|(class, _)| self.classes[*class] > 0)
+        .max_by_key(|(class, _)| self.classes[*class])
+        .map(|(_, pos)| pos)
     }
 
     /// Whether the word is part of what a phrase means, for grouping: not a
@@ -227,7 +233,11 @@ impl Units {
         let Some(&together) = self.bigrams.get(&(first, second)) else {
             return false;
         };
-        let bound_to = |word: u32| self.unigrams.get(&word).is_some_and(|&n| together * 100 >= n * UNIT_PERCENT);
+        let bound_to = |word: u32| {
+            self.unigrams
+                .get(&word)
+                .is_some_and(|&n| together * 100 >= n * UNIT_PERCENT)
+        };
         together >= UNIT_MIN && (bound_to(first) || bound_to(second))
     }
 }
@@ -273,7 +283,12 @@ impl Grouping {
 type FormExplanation<'a> = (u32, u32, &'a str, Vec<(u16, u32)>);
 
 impl RenderingGroups {
-    pub fn build(docs: &DocsIndex, align: &AlignIndex, surfaces: &SurfaceTable, lemmas_table: &LemmaTable) -> Self {
+    pub fn build(
+        docs: &DocsIndex,
+        align: &AlignIndex,
+        surfaces: &SurfaceTable,
+        lemmas_table: &LemmaTable,
+    ) -> Self {
         let fi_key = docs.feature_index("lexeme_normalized");
         let fi_pos = docs.feature_index("part_of_speech");
         let languages: HashMap<&str, &str> = docs
@@ -282,7 +297,12 @@ impl RenderingGroups {
             .and_then(|v| v.as_array())
             .map(|rows| {
                 rows.iter()
-                    .filter_map(|row| Some((row.get("edition_slug")?.as_str()?, row.get("language")?.as_str()?)))
+                    .filter_map(|row| {
+                        Some((
+                            row.get("edition_slug")?.as_str()?,
+                            row.get("language")?.as_str()?,
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -361,7 +381,9 @@ impl RenderingGroups {
                     let stats = forms.get_mut(&form).expect("form counted");
                     stats.owned += 1;
                     if let Some(fi) = fi_pos {
-                        let value = docs.feature_value(fi, docs.token_feature_id(parent, fi)).unwrap_or("");
+                        let value = docs
+                            .feature_value(fi, docs.token_feature_id(parent, fi))
+                            .unwrap_or("");
                         stats.classes[class_of_pos(value)] += 1;
                     }
                     *renders.entry((form, key)).or_default() += 1;
@@ -377,7 +399,10 @@ impl RenderingGroups {
                         let key = docs.token_feature_id(parent, fi_k);
                         if key != 0 {
                             key_class.entry(key).or_insert_with(|| {
-                                class_of_pos(docs.feature_value(fi_p, docs.token_feature_id(parent, fi_p)).unwrap_or(""))
+                                class_of_pos(
+                                    docs.feature_value(fi_p, docs.token_feature_id(parent, fi_p))
+                                        .unwrap_or(""),
+                                )
                             });
                         }
                     }
@@ -387,7 +412,10 @@ impl RenderingGroups {
             for (&(form, key), &count) in &renders {
                 let stats = forms.get_mut(&form).expect("form counted");
                 stats.lemmas += 1;
-                if matches!(key_class.get(&key).copied().unwrap_or(CLASS_N), CLASS_N | CLASS_V | CLASS_A | CLASS_NUM) {
+                if matches!(
+                    key_class.get(&key).copied().unwrap_or(CLASS_N),
+                    CLASS_N | CLASS_V | CLASS_A | CLASS_NUM
+                ) {
                     stats.top_content = stats.top_content.max(count);
                 }
                 targets.entry(form).or_default().push((count, key));
@@ -434,7 +462,8 @@ impl RenderingGroups {
                             continue;
                         };
                         if same_word(fa, fb, prefixing) {
-                            let (ra, rb) = (find(&mut parent, index[a]), find(&mut parent, index[b]));
+                            let (ra, rb) =
+                                (find(&mut parent, index[a]), find(&mut parent, index[b]));
                             if ra != rb {
                                 parent[ra] = rb;
                             }
@@ -465,8 +494,15 @@ impl RenderingGroups {
                         .filter(|f| forms[f].freq * LABEL_FRACTION >= top)
                         .min_by_key(|f| {
                             let form = surfaces.form(**f).unwrap_or_default();
-                            let begins = spelt.iter().filter(|other| **other != form && other.starts_with(form)).count();
-                            (std::cmp::Reverse(begins), form.chars().count(), std::cmp::Reverse(forms[f].freq))
+                            let begins = spelt
+                                .iter()
+                                .filter(|other| **other != form && other.starts_with(form))
+                                .count();
+                            (
+                                std::cmp::Reverse(begins),
+                                form.chars().count(),
+                                std::cmp::Reverse(forms[f].freq),
+                            )
                         })
                         .expect("a group has members")
                 })
@@ -521,7 +557,13 @@ impl RenderingGroups {
     }
 
     /// Whether two neighbouring words of an edition's text are one unit.
-    pub fn is_unit(&self, surfaces: &SurfaceTable, edition: &str, first: &str, second: &str) -> bool {
+    pub fn is_unit(
+        &self,
+        surfaces: &SurfaceTable,
+        edition: &str,
+        first: &str,
+        second: &str,
+    ) -> bool {
         let Some(groups) = self.by_edition.get(edition) else {
             return false;
         };
@@ -538,7 +580,14 @@ impl RenderingGroups {
     /// base (lemma, or stem-class base form, or itself), with the core --
     /// the word most specific to the rendered lemma -- marked. `None` when
     /// no word of it is known in the edition.
-    fn analyse(&self, surfaces: &SurfaceTable, lemmas: &LemmaTable, edition: &str, phrase: &str, rendered: Rendered) -> Option<Analysed> {
+    fn analyse(
+        &self,
+        surfaces: &SurfaceTable,
+        lemmas: &LemmaTable,
+        edition: &str,
+        phrase: &str,
+        rendered: Rendered,
+    ) -> Option<Analysed> {
         let groups = self.by_edition.get(edition)?;
         let words: Vec<&str> = phrase.split(' ').filter(|w| !w.is_empty()).collect();
         let stats_of = |word: &str| surfaces.folded_id(word).and_then(|f| groups.forms.get(&f));
@@ -552,10 +601,17 @@ impl RenderingGroups {
         let mut content: Vec<&str> = words
             .iter()
             .copied()
-            .filter(|w| stats_of(w).is_none_or(FormStats::is_content) && !lemmas.only_adverb(&groups.language, w))
+            .filter(|w| {
+                stats_of(w).is_none_or(FormStats::is_content)
+                    && !lemmas.only_adverb(&groups.language, w)
+            })
             .collect();
         if content.is_empty() {
-            content = words.iter().copied().filter(|w| stats_of(w).is_none_or(|s| !s.is_function())).collect();
+            content = words
+                .iter()
+                .copied()
+                .filter(|w| stats_of(w).is_none_or(|s| !s.is_function()))
+                .collect();
         }
         if content.is_empty() {
             content = words.clone();
@@ -602,7 +658,9 @@ impl RenderingGroups {
             let specific = rendered
                 .lemma
                 .and_then(|key| groups.renders.get(&(form, key)))
-                .map_or(0, |count| (*count as i64 * 1000) / (stats.freq + PRIOR_USES) as i64);
+                .map_or(0, |count| {
+                    (*count as i64 * 1000) / (stats.freq + PRIOR_USES) as i64
+                });
             let rank = (-specific, stats.lemmas, stats.freq);
             if core.is_none_or(|(best, _)| rank < best) {
                 core = Some((rank, i));
@@ -629,11 +687,22 @@ impl RenderingGroups {
     /// behind it) and the part of speech -- which is what picks its core
     /// word. The result answers for every phrase given and, as a fallback,
     /// for any other.
-    pub fn grouping(&self, surfaces: &SurfaceTable, lemmas: &LemmaTable, edition: &str, phrases: &[(&str, u32, Rendered)]) -> Grouping {
+    pub fn grouping(
+        &self,
+        surfaces: &SurfaceTable,
+        lemmas: &LemmaTable,
+        edition: &str,
+        phrases: &[(&str, u32, Rendered)],
+    ) -> Grouping {
         let analysed: Vec<(usize, Option<Analysed>)> = phrases
             .iter()
             .enumerate()
-            .map(|(i, (phrase, _, rendered))| (i, self.analyse(surfaces, lemmas, edition, phrase, *rendered)))
+            .map(|(i, (phrase, _, rendered))| {
+                (
+                    i,
+                    self.analyse(surfaces, lemmas, edition, phrase, *rendered),
+                )
+            })
             .collect();
         // Per core base: renderings where it stands alone, and all its renderings.
         let mut alone: HashMap<&str, u32> = HashMap::default();
@@ -655,8 +724,13 @@ impl RenderingGroups {
                 continue;
             };
             let core = a.bases[a.core].as_str();
-            let stands_alone = alone.get(core).copied().unwrap_or(0) * 100 >= total.get(core).copied().unwrap_or(1) * STANDS_ALONE_PERCENT;
-            let key = if a.bases.len() == 1 || stands_alone { core.to_string() } else { a.bases.join(" ") };
+            let stands_alone = alone.get(core).copied().unwrap_or(0) * 100
+                >= total.get(core).copied().unwrap_or(1) * STANDS_ALONE_PERCENT;
+            let key = if a.bases.len() == 1 || stands_alone {
+                core.to_string()
+            } else {
+                a.bases.join(" ")
+            };
             keys.insert(phrase, key);
         }
         Grouping { keys }
@@ -668,7 +742,13 @@ impl RenderingGroups {
     /// sea" for *deep sea*) when there is one, otherwise the commonest ("and
     /// gave thanks" reads "gave thanks") -- a phrase that occurs, where the
     /// key ("give thank") is an identity. `variants` come commonest first.
-    pub fn label_for(&self, surfaces: &SurfaceTable, edition: &str, key: &str, variants: &[&str]) -> String {
+    pub fn label_for(
+        &self,
+        surfaces: &SurfaceTable,
+        edition: &str,
+        key: &str,
+        variants: &[&str],
+    ) -> String {
         if !key.contains(' ') {
             return key.to_string();
         }
@@ -702,7 +782,13 @@ impl RenderingGroups {
     /// Every key a form or phrase named in a request may stand for, so a
     /// request may name a group by any member: "sent" for *send*, "falling"
     /// for *fall*, "sent messengers" for *send messenger*.
-    pub fn keys_named_by<'a>(&'a self, surfaces: &'a SurfaceTable, lemmas: &'a LemmaTable, edition: &str, member: &'a str) -> Vec<Cow<'a, str>> {
+    pub fn keys_named_by<'a>(
+        &'a self,
+        surfaces: &'a SurfaceTable,
+        lemmas: &'a LemmaTable,
+        edition: &str,
+        member: &'a str,
+    ) -> Vec<Cow<'a, str>> {
         let mut out: Vec<Cow<'a, str>> = vec![Cow::Borrowed(member)];
         let Some(groups) = self.by_edition.get(edition) else {
             return out;
@@ -723,8 +809,13 @@ impl RenderingGroups {
             let key = words
                 .iter()
                 .map(|w| {
-                    let own = surfaces.folded_id(w).and_then(|f| groups.forms.get(&f)).and_then(FormStats::own_pos);
-                    lemmas.lemma_preferring(&groups.language, w, own, &POS_ORDER).unwrap_or_else(|| stem_base(w))
+                    let own = surfaces
+                        .folded_id(w)
+                        .and_then(|f| groups.forms.get(&f))
+                        .and_then(FormStats::own_pos);
+                    lemmas
+                        .lemma_preferring(&groups.language, w, own, &POS_ORDER)
+                        .unwrap_or_else(|| stem_base(w))
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -746,7 +837,11 @@ impl RenderingGroups {
     /// lemmas they render, and the forms ranked by promiscuity, most first.
     #[doc(hidden)]
     #[cfg(test)]
-    pub fn promiscuity_profile<'a>(&self, surfaces: &'a SurfaceTable, edition: &str) -> (usize, usize, Vec<(&'a str, u32)>) {
+    pub fn promiscuity_profile<'a>(
+        &self,
+        surfaces: &'a SurfaceTable,
+        edition: &str,
+    ) -> (usize, usize, Vec<(&'a str, u32)>) {
         let Some(groups) = self.by_edition.get(edition) else {
             return (0, 0, Vec::new());
         };
@@ -764,7 +859,12 @@ impl RenderingGroups {
     /// rendered, stem class label -- for calibration and diagnosis.
     #[doc(hidden)]
     #[cfg(test)]
-    pub fn explain<'a>(&self, surfaces: &'a SurfaceTable, edition: &str, form: &str) -> Option<FormExplanation<'a>> {
+    pub fn explain<'a>(
+        &self,
+        surfaces: &'a SurfaceTable,
+        edition: &str,
+        form: &str,
+    ) -> Option<FormExplanation<'a>> {
         let groups = self.by_edition.get(edition)?;
         let id = surfaces.folded_id(form)?;
         let stats = groups.forms.get(&id)?;
@@ -775,7 +875,12 @@ impl RenderingGroups {
             .map(|((_, key), count)| (*key, *count))
             .collect();
         renders.sort_by_key(|a| std::cmp::Reverse(a.1));
-        Some((stats.owned, stats.lemmas, surfaces.form(groups.canonical[stats.group as usize])?, renders))
+        Some((
+            stats.owned,
+            stats.lemmas,
+            surfaces.form(groups.canonical[stats.group as usize])?,
+            renders,
+        ))
     }
 }
 
@@ -788,13 +893,19 @@ fn same_word(a: &str, b: &str, prefixing: bool) -> bool {
     }
     let (len_a, len_b) = (a.chars().count(), b.chars().count());
     let shared = if prefixing {
-        a.chars().rev().zip(b.chars().rev()).take_while(|(x, y)| x == y).count()
+        a.chars()
+            .rev()
+            .zip(b.chars().rev())
+            .take_while(|(x, y)| x == y)
+            .count()
     } else {
         a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
     };
     let shorter = len_a.min(len_b);
     let leftover = if prefixing { 4 } else { 3 };
-    (shared >= 4 || (shared >= 3 && shared == shorter)) && len_a - shared <= leftover && len_b - shared <= leftover
+    (shared >= 4 || (shared >= 3 && shared == shorter))
+        && len_a - shared <= leftover
+        && len_b - shared <= leftover
 }
 
 #[cfg(test)]
@@ -803,10 +914,24 @@ mod tests {
 
     #[test]
     fn inflections_merge_and_other_words_do_not() {
-        for (a, b) in [("fall", "falling"), ("falls", "fallen"), ("say", "says"), ("say", "saying"), ("reply", "replied"), ("answer", "answered")] {
+        for (a, b) in [
+            ("fall", "falling"),
+            ("falls", "fallen"),
+            ("say", "says"),
+            ("say", "saying"),
+            ("reply", "replied"),
+            ("answer", "answered"),
+        ] {
             assert!(same_word(a, b, false), "{a} ~ {b}");
         }
-        for (a, b) in [("fall", "fell"), ("said", "say"), ("down", "downcast"), ("command", "commandment"), ("he", "her"), ("spoke", "speak")] {
+        for (a, b) in [
+            ("fall", "fell"),
+            ("said", "say"),
+            ("down", "downcast"),
+            ("command", "commandment"),
+            ("he", "her"),
+            ("spoke", "speak"),
+        ] {
             assert!(!same_word(a, b, false), "{a} !~ {b}");
         }
     }

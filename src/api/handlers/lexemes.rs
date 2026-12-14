@@ -13,9 +13,7 @@ use crate::api::state::AppState;
 use crate::error::AppError;
 use crate::models::domain::{LexemeProfileResponse, LexemeSuggestion, LexiconEntryRef};
 use crate::models::reference::parse_range_filter;
-use crate::services::{
-    infer_language, CollocationWindow, DistributionLevel, ProfileSections,
-};
+use crate::services::{infer_language, CollocationWindow, DistributionLevel, ProfileSections};
 use crate::validation::validate_edition_filter;
 
 #[derive(Deserialize, IntoParams)]
@@ -98,7 +96,9 @@ pub async fn suggest_lexemes(
     let job_state = Arc::clone(&state);
     state
         .compute
-        .run(Cost::Light, move || async move { compute::json(&run_suggest(job_state, params).await?) })
+        .run(Cost::Light, move || async move {
+            compute::json(&run_suggest(job_state, params).await?)
+        })
         .await
 }
 
@@ -108,7 +108,9 @@ async fn run_suggest(
 ) -> Result<Vec<LexemeSuggestion>, AppError> {
     let prefix = params.prefix.trim();
     if prefix.is_empty() || prefix.chars().count() > 100 {
-        return Err(AppError::BadRequest("prefix must be 1-100 characters".into()));
+        return Err(AppError::BadRequest(
+            "prefix must be 1-100 characters".into(),
+        ));
     }
     let language = match params.language.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -168,7 +170,9 @@ async fn run_profile(
 ) -> Result<LexemeProfileResponse, AppError> {
     let lexeme = lexeme.trim();
     if lexeme.is_empty() || lexeme.chars().count() > 100 {
-        return Err(AppError::BadRequest("Lexeme must be 1-100 characters".into()));
+        return Err(AppError::BadRequest(
+            "Lexeme must be 1-100 characters".into(),
+        ));
     }
 
     let language = match params.language.as_deref().map(str::trim) {
@@ -244,7 +248,11 @@ async fn run_profile(
         // spellings of one word usually reach the same entry.
         let mut seen: HashSet<(String, u32, String)> = HashSet::new();
         let mut entries: Vec<LexiconEntryRef> = Vec::new();
-        let mut spellings: Vec<&str> = profile.spellings.iter().map(|s| s.lexeme.as_str()).collect();
+        let mut spellings: Vec<&str> = profile
+            .spellings
+            .iter()
+            .map(|s| s.lexeme.as_str())
+            .collect();
         spellings.sort_unstable();
         spellings.dedup();
         for spelling in spellings {
@@ -253,7 +261,11 @@ async fn run_profile(
                 .get_entries_for_lexeme(spelling, &[])
                 .await?
             {
-                if !seen.insert((row.lexicon_slug.clone(), row.entry_id, row.anchor_id.clone())) {
+                if !seen.insert((
+                    row.lexicon_slug.clone(),
+                    row.entry_id,
+                    row.anchor_id.clone(),
+                )) {
                     continue;
                 }
                 entries.push(LexiconEntryRef {
@@ -266,7 +278,11 @@ async fn run_profile(
                 });
             }
         }
-        entries.sort_by(|a, b| a.lexicon_slug.cmp(&b.lexicon_slug).then(a.entry_id.cmp(&b.entry_id)));
+        entries.sort_by(|a, b| {
+            a.lexicon_slug
+                .cmp(&b.lexicon_slug)
+                .then(a.entry_id.cmp(&b.entry_id))
+        });
         profile.lexicon_entries = Some(entries);
     }
 

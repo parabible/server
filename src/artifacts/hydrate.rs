@@ -56,8 +56,8 @@ fn read_index(dir: &Path, name: &str) -> Result<HashMap<String, u32>, AppError> 
     })?;
     let mut map = HashMap::new();
     for (id, line) in BufReader::new(file).lines().enumerate() {
-        let line = line
-            .map_err(|err| AppError::Internal(format!("reading {}: {err}", path.display())))?;
+        let line =
+            line.map_err(|err| AppError::Internal(format!("reading {}: {err}", path.display())))?;
         if !line.is_empty() {
             map.insert(line, id as u32);
         }
@@ -159,10 +159,8 @@ impl HydrateIndex {
             }
             let kind = rest[0];
             let unit_offset = rest[1] as i8;
-            let html_len =
-                u32::from_le_bytes(rest[4..8].try_into().unwrap_or_default()) as usize;
-            let json_len =
-                u32::from_le_bytes(rest[8..12].try_into().unwrap_or_default()) as usize;
+            let html_len = u32::from_le_bytes(rest[4..8].try_into().unwrap_or_default()) as usize;
+            let json_len = u32::from_le_bytes(rest[8..12].try_into().unwrap_or_default()) as usize;
             let body = &rest[UNIT_HEADER..];
             if body.len() < html_len + json_len {
                 break;

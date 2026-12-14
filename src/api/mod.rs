@@ -11,6 +11,6 @@ mod determinism_tests;
 #[cfg(test)]
 mod doc_examples;
 #[cfg(test)]
-mod page_tests;
-#[cfg(test)]
 mod hardening_tests;
+#[cfg(test)]
+mod page_tests;

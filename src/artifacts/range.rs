@@ -117,8 +117,9 @@ impl SlugSet {
 
 fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
     let path = dir.join(name);
-    let file = File::open(&path)
-        .map_err(|err| AppError::Internal(format!("artifact {} unreadable: {err}", path.display())))?;
+    let file = File::open(&path).map_err(|err| {
+        AppError::Internal(format!("artifact {} unreadable: {err}", path.display()))
+    })?;
     // Safety: artifacts are immutable once published; the compiler writes them to a
     // fresh directory and the deploy swaps the directory atomically.
     unsafe { Mmap::map(&file) }
@@ -127,8 +128,9 @@ fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
 
 fn read_lines(dir: &Path, name: &str) -> Result<Vec<String>, AppError> {
     let path = dir.join(name);
-    let file = File::open(&path)
-        .map_err(|err| AppError::Internal(format!("artifact {} unreadable: {err}", path.display())))?;
+    let file = File::open(&path).map_err(|err| {
+        AppError::Internal(format!("artifact {} unreadable: {err}", path.display()))
+    })?;
     BufReader::new(file)
         .lines()
         .collect::<Result<Vec<_>, _>>()
@@ -476,7 +478,8 @@ impl RangeIndex {
                 if start_id > end_id {
                     continue;
                 }
-                for pos in self.positions_with_verse_id_between(edition, tradition, start_id, end_id)
+                for pos in
+                    self.positions_with_verse_id_between(edition, tradition, start_id, end_id)
                 {
                     let Some(verse) = self.verse_at(edition, tradition, pos) else {
                         continue;
@@ -542,19 +545,17 @@ impl RangeIndex {
             SearchRangeClause::Book { book_tokens }
             | SearchRangeClause::ChapterRange { book_tokens, .. }
             | SearchRangeClause::ChapterLabel { book_tokens, .. } => book_tokens.iter().collect(),
-            SearchRangeClause::Exact { references } => {
-                references.iter().filter_map(|reference| reference.first()).collect()
-            }
+            SearchRangeClause::Exact { references } => references
+                .iter()
+                .filter_map(|reference| reference.first())
+                .collect(),
             SearchRangeClause::Corpus { .. } | SearchRangeClause::VerseRange { .. } => Vec::new(),
         };
 
         let off = Self::u32s(&self.off);
         let csr = Self::u32s(&self.csr);
         for (edition, tradition) in spines {
-            let Some(meta) = self
-                .meta
-                .get(&(edition.to_string(), tradition.to_string()))
-            else {
+            let Some(meta) = self.meta.get(&(edition.to_string(), tradition.to_string())) else {
                 continue;
             };
             let mut spans: Vec<(usize, usize)> = book_tokens
@@ -646,10 +647,7 @@ impl RangeIndex {
         tradition: &str,
         book_tokens: &[String],
     ) -> Vec<String> {
-        let Some(meta) = self
-            .meta
-            .get(&(edition.to_string(), tradition.to_string()))
-        else {
+        let Some(meta) = self.meta.get(&(edition.to_string(), tradition.to_string())) else {
             return Vec::new();
         };
         // Decide per label, not per position: ~41k references against 1.47M rows.
@@ -760,7 +758,11 @@ impl RangeIndex {
                     continue;
                 };
                 let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
-                let Some(book) = self.refs.get(ref_id).and_then(|reference| reference.first()) else {
+                let Some(book) = self
+                    .refs
+                    .get(ref_id)
+                    .and_then(|reference| reference.first())
+                else {
                     continue;
                 };
                 let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
@@ -775,7 +777,13 @@ impl RangeIndex {
             .map(|(edition, books)| {
                 let mut books: Vec<(&str, u32)> = books.into_iter().collect();
                 books.sort_by_key(|(book, verse_id)| (*verse_id, *book));
-                (edition.to_string(), books.into_iter().map(|(book, _)| book.to_string()).collect())
+                (
+                    edition.to_string(),
+                    books
+                        .into_iter()
+                        .map(|(book, _)| book.to_string())
+                        .collect(),
+                )
             })
             .collect()
     }
@@ -900,7 +908,8 @@ impl RangeIndex {
         let meta = self
             .meta
             .get(&(edition.to_string(), tradition.to_string()))?;
-        self.raw_row(meta, pos as usize).map(|(verse_id, _, _)| verse_id)
+        self.raw_row(meta, pos as usize)
+            .map(|(verse_id, _, _)| verse_id)
     }
 
     /// Positions whose verse_id falls in [lo, hi], in spine order.

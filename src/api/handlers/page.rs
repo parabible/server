@@ -71,16 +71,26 @@ pub async fn get_page(
     let job_state = Arc::clone(&state);
     state
         .compute
-        .run(Cost::Light, move || async move { compute::json(&run_page(job_state, params).await?) })
+        .run(Cost::Light, move || async move {
+            compute::json(&run_page(job_state, params).await?)
+        })
         .await
 }
 
-pub(crate) async fn run_page(state: Arc<AppState>, params: PageParams) -> Result<PageResponse, AppError> {
+pub(crate) async fn run_page(
+    state: Arc<AppState>,
+    params: PageParams,
+) -> Result<PageResponse, AppError> {
     let editions = validate_editions(&params.edition)?;
     let [edition] = &editions[..] else {
-        return Err(AppError::BadRequest("A page is one edition's; give exactly one".into()));
+        return Err(AppError::BadRequest(
+            "A page is one edition's; give exactly one".into(),
+        ));
     };
-    state.edition_service.validate_existing_editions(&editions).await?;
+    state
+        .edition_service
+        .validate_existing_editions(&editions)
+        .await?;
     if let Some(scheme) = params.scheme.as_deref() {
         state
             .edition_service
@@ -90,7 +100,12 @@ pub(crate) async fn run_page(state: Arc<AppState>, params: PageParams) -> Result
     let reference = parse_reference(&params.reference)?;
     let response = state
         .document_service
-        .chapter(&state.text_service, edition, &reference, params.scheme.as_deref())
+        .chapter(
+            &state.text_service,
+            edition,
+            &reference,
+            params.scheme.as_deref(),
+        )
         .await?;
 
     tracing::info!(

@@ -26,7 +26,9 @@ use crate::api::state::AppState;
 pub(super) fn artifact_dir() -> Option<PathBuf> {
     let dir = std::env::var("PB3_ARTIFACT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts")
+        });
     dir.join("MANIFEST.json").exists().then_some(dir)
 }
 
@@ -82,7 +84,10 @@ fn described_examples(description: &str) -> Vec<String> {
         return Vec::new();
     };
     let section = section.split("\n## ").next().unwrap_or(section);
-    let bullets = section.lines().filter(|l| l.trim_start().starts_with("- ")).count();
+    let bullets = section
+        .lines()
+        .filter(|l| l.trim_start().starts_with("- "))
+        .count();
     let queries: Vec<String> = section
         .split('`')
         .skip(1)
@@ -104,8 +109,14 @@ fn check_found(uri: &str, status: StatusCode, body: &Value) -> Result<(), String
     if status != StatusCode::OK {
         return Err(format!("{uri} answered {status}: {body}"));
     }
-    let empty_profile = body["summary"].get("occurrences").is_some_and(|n| n.as_u64() == Some(0));
-    if empty_profile || body.get("total_results").is_some_and(|t| t.as_u64() == Some(0)) {
+    let empty_profile = body["summary"]
+        .get("occurrences")
+        .is_some_and(|n| n.as_u64() == Some(0));
+    if empty_profile
+        || body
+            .get("total_results")
+            .is_some_and(|t| t.as_u64() == Some(0))
+    {
         return Err(format!("{uri} found nothing"));
     }
     if let Some(features) = body.get("features").and_then(Value::as_array) {
@@ -144,7 +155,11 @@ async fn every_described_example_finds_something() {
             tested += 1;
         }
     }
-    assert!(failures.is_empty(), "stale examples:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "stale examples:\n{}",
+        failures.join("\n")
+    );
     // The search docs carry examples; finding none means the parsing broke,
     // not that every example passed.
     assert!(tested >= 7, "only {tested} described examples found");
@@ -155,7 +170,10 @@ async fn every_described_example_finds_something() {
 /// `None` when there is no sample: a required parameter has no example, or
 /// no parameter has one and the form would go out blank.
 fn try_it_out_uri(path: &str, operation: &Value) -> Option<String> {
-    let parameters = operation["parameters"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let parameters = operation["parameters"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if !parameters.is_empty() && parameters.iter().all(|p| p["example"].is_null()) {
         return None;
     }
@@ -174,7 +192,9 @@ fn try_it_out_uri(path: &str, operation: &Value) -> Option<String> {
         }
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
         match parameter["in"].as_str() {
-            Some("path") => path = path.replace(&format!("{{{name}}}"), &encode_query(&text(example))),
+            Some("path") => {
+                path = path.replace(&format!("{{{name}}}"), &encode_query(&text(example)))
+            }
             // An object parameter (the search terms) is exploded into its keys.
             _ if example.is_object() => {
                 for (key, value) in example.as_object().unwrap() {
@@ -205,9 +225,16 @@ async fn every_try_it_out_default_succeeds() {
         failures.extend(check_found(&uri, status, &body).err());
         tested.push(path.clone());
     }
-    assert!(failures.is_empty(), "stale samples:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "stale samples:\n{}",
+        failures.join("\n")
+    );
     for path in ["/v1/search", "/v1/features", "/v1/text"] {
-        assert!(tested.iter().any(|p| p == path), "{path} has no try-it-out sample");
+        assert!(
+            tested.iter().any(|p| p == path),
+            "{path} has no try-it-out sample"
+        );
     }
 }
 

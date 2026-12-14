@@ -70,31 +70,30 @@ pub async fn get_token(
 
     // Artifact path: one binary search into tokidx.bin and a fixed-width row of
     // feature-value ids, instead of SELECT * plus JSON decoding thirty columns.
-    let (token_id, surface, lexeme, gloss, features) = if let Some(detail) =
-        state.artifacts.docs.token(&slug, token_id)
-    {
-        let mut lexeme = None;
-        let mut gloss = None;
-        let mut features = Vec::new();
-        for (key, value) in detail.features {
-            match key.as_str() {
-                "lexeme" => lexeme = Some(value),
-                "gloss" => gloss = Some(value),
-                _ if is_excluded_field(&key) => {}
-                _ => features.push(Feature { key, value }),
+    let (token_id, surface, lexeme, gloss, features) =
+        if let Some(detail) = state.artifacts.docs.token(&slug, token_id) {
+            let mut lexeme = None;
+            let mut gloss = None;
+            let mut features = Vec::new();
+            for (key, value) in detail.features {
+                match key.as_str() {
+                    "lexeme" => lexeme = Some(value),
+                    "gloss" => gloss = Some(value),
+                    _ if is_excluded_field(&key) => {}
+                    _ => features.push(Feature { key, value }),
+                }
             }
-        }
-        // Features are ordered by key, as they always have been. Feature order
-        // is observable in the response, so keep it rather than emit them in
-        // the artifact's column order.
-        features.sort_by(|a, b| a.key.cmp(&b.key));
-        (detail.token_id, detail.surface, lexeme, gloss, features)
-    } else {
-        return Err(AppError::NotFound(format!(
-            "Token {} not found in {}",
-            token_id, slug
-        )));
-    };
+            // Features are ordered by key, as they always have been. Feature order
+            // is observable in the response, so keep it rather than emit them in
+            // the artifact's column order.
+            features.sort_by(|a, b| a.key.cmp(&b.key));
+            (detail.token_id, detail.surface, lexeme, gloss, features)
+        } else {
+            return Err(AppError::NotFound(format!(
+                "Token {} not found in {}",
+                token_id, slug
+            )));
+        };
 
     // Optionally fetch lexicon entries by token and by lexeme in parallel
     let (lexicon_entries_by_token, lexicon_entries_by_lexeme) = if params.include.as_deref()

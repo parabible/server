@@ -332,7 +332,9 @@ impl SearchIndex {
     /// partitioned by edition; see `MappedIndex::feature_scopes` for why the
     /// union is still exact.
     fn feature_scopes_of(&self, scope: ScopeKind, key: &str, value: &str) -> RoaringBitmap {
-        self.mapped.feature_scopes(scope, key, value).unwrap_or_default()
+        self.mapped
+            .feature_scopes(scope, key, value)
+            .unwrap_or_default()
     }
 
     fn token_text_unit(&self, uuid: u32) -> Option<TextUnitId> {
@@ -370,10 +372,7 @@ impl SearchIndex {
         TextUnitMask { bitmap }
     }
 
-    pub fn text_unit_mask<'a>(
-        &self,
-        slugs: impl IntoIterator<Item = &'a str>,
-    ) -> TextUnitMask {
+    pub fn text_unit_mask<'a>(&self, slugs: impl IntoIterator<Item = &'a str>) -> TextUnitMask {
         let mut bitmap = RoaringBitmap::new();
         for slug in slugs {
             if let Some(id) = self.text_unit_id(slug) {
@@ -869,7 +868,11 @@ impl SearchIndex {
         Cow::Owned(self.mapped.scope_tokens(scope, scope_id))
     }
 
-    fn finalize_hits(&self, query: &SearchQuery, matching_scopes: &RoaringBitmap) -> Vec<SelectedHit> {
+    fn finalize_hits(
+        &self,
+        query: &SearchQuery,
+        matching_scopes: &RoaringBitmap,
+    ) -> Vec<SelectedHit> {
         match query.scope {
             ScopeKind::Parallel => self.finalize_parallel_hits(query, matching_scopes),
             _ => self.finalize_non_parallel_hits(query, matching_scopes),
@@ -1026,7 +1029,8 @@ impl SearchIndex {
             {
                 continue;
             }
-            self.mapped.scope_tokens_into(query.scope, scope_id, &mut tokens);
+            self.mapped
+                .scope_tokens_into(query.scope, scope_id, &mut tokens);
         }
         Cow::Owned(tokens)
     }
@@ -1318,42 +1322,39 @@ mod tests {
         let edition = builder.add_edition("bible.test");
         builder.add_text_unit("org.test.1.1", "nt", 1, 0, 0);
         builder.add_text_unit("org.test.1.2", "nt", 2, 0, 0);
-        builder
-            .add_token(TokenRecord {
-                token_uuid: 1,
-                edition_slug: "bible.test",
-                token_id: 1,
-                text_unit_slug: "org.test.1.1",
-                verse_id: 101,
-                sentence_id: 201,
-                clause_id: 301,
-                phrase_id: 401,
-                features: vec![("part_of_speech", "verb"), ("number", "sg")],
-            });
-        builder
-            .add_token(TokenRecord {
-                token_uuid: 2,
-                edition_slug: "bible.test",
-                token_id: 2,
-                text_unit_slug: "org.test.1.1",
-                verse_id: 101,
-                sentence_id: 201,
-                clause_id: 301,
-                phrase_id: 402,
-                features: vec![("part_of_speech", "noun"), ("number", "sg")],
-            });
-        builder
-            .add_token(TokenRecord {
-                token_uuid: 3,
-                edition_slug: "bible.test",
-                token_id: 3,
-                text_unit_slug: "org.test.1.2",
-                verse_id: 102,
-                sentence_id: 202,
-                clause_id: 302,
-                phrase_id: 403,
-                features: vec![("part_of_speech", "verb"), ("number", "pl")],
-            });
+        builder.add_token(TokenRecord {
+            token_uuid: 1,
+            edition_slug: "bible.test",
+            token_id: 1,
+            text_unit_slug: "org.test.1.1",
+            verse_id: 101,
+            sentence_id: 201,
+            clause_id: 301,
+            phrase_id: 401,
+            features: vec![("part_of_speech", "verb"), ("number", "sg")],
+        });
+        builder.add_token(TokenRecord {
+            token_uuid: 2,
+            edition_slug: "bible.test",
+            token_id: 2,
+            text_unit_slug: "org.test.1.1",
+            verse_id: 101,
+            sentence_id: 201,
+            clause_id: 301,
+            phrase_id: 402,
+            features: vec![("part_of_speech", "noun"), ("number", "sg")],
+        });
+        builder.add_token(TokenRecord {
+            token_uuid: 3,
+            edition_slug: "bible.test",
+            token_id: 3,
+            text_unit_slug: "org.test.1.2",
+            verse_id: 102,
+            sentence_id: 202,
+            clause_id: 302,
+            phrase_id: 403,
+            features: vec![("part_of_speech", "verb"), ("number", "pl")],
+        });
         (builder.finish(), edition)
     }
 
@@ -1376,7 +1377,12 @@ mod tests {
         };
         builder.add_token(token(1, "bible.parsed", 201, vec![("case_", "nom")]));
         builder.add_token(token(2, "bible.parsed", 201, vec![("case_", "nom")]));
-        builder.add_token(token(3, "bible.plain", 0, vec![("case_", "nom"), ("number", "pl")]));
+        builder.add_token(token(
+            3,
+            "bible.plain",
+            0,
+            vec![("case_", "nom"), ("number", "pl")],
+        ));
         let vocabulary = builder.finish().mapped().vocabulary();
 
         let named = |id| -> Vec<(String, String, u32)> {
@@ -1395,7 +1401,10 @@ mod tests {
         assert_eq!(named(parsed), vec![("case".into(), "nom".into(), 2)]);
         assert_eq!(
             named(plain),
-            vec![("case".into(), "nom".into(), 1), ("number".into(), "pl".into(), 1)]
+            vec![
+                ("case".into(), "nom".into(), 1),
+                ("number".into(), "pl".into(), 1)
+            ]
         );
         assert_eq!(vocabulary.scopes(parsed).len(), 5);
         assert_eq!(
@@ -1574,7 +1583,12 @@ mod tests {
         // whatever the positions within each say.
         let mut builder = Fixture::new();
         let edition = builder.add_edition("bible.test");
-        let units = [("org.af", "af", 1), ("org.nt", "nt", 2), ("org.dc", "dc", 3), ("org.ot", "ot", 4)];
+        let units = [
+            ("org.af", "af", 1),
+            ("org.nt", "nt", 2),
+            ("org.dc", "dc", 3),
+            ("org.ot", "ot", 4),
+        ];
         for (uuid, (slug, corpus, position)) in units.into_iter().enumerate() {
             builder.add_text_unit(slug, corpus, position, position, position);
             builder.add_token(TokenRecord {
@@ -1590,8 +1604,15 @@ mod tests {
             });
         }
         let index = builder.finish();
-        let output = index.search(&query(ScopeKind::Verse, edition, vec![term(&[("lexeme", "a")])]));
-        assert_eq!(slugs(&index, &output), ["org.ot", "org.dc", "org.nt", "org.af"]);
+        let output = index.search(&query(
+            ScopeKind::Verse,
+            edition,
+            vec![term(&[("lexeme", "a")])],
+        ));
+        assert_eq!(
+            slugs(&index, &output),
+            ["org.ot", "org.dc", "org.nt", "org.af"]
+        );
     }
 
     #[test]
@@ -1622,9 +1643,15 @@ mod tests {
         let index = builder.finish();
         let mut q = query(ScopeKind::Parallel, hebrew, vec![term(&[("lexeme", "a")])]);
         q.editions = vec![hebrew, english];
-        assert_eq!(slugs(&index, &index.search(&q)), ["org.second", "org.first"]);
+        assert_eq!(
+            slugs(&index, &index.search(&q)),
+            ["org.second", "org.first"]
+        );
         q.primary_edition = english;
-        assert_eq!(slugs(&index, &index.search(&q)), ["org.first", "org.second"]);
+        assert_eq!(
+            slugs(&index, &index.search(&q)),
+            ["org.first", "org.second"]
+        );
     }
 
     fn add_match_token(
@@ -1635,18 +1662,17 @@ mod tests {
         scope: u64,
         lexeme: &str,
     ) {
-        builder
-            .add_token(TokenRecord {
-                token_uuid: uuid,
-                edition_slug: edition,
-                token_id: uuid,
-                text_unit_slug: &format!("org.test.1.{unit}"),
-                verse_id: 100 + unit as u64,
-                sentence_id: scope,
-                clause_id: scope,
-                phrase_id: scope,
-                features: vec![("lexeme", lexeme)],
-            });
+        builder.add_token(TokenRecord {
+            token_uuid: uuid,
+            edition_slug: edition,
+            token_id: uuid,
+            text_unit_slug: &format!("org.test.1.{unit}"),
+            verse_id: 100 + unit as u64,
+            sentence_id: scope,
+            clause_id: scope,
+            phrase_id: scope,
+            features: vec![("lexeme", lexeme)],
+        });
     }
 
     fn multiple_match_builder() -> (Fixture, EditionId) {
@@ -1808,18 +1834,17 @@ mod tests {
         let (mut builder, edition) = multiple_match_builder();
         let other = builder.add_edition("bible.other");
         for (uuid, local, lexeme) in [(13, 1, "a"), (14, 2, "b")] {
-            builder
-                .add_token(TokenRecord {
-                    token_uuid: uuid,
-                    token_id: local,
-                    edition_slug: "bible.other",
-                    text_unit_slug: "org.test.1.1",
-                    verse_id: 101,
-                    sentence_id: 10,
-                    clause_id: 10,
-                    phrase_id: 10,
-                    features: vec![("lexeme", lexeme)],
-                });
+            builder.add_token(TokenRecord {
+                token_uuid: uuid,
+                token_id: local,
+                edition_slug: "bible.other",
+                text_unit_slug: "org.test.1.1",
+                verse_id: 101,
+                sentence_id: 10,
+                clause_id: 10,
+                phrase_id: 10,
+                features: vec![("lexeme", lexeme)],
+            });
         }
         let index = builder.finish();
         for scope in [
@@ -1856,7 +1881,11 @@ mod tests {
                 assert_eq!(reversed.total, output.total);
                 assert_eq!(reversed.hits[0].search_edition, other);
                 assert_eq!(
-                    reversed.hits[0].hot_token_keys.iter().copied().collect::<HashSet<_>>(),
+                    reversed.hits[0]
+                        .hot_token_keys
+                        .iter()
+                        .copied()
+                        .collect::<HashSet<_>>(),
                     hot,
                 );
             }
@@ -1891,7 +1920,15 @@ mod tests {
     fn corpora_index() -> (SearchIndex, EditionId) {
         let mut builder = Fixture::new();
         let edition = builder.add_edition("bible.test");
-        let units = [("josephus.1", "josephus", 1), ("philo.2", "philo", 2), ("josephus.3", "josephus", 3), ("nt.4", "nt", 4), ("philo.5", "philo", 5), ("dc.6", "dc", 6), ("ot.7", "ot", 7)];
+        let units = [
+            ("josephus.1", "josephus", 1),
+            ("philo.2", "philo", 2),
+            ("josephus.3", "josephus", 3),
+            ("nt.4", "nt", 4),
+            ("philo.5", "philo", 5),
+            ("dc.6", "dc", 6),
+            ("ot.7", "ot", 7),
+        ];
         for (i, (slug, corpus, position)) in units.iter().enumerate() {
             builder.add_text_unit(slug, corpus, *position, 0, 0);
             let n = i as u32 + 1;
@@ -1911,15 +1948,35 @@ mod tests {
     }
 
     fn unit_order(index: &SearchIndex, output: &SearchOutput) -> Vec<String> {
-        output.hits.iter().map(|hit| index.text_unit_slug(hit.text_units[0]).unwrap().to_string()).collect()
+        output
+            .hits
+            .iter()
+            .map(|hit| index.text_unit_slug(hit.text_units[0]).unwrap().to_string())
+            .collect()
     }
 
     #[test]
     fn hits_come_corpus_by_corpus_in_reading_order() {
         let (index, edition) = corpora_index();
         for scope in [ScopeKind::Verse, ScopeKind::Parallel] {
-            let output = index.search(&query(scope, edition, vec![term(&[("part_of_speech", "verb")])]));
-            assert_eq!(unit_order(&index, &output), ["ot.7", "dc.6", "nt.4", "philo.2", "philo.5", "josephus.1", "josephus.3"], "{scope:?}");
+            let output = index.search(&query(
+                scope,
+                edition,
+                vec![term(&[("part_of_speech", "verb")])],
+            ));
+            assert_eq!(
+                unit_order(&index, &output),
+                [
+                    "ot.7",
+                    "dc.6",
+                    "nt.4",
+                    "philo.2",
+                    "philo.5",
+                    "josephus.1",
+                    "josephus.3"
+                ],
+                "{scope:?}"
+            );
         }
     }
 
@@ -1928,10 +1985,24 @@ mod tests {
         let (index, edition) = corpora_index();
         let output = index.search(&SearchQuery {
             corpus_order: Some(CorpusOrder::new(&[5, 0])),
-            ..query(ScopeKind::Verse, edition, vec![term(&[("part_of_speech", "verb")])])
+            ..query(
+                ScopeKind::Verse,
+                edition,
+                vec![term(&[("part_of_speech", "verb")])],
+            )
         });
         // Josephus, then the Old Testament, then the rest by rank: nt, dc, philo.
-        assert_eq!(unit_order(&index, &output), ["josephus.1", "josephus.3", "ot.7", "nt.4", "dc.6", "philo.2", "philo.5"]);
+        assert_eq!(
+            unit_order(&index, &output),
+            [
+                "josephus.1",
+                "josephus.3",
+                "ot.7",
+                "nt.4",
+                "dc.6",
+                "philo.2",
+                "philo.5"
+            ]
+        );
     }
-
 }

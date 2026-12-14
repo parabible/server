@@ -31,10 +31,19 @@ pub struct Rarity {
 impl Rarity {
     pub fn build(artifacts: &Artifacts) -> Self {
         let docs = &artifacts.docs;
-        let (Some(fi_key), Some(fi_pos)) = (docs.feature_index("lexeme_normalized"), docs.feature_index("part_of_speech")) else {
-            return Self { bits: Vec::new(), mostly_content: Vec::new() };
+        let (Some(fi_key), Some(fi_pos)) = (
+            docs.feature_index("lexeme_normalized"),
+            docs.feature_index("part_of_speech"),
+        ) else {
+            return Self {
+                bits: Vec::new(),
+                mostly_content: Vec::new(),
+            };
         };
-        let content: Vec<u16> = CONTENT_POS.iter().filter_map(|p| docs.feature_value_id(fi_pos, p)).collect();
+        let content: Vec<u16> = CONTENT_POS
+            .iter()
+            .filter_map(|p| docs.feature_value_id(fi_pos, p))
+            .collect();
         let mut count: Vec<u32> = Vec::new();
         let mut all: Vec<u32> = Vec::new();
         let mut language_of: Vec<u8> = Vec::new();
@@ -77,15 +86,27 @@ impl Rarity {
         let bits = count
             .iter()
             .zip(&language_of)
-            .map(|(&c, &li)| if c == 0 { 0.0 } else { (totals[li as usize] as f64 / c as f64).log2() as f32 })
+            .map(|(&c, &li)| {
+                if c == 0 {
+                    0.0
+                } else {
+                    (totals[li as usize] as f64 / c as f64).log2() as f32
+                }
+            })
             .collect();
         let mostly_content = count.iter().zip(&all).map(|(&c, &a)| c * 2 > a).collect();
-        Self { bits, mostly_content }
+        Self {
+            bits,
+            mostly_content,
+        }
     }
 
     /// Whether a lemma is a content word more often than not.
     pub fn is_content(&self, key: u16) -> bool {
-        self.mostly_content.get(key as usize).copied().unwrap_or(false)
+        self.mostly_content
+            .get(key as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Bits a lemma carries, or None for a word the counts never met as a content word.
@@ -98,8 +119,18 @@ impl Rarity {
 /// theirs (two steps: ταπείνωσις ← ταπεινόω ← ταπεινός), keeping only those
 /// that are content words themselves, since Strong's etymologies reach into
 /// prepositions (ὕψος ← ὑπέρ, καθαιρέω ← κατά) that relate nothing.
-pub fn family_bases<'a>(artifacts: &'a Artifacts, rarity: &Rarity, fi_key: usize, key: &'a str) -> Vec<&'a str> {
-    let content = |k: &str| artifacts.docs.feature_value_id(fi_key, k).is_some_and(|vid| rarity.is_content(vid));
+pub fn family_bases<'a>(
+    artifacts: &'a Artifacts,
+    rarity: &Rarity,
+    fi_key: usize,
+    key: &'a str,
+) -> Vec<&'a str> {
+    let content = |k: &str| {
+        artifacts
+            .docs
+            .feature_value_id(fi_key, k)
+            .is_some_and(|vid| rarity.is_content(vid))
+    };
     let mut out: Vec<&'a str> = Vec::new();
     let mut frontier = vec![key];
     for _ in 0..2 {
@@ -128,11 +159,18 @@ pub struct Kin<'a> {
 
 impl<'a> Kin<'a> {
     pub fn new(artifacts: &'a Artifacts, rarity: &'a Rarity, fi_key: usize) -> Self {
-        Self { artifacts, rarity, fi_key, seen: HashMap::new() }
+        Self {
+            artifacts,
+            rarity,
+            fi_key,
+            seen: HashMap::new(),
+        }
     }
 
     pub fn of(&mut self, key: &'a str) -> &[&'a str] {
         let (artifacts, rarity, fi_key) = (self.artifacts, self.rarity, self.fi_key);
-        self.seen.entry(key).or_insert_with(|| family_bases(artifacts, rarity, fi_key, key))
+        self.seen
+            .entry(key)
+            .or_insert_with(|| family_bases(artifacts, rarity, fi_key, key))
     }
 }

@@ -45,19 +45,29 @@ impl DocumentIndex {
             AppError::Internal(format!("artifact {} unreadable: {err}", path.display()))
         };
         let index_path = dir.join("documents.tsv");
-        let listing = std::fs::read_to_string(&index_path).map_err(|err| unreadable(&index_path, err))?;
+        let listing =
+            std::fs::read_to_string(&index_path).map_err(|err| unreadable(&index_path, err))?;
         let blob_path = dir.join("documents.bin");
         let blob_file = File::open(&blob_path).map_err(|err| unreadable(&blob_path, err))?;
-        let blob_len = blob_file.metadata().map_err(|err| unreadable(&blob_path, err))?.len() as usize;
+        let blob_len = blob_file
+            .metadata()
+            .map_err(|err| unreadable(&blob_path, err))?
+            .len() as usize;
         // Safety: artifacts are immutable once published; deploys swap the directory.
         let blob = (blob_len > 0)
             .then(|| unsafe { Mmap::map(&blob_file) })
             .transpose()
-            .map_err(|err| AppError::Internal(format!("mmap {} failed: {err}", blob_path.display())))?;
+            .map_err(|err| {
+                AppError::Internal(format!("mmap {} failed: {err}", blob_path.display()))
+            })?;
 
-        let mut index = Self { blob, ..Self::default() };
+        let mut index = Self {
+            blob,
+            ..Self::default()
+        };
         for (number, line) in listing.lines().enumerate() {
-            let malformed = || AppError::Internal(format!("documents.tsv line {} is malformed", number + 1));
+            let malformed =
+                || AppError::Internal(format!("documents.tsv line {} is malformed", number + 1));
             let fields: Vec<&str> = line.split('\t').collect();
             let [edition, book, chapter, offset, len] = fields[..] else {
                 return Err(malformed());
@@ -71,10 +81,16 @@ impl DocumentIndex {
                 )));
             }
             let chapters = index.editions.entry(edition.to_string()).or_default();
-            index
-                .positions
-                .insert((edition.to_string(), book.to_string(), chapter.to_string()), chapters.len());
-            chapters.push(Chapter { book: book.to_string(), chapter: chapter.to_string(), offset, len });
+            index.positions.insert(
+                (edition.to_string(), book.to_string(), chapter.to_string()),
+                chapters.len(),
+            );
+            chapters.push(Chapter {
+                book: book.to_string(),
+                chapter: chapter.to_string(),
+                offset,
+                len,
+            });
         }
         Ok(index)
     }
@@ -123,7 +139,11 @@ impl DocumentIndex {
         let chapters = self.editions.get(edition)?;
         let mut at = position;
         loop {
-            at = if backwards { at.checked_sub(1)? } else { at + 1 };
+            at = if backwards {
+                at.checked_sub(1)?
+            } else {
+                at + 1
+            };
             let chapter = chapters.get(at)?;
             if !chapter.chapter.is_empty() {
                 return Some(chapter);
@@ -139,7 +159,11 @@ mod tests {
     fn index(dir: &Path, chapters: &[(&str, &str, &str, &str)]) -> DocumentIndex {
         let (mut listing, mut blob) = (String::new(), String::new());
         for (edition, book, chapter, content) in chapters {
-            listing.push_str(&format!("{edition}\t{book}\t{chapter}\t{}\t{}\n", blob.len(), content.len()));
+            listing.push_str(&format!(
+                "{edition}\t{book}\t{chapter}\t{}\t{}\n",
+                blob.len(),
+                content.len()
+            ));
             blob.push_str(content);
         }
         std::fs::write(dir.join("documents.tsv"), listing).unwrap();
@@ -156,10 +180,25 @@ mod tests {
     #[test]
     fn a_chapter_is_found_by_its_edition_book_and_label() {
         let dir = scratch("found");
-        let index = index(&dir, &[("e", "GEN", "", "[0]"), ("e", "GEN", "1", "[1]"), ("e", "GEN", "2", "[2]"), ("f", "GEN", "1", "[9]")]);
+        let index = index(
+            &dir,
+            &[
+                ("e", "GEN", "", "[0]"),
+                ("e", "GEN", "1", "[1]"),
+                ("e", "GEN", "2", "[2]"),
+                ("f", "GEN", "1", "[9]"),
+            ],
+        );
         let position = index.position("e", "GEN", "2").unwrap();
         assert_eq!(index.content(index.chapter("e", position).unwrap()), "[2]");
-        assert_eq!(index.content(index.chapter("f", index.position("f", "GEN", "1").unwrap()).unwrap()), "[9]");
+        assert_eq!(
+            index.content(
+                index
+                    .chapter("f", index.position("f", "GEN", "1").unwrap())
+                    .unwrap()
+            ),
+            "[9]"
+        );
         assert!(index.position("e", "EXO", "1").is_none());
         assert!(index.has("e") && !index.has("g"));
     }
@@ -167,7 +206,14 @@ mod tests {
     #[test]
     fn a_books_first_chapter_brings_what_precedes_it_and_no_other_does() {
         let dir = scratch("front");
-        let index = index(&dir, &[("e", "GEN", "", "[0]"), ("e", "GEN", "1", "[1]"), ("e", "GEN", "2", "[2]")]);
+        let index = index(
+            &dir,
+            &[
+                ("e", "GEN", "", "[0]"),
+                ("e", "GEN", "1", "[1]"),
+                ("e", "GEN", "2", "[2]"),
+            ],
+        );
         assert_eq!(index.content(index.front_matter("e", 1).unwrap()), "[0]");
         assert!(index.front_matter("e", 2).is_none());
         assert!(index.front_matter("e", 0).is_none());
@@ -178,12 +224,20 @@ mod tests {
         let dir = scratch("neighbours");
         let index = index(
             &dir,
-            &[("e", "GEN", "", "[]"), ("e", "GEN", "50", "[]"), ("e", "EXO", "", "[]"), ("e", "EXO", "1", "[]")],
+            &[
+                ("e", "GEN", "", "[]"),
+                ("e", "GEN", "50", "[]"),
+                ("e", "EXO", "", "[]"),
+                ("e", "EXO", "1", "[]"),
+            ],
         );
         let next = index.neighbour("e", 1, false).unwrap();
         assert_eq!((next.book.as_str(), next.chapter.as_str()), ("EXO", "1"));
         let previous = index.neighbour("e", 3, true).unwrap();
-        assert_eq!((previous.book.as_str(), previous.chapter.as_str()), ("GEN", "50"));
+        assert_eq!(
+            (previous.book.as_str(), previous.chapter.as_str()),
+            ("GEN", "50")
+        );
         assert!(index.neighbour("e", 1, true).is_none());
         assert!(index.neighbour("e", 3, false).is_none());
     }

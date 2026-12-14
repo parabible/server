@@ -170,7 +170,9 @@ pub async fn search(
     let job_state = Arc::clone(&state);
     state
         .compute
-        .run(cost, move || async move { compute::json(&run_search(job_state, params).await?) })
+        .run(cost, move || async move {
+            compute::json(&run_search(job_state, params).await?)
+        })
         .await
 }
 
@@ -181,10 +183,9 @@ fn search_cost(params: &SearchParams) -> Cost {
         .search_editions
         .as_deref()
         .is_some_and(|spec| spec.trim().eq_ignore_ascii_case("all"));
-    let aligned = params
-        .other
-        .keys()
-        .any(|key| key.starts_with("t.") && (key.contains(".aligned.") || key.contains(".unaligned.")));
+    let aligned = params.other.keys().any(|key| {
+        key.starts_with("t.") && (key.contains(".aligned.") || key.contains(".unaligned."))
+    });
     if everywhere || aligned {
         Cost::Heavy
     } else {
@@ -192,7 +193,10 @@ fn search_cost(params: &SearchParams) -> Cost {
     }
 }
 
-pub(crate) async fn run_search(state: Arc<AppState>, params: SearchParams) -> Result<SearchResponse, AppError> {
+pub(crate) async fn run_search(
+    state: Arc<AppState>,
+    params: SearchParams,
+) -> Result<SearchResponse, AppError> {
     let editions = validate_editions(&params.editions)?;
     state
         .edition_service

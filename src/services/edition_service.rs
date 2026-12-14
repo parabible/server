@@ -5,10 +5,10 @@ use crate::artifacts::Artifacts;
 
 use tokio::sync::RwLock;
 
-use crate::models::rows::TextualEditionRow;
 use crate::error::AppError;
 use crate::models::domain::{Edition, EditionUrl};
 use crate::models::reference::lookup_book_by_reference_token;
+use crate::models::rows::TextualEditionRow;
 
 pub struct EditionService {
     cache: RwLock<Option<EditionCache>>,
@@ -119,9 +119,10 @@ impl EditionService {
                 .get("textual_editions")
                 .cloned()
                 .unwrap_or_default();
-            let rows: Vec<TextualEditionRow> = serde_json::from_value(raw.clone()).map_err(|err| {
-                AppError::Internal(format!("meta.json textual_editions unreadable: {err}"))
-            })?;
+            let rows: Vec<TextualEditionRow> =
+                serde_json::from_value(raw.clone()).map_err(|err| {
+                    AppError::Internal(format!("meta.json textual_editions unreadable: {err}"))
+                })?;
             // Word coordinates exist only in the artifacts: the prefix an
             // original-language edition's token ids carry, and the parents a
             // translation is aligned to (lib/word_alignment.py).
@@ -136,7 +137,8 @@ impl EditionService {
                     // own is held to (`api/catalogue_tests.rs`); a token the table does
                     // not know is passed on as it stands.
                     for token in books.remove(&edition.slug).unwrap_or_default() {
-                        let name = lookup_book_by_reference_token(&token).map_or(token, |book| book.abbrev);
+                        let name = lookup_book_by_reference_token(&token)
+                            .map_or(token, |book| book.abbrev);
                         if !edition.books.contains(&name) {
                             edition.books.push(name);
                         }

@@ -49,6 +49,9 @@ impl ResourceService {
 
     /// Get a single resource by slug
     pub async fn get_resource_by_slug(&self, slug: &str) -> Result<Option<ResourceRow>, AppError> {
-        Ok(self.rows()?.into_iter().find(|row| row.resource_slug == slug))
+        Ok(self
+            .rows()?
+            .into_iter()
+            .find(|row| row.resource_slug == slug))
     }
 }

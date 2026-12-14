@@ -36,31 +36,54 @@ pub struct EventIn {
     props: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-pub async fn record(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> StatusCode {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+pub async fn record(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned()
+    };
     let user_agent = header("user-agent");
-    let Ok(batch) = serde_json::from_slice::<Batch>(&body) else { return StatusCode::NO_CONTENT };
+    let Ok(batch) = serde_json::from_slice::<Batch>(&body) else {
+        return StatusCode::NO_CONTENT;
+    };
     if is_bot(&user_agent) || !matches!(batch.app.as_str(), "desktop" | "mobile") {
         return StatusCode::NO_CONTENT;
     }
     // Cloudflare's, ahead of any proxy's: every request reaches us through it.
-    let address = [header("cf-connecting-ip"), header("x-real-ip"), header("x-forwarded-for")]
-        .into_iter()
-        .find(|v| !v.is_empty())
-        .map(|v| v.split(',').next().unwrap_or("").trim().to_owned())
-        .unwrap_or_default();
+    let address = [
+        header("cf-connecting-ip"),
+        header("x-real-ip"),
+        header("x-forwarded-for"),
+    ]
+    .into_iter()
+    .find(|v| !v.is_empty())
+    .map(|v| v.split(',').next().unwrap_or("").trim().to_owned())
+    .unwrap_or_default();
     // XX is unknown, T1 is Tor.
     let country = Some(header("cf-ipcountry")).filter(|c| c.len() == 2 && c != "XX" && c != "T1");
     let events: Vec<Event> = batch
         .events
         .into_iter()
         .take(MAX_EVENTS)
-        .filter(|e| !e.name.is_empty() && e.name.len() <= 40 && e.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .filter(|e| {
+            !e.name.is_empty()
+                && e.name.len() <= 40
+                && e.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
         .map(|e| Event {
             name: e.name,
             path: e.path.map(|p| cut(p, MAX_PATH)),
             referrer: e.referrer.map(|r| cut(r, MAX_REFERRER)),
-            props: e.props.map(|p| serde_json::Value::Object(p).to_string()).filter(|p| p.len() <= MAX_PROPS),
+            props: e
+                .props
+                .map(|p| serde_json::Value::Object(p).to_string())
+                .filter(|p| p.len() <= MAX_PROPS),
         })
         .collect();
     if events.is_empty() {

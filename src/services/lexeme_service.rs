@@ -45,10 +45,9 @@ use crate::error::AppError;
 use crate::models::domain::{
     BookDistribution, ChapterDistribution, Collocate, Collocations, CorpusCount, CountedValue,
     DomainSiblings, EditionEquivalents, EditionRenderings, EquivalentLexeme, ExcludedEdition,
-    Facet, FacetAxis, FacetCell, FamilyMember,
-    FeatureBreakdown, LexemeDistribution, LexemeProfileResponse, LexemeRef, LexemeSense,
-    LexemeSuggestion, LexemeSummary,
-    Population, RelatedLexemes, Spelling, WordFamily, RenderingGroup,
+    Facet, FacetAxis, FacetCell, FamilyMember, FeatureBreakdown, LexemeDistribution,
+    LexemeProfileResponse, LexemeRef, LexemeSense, LexemeSuggestion, LexemeSummary, Population,
+    RelatedLexemes, RenderingGroup, Spelling, WordFamily,
 };
 
 /// Above this many occurrences the collocation pass is skipped: the result for
@@ -242,10 +241,12 @@ fn canonical_order(feature: &str) -> Option<&'static [&'static str]> {
         "degree" => &["comp", "super"],
         "stem" => &[
             "qal", "nif", "piel", "pual", "hit", "hif", "hof", "peal", "peil", "pael", "hafel",
-            "afel", "shafel", "htpe", "htpa", "hsht", "hotp", "nit", "pasq", "poal", "poel",
-            "tif", "etpa", "etpe",
+            "afel", "shafel", "htpe", "htpa", "hsht", "hotp", "nit", "pasq", "poal", "poel", "tif",
+            "etpa", "etpe",
         ],
-        "verbal_form" => &["perf", "impf", "wayq", "impv", "infa", "infc", "ptca", "ptcp"],
+        "verbal_form" => &[
+            "perf", "impf", "wayq", "impv", "infa", "infc", "ptca", "ptcp",
+        ],
         "state" => &["a", "c", "e"],
         _ => return None,
     })
@@ -255,12 +256,28 @@ fn canonical_order(feature: &str) -> Option<&'static [&'static str]> {
 fn paradigm_plan(language: &str, pos: &str) -> Vec<[&'static str; 2]> {
     let nominal = matches!(
         pos,
-        "noun" | "nmpr" | "adj" | "art" | "num" | "pron" | "pron_pers" | "pron_dem" | "pron_rel"
-            | "pron_interrog" | "pron_indef" | "pron_refl" | "pron_recip" | "pron_correl"
+        "noun"
+            | "nmpr"
+            | "adj"
+            | "art"
+            | "num"
+            | "pron"
+            | "pron_pers"
+            | "pron_dem"
+            | "pron_rel"
+            | "pron_interrog"
+            | "pron_indef"
+            | "pron_refl"
+            | "pron_recip"
+            | "pron_correl"
     );
     match (language, pos) {
         ("grc", "verb") => vec![["tense", "mood"], ["person", "number"], ["tense", "voice"]],
-        ("hbo", "verb") => vec![["stem", "verbal_form"], ["person", "number"], ["gender", "number"]],
+        ("hbo", "verb") => vec![
+            ["stem", "verbal_form"],
+            ["person", "number"],
+            ["gender", "number"],
+        ],
         ("grc", _) if nominal => vec![["case_", "number"], ["case_", "gender"]],
         ("hbo", _) if nominal => vec![["state", "number"], ["gender", "number"]],
         _ => Vec::new(),
@@ -562,9 +579,9 @@ impl LexemeService {
             None => {
                 let slugs: Vec<&str> = in_language.iter().map(|ed| ed.slug.as_str()).collect();
                 let is_variant = |slug: &str| {
-                    slugs
-                        .iter()
-                        .any(|other| slug.len() > other.len() && slug.starts_with(&format!("{other}.")))
+                    slugs.iter().any(|other| {
+                        slug.len() > other.len() && slug.starts_with(&format!("{other}."))
+                    })
                 };
                 let (variants, main): (Vec<&str>, Vec<&str>) =
                     slugs.iter().partition(|slug| is_variant(slug));
@@ -832,7 +849,9 @@ impl LexemeService {
             tokens &= &population_tokens;
             tokens
         });
-        let scope_tokens = range_tokens.clone().unwrap_or_else(|| population_tokens.clone());
+        let scope_tokens = range_tokens
+            .clone()
+            .unwrap_or_else(|| population_tokens.clone());
 
         let mut population_occ =
             tokens_of_keys(mapped, &tables.pooled_keys(&key)).unwrap_or_default();
@@ -881,7 +900,10 @@ impl LexemeService {
             .collocations
             .then(|| ctx.collocations(window, limit));
         let related = sections.related.then(|| ctx.related());
-        let renderings = sections.renderings.then(|| ctx.renderings()).filter(|r| !r.is_empty());
+        let renderings = sections
+            .renderings
+            .then(|| ctx.renderings())
+            .filter(|r| !r.is_empty());
         let equivalents = sections
             .equivalents
             .then(|| ctx.equivalents())
@@ -920,9 +942,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
     let fi_lexeme = docs
         .feature_index("lexeme")
         .ok_or_else(|| AppError::Internal("artifacts have no `lexeme` feature".into()))?;
-    let fi_key = docs
-        .feature_index("lexeme_normalized")
-        .ok_or_else(|| AppError::Internal("artifacts have no `lexeme_normalized` feature".into()))?;
+    let fi_key = docs.feature_index("lexeme_normalized").ok_or_else(|| {
+        AppError::Internal("artifacts have no `lexeme_normalized` feature".into())
+    })?;
     let key_dict = docs.feature_values(fi_key).count() + 1;
 
     let languages: HashMap<String, String> = docs
@@ -944,7 +966,10 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
 
     let mut stripped_lexemes: HashMap<String, Vec<u16>> = HashMap::default();
     for (vid, value) in docs.feature_values(fi_lexeme) {
-        stripped_lexemes.entry(stripped(value)).or_default().push(vid);
+        stripped_lexemes
+            .entry(stripped(value))
+            .or_default()
+            .push(vid);
     }
 
     let mut editions = Vec::new();
@@ -958,7 +983,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
             continue;
         };
         let tradition = artifacts.order_tradition(slug).ok_or_else(|| {
-            AppError::Internal(format!("edition {slug} has tokens but no declared order_tradition"))
+            AppError::Internal(format!(
+                "edition {slug} has tokens but no declared order_tradition"
+            ))
         })?;
 
         // Spine order gives the edition's own book and chapter sequence.
@@ -1091,7 +1118,10 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
     for (_, key) in docs.feature_values(fi_key) {
         let bare = key.trim_end_matches('=');
         if bare.len() != key.len() || key.is_empty() {
-            homographs.entry(bare.to_string()).or_default().push(key.to_string());
+            homographs
+                .entry(bare.to_string())
+                .or_default()
+                .push(key.to_string());
         }
     }
     homographs.retain(|bare, marked| {
@@ -1175,7 +1205,13 @@ fn log_likelihood(k: u32, f_w: u32, f_c: u32, n: u32) -> f64 {
     }
     let (r1, r2, c1, c2) = (o11 + o12, o21 + o22, o11 + o21, o12 + o22);
     let expected = |r: f64, c: f64| r * c / total;
-    let term = |o: f64, e: f64| if o > 0.0 && e > 0.0 { o * (o / e).ln() } else { 0.0 };
+    let term = |o: f64, e: f64| {
+        if o > 0.0 && e > 0.0 {
+            o * (o / e).ln()
+        } else {
+            0.0
+        }
+    };
     let g = 2.0
         * (term(o11, expected(r1, c1))
             + term(o12, expected(r1, c2))
@@ -1262,7 +1298,10 @@ impl<'a> Ctx<'a> {
                 *counts.entry(vid).or_default() += 1;
             }
         }
-        counts.into_iter().max_by_key(|&(vid, c)| (c, std::cmp::Reverse(vid))).map(|(vid, _)| vid)
+        counts
+            .into_iter()
+            .max_by_key(|&(vid, c)| (c, std::cmp::Reverse(vid)))
+            .map(|(vid, _)| vid)
     }
 
     fn lexeme_ref(&self, key: u16, info: &Cooc) -> LexemeRef {
@@ -1328,14 +1367,23 @@ impl<'a> Ctx<'a> {
     /// everywhere, so a domain row leads with its characteristic members.
     /// `counts` are scope-wide key counts (`scope_counts`); each row carries
     /// its own as `total`.
-    fn group_by_key_scored(&self, tokens: &RoaringBitmap, counts: &[u32], limit: usize) -> Vec<LexemeRef> {
+    fn group_by_key_scored(
+        &self,
+        tokens: &RoaringBitmap,
+        counts: &[u32],
+        limit: usize,
+    ) -> Vec<LexemeRef> {
         let n = self.scope_tokens.len() as u32;
         let f_c = tokens.len() as u32;
         let mut scored: Vec<(f64, LexemeRef)> = self
             .group_counts(tokens)
             .into_iter()
             .map(|(key, info)| {
-                let f_w = counts.get(key as usize).copied().unwrap_or(info.count).max(info.count);
+                let f_w = counts
+                    .get(key as usize)
+                    .copied()
+                    .unwrap_or(info.count)
+                    .max(info.count);
                 let mut item = self.lexeme_ref(key, &info);
                 item.total = Some(f_w);
                 (log_likelihood(info.count, f_w, f_c, n), item)
@@ -1516,7 +1564,10 @@ impl<'a> Ctx<'a> {
         let gloss = self
             .tables
             .fi_gloss
-            .and_then(|fi| self.dominant_vid_in(&tokens, fi).and_then(|g| self.docs.feature_value(fi, g)))
+            .and_then(|fi| {
+                self.dominant_vid_in(&tokens, fi)
+                    .and_then(|g| self.docs.feature_value(fi, g))
+            })
             .map(str::to_string);
         Some(FamilyMember {
             lexeme: self.tables.label(self.docs, vid),
@@ -1561,11 +1612,13 @@ impl<'a> Ctx<'a> {
             list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
             list.truncate(MAX_FAMILY_MEMBERS);
         }
-        (!bases.is_empty() || !derivatives.is_empty() || !siblings.is_empty()).then_some(WordFamily {
-            bases,
-            derivatives,
-            siblings,
-        })
+        (!bases.is_empty() || !derivatives.is_empty() || !siblings.is_empty()).then_some(
+            WordFamily {
+                bases,
+                derivatives,
+                siblings,
+            },
+        )
     }
 
     fn distribution(&self, level: DistributionLevel) -> LexemeDistribution {
@@ -1582,7 +1635,11 @@ impl<'a> Ctx<'a> {
             else {
                 continue;
             };
-            let w = self.witnesses.iter().position(|e| e.slug == ed.slug).unwrap_or(0);
+            let w = self
+                .witnesses
+                .iter()
+                .position(|e| e.slug == ed.slug)
+                .unwrap_or(0);
             *cells.entry((w, b)).or_default().entry(c).or_default() += 1;
         }
 
@@ -1732,10 +1789,15 @@ impl<'a> Ctx<'a> {
         for name in features {
             // `case` is what a search term and `/v1/features` call the
             // `case_` column; take either.
-            let column = if name == "case" { "case_" } else { name.as_str() };
-            let fi = self.docs.feature_index(column).ok_or_else(|| {
-                AppError::BadRequest(format!("Unknown facet feature `{name}`"))
-            })?;
+            let column = if name == "case" {
+                "case_"
+            } else {
+                name.as_str()
+            };
+            let fi = self
+                .docs
+                .feature_index(column)
+                .ok_or_else(|| AppError::BadRequest(format!("Unknown facet feature `{name}`")))?;
             if matches!(name.as_str(), "lexeme" | "lexeme_normalized") {
                 return Err(AppError::BadRequest(format!(
                     "`{name}` is the profiled lexeme itself; facet on another feature"
@@ -1757,12 +1819,7 @@ impl<'a> Ctx<'a> {
                 values: key
                     .iter()
                     .zip(&indices)
-                    .map(|(&vid, &fi)| {
-                        self.docs
-                            .feature_value(fi, vid)
-                            .unwrap_or("-")
-                            .to_string()
-                    })
+                    .map(|(&vid, &fi)| self.docs.feature_value(fi, vid).unwrap_or("-").to_string())
                     .collect(),
                 count,
             })
@@ -1785,7 +1842,9 @@ impl<'a> Ctx<'a> {
                 values.sort_by(|a, b| {
                     let rank = |v: &str| match (v, order) {
                         ("-", _) => usize::MAX,
-                        (v, Some(order)) => order.iter().position(|o| *o == v).unwrap_or(usize::MAX - 1),
+                        (v, Some(order)) => {
+                            order.iter().position(|o| *o == v).unwrap_or(usize::MAX - 1)
+                        }
                         _ => 0,
                     };
                     rank(a)
@@ -1953,8 +2012,10 @@ impl<'a> Ctx<'a> {
                     .by_key
                     .into_iter()
                     .filter_map(|(key, (count, units, spellings, glosses))| {
-                        let key_string =
-                            self.docs.feature_value(self.tables.fi_key, key)?.to_string();
+                        let key_string = self
+                            .docs
+                            .feature_value(self.tables.fi_key, key)?
+                            .to_string();
                         Some(EquivalentLexeme {
                             lexeme: best(&spellings, self.tables.fi_lexeme)
                                 .unwrap_or_else(|| key_string.clone()),
@@ -1966,7 +2027,10 @@ impl<'a> Ctx<'a> {
                     })
                     .collect();
                 items.sort_by(|a, b| {
-                    b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)).then_with(|| a.key.cmp(&b.key))
+                    b.count
+                        .cmp(&a.count)
+                        .then_with(|| a.lexeme.cmp(&b.lexeme))
+                        .then_with(|| a.key.cmp(&b.key))
                 });
                 items.truncate(MAX_EQUIVALENTS);
                 let mut via = acc.via;
@@ -2024,7 +2088,9 @@ impl<'a> Ctx<'a> {
             }
             let own = self.docs.token_edition(token);
             for rendering in self.artifacts.renderings_of(token) {
-                let entry = per_edition.entry(rendering.edition.to_string()).or_default();
+                let entry = per_edition
+                    .entry(rendering.edition.to_string())
+                    .or_default();
                 *entry.0.entry(rendering.phrase).or_default() += 1;
                 entry.1 += 1;
                 if let Some(own) = own {
@@ -2034,7 +2100,9 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let by_count = |a: &CountedValue, b: &CountedValue| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value));
+        let by_count = |a: &CountedValue, b: &CountedValue| {
+            b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value))
+        };
         let mut out: Vec<EditionRenderings> = per_edition
             .into_iter()
             .map(|(edition, (counts, aligned, mut via))| {
@@ -2054,14 +2122,18 @@ impl<'a> Ctx<'a> {
                     let key = grouping.key(&rendering).to_string();
                     let group = groups.entry(key).or_default();
                     group.0 += count;
-                    group.1.push(CountedValue { value: rendering, count });
+                    group.1.push(CountedValue {
+                        value: rendering,
+                        count,
+                    });
                 }
                 let mut items: Vec<RenderingGroup> = groups
                     .into_iter()
                     .map(|(key, (count, mut variants))| {
                         variants.sort_by(by_count);
                         variants.truncate(MAX_VARIANTS);
-                        let wordings: Vec<&str> = variants.iter().map(|v| v.value.as_str()).collect();
+                        let wordings: Vec<&str> =
+                            variants.iter().map(|v| v.value.as_str()).collect();
                         RenderingGroup {
                             value: self.artifacts.rendering_label(&edition, &key, &wordings),
                             key,
@@ -2081,7 +2153,11 @@ impl<'a> Ctx<'a> {
                 }
             })
             .collect();
-        out.sort_by(|a, b| b.aligned.cmp(&a.aligned).then_with(|| a.edition.cmp(&b.edition)));
+        out.sort_by(|a, b| {
+            b.aligned
+                .cmp(&a.aligned)
+                .then_with(|| a.edition.cmp(&b.edition))
+        });
         out
     }
 
@@ -2090,7 +2166,9 @@ impl<'a> Ctx<'a> {
     /// words, which the profile already counts, so renderings and
     /// equivalents leave it to them (`Artifacts::is_witness`).
     fn in_witness(&self, token: u32) -> bool {
-        self.docs.token_edition(token).is_some_and(|edition| self.artifacts.is_witness(edition))
+        self.docs
+            .token_edition(token)
+            .is_some_and(|edition| self.artifacts.is_witness(edition))
     }
 
     /// The occurrences in scope, by the edition each is in.
@@ -2107,7 +2185,10 @@ impl<'a> Ctx<'a> {
     /// The occurrences that fall in `editions`: what an alignment reaching
     /// only those editions can have aligned or left unaligned.
     fn covered(occ_by_edition: &HashMap<String, u32>, editions: &[String]) -> u32 {
-        editions.iter().map(|e| occ_by_edition.get(e).copied().unwrap_or(0)).sum()
+        editions
+            .iter()
+            .map(|e| occ_by_edition.get(e).copied().unwrap_or(0))
+            .sum()
     }
 
     /// Scope ids of `tokens` at `kind` within the given witnesses.
@@ -2208,10 +2289,15 @@ impl<'a> Ctx<'a> {
         // co-occurrence count it has the higher log-likelihood, so the cut
         // keeps the likelier collocates, and the same ones every time.
         let rarity = |key: u16| -> u32 {
-            included.iter().map(|ed| ed.key_counts.get(key as usize).copied().unwrap_or(0)).sum()
+            included
+                .iter()
+                .map(|ed| ed.key_counts.get(key as usize).copied().unwrap_or(0))
+                .sum()
         };
-        let mut candidates: Vec<(u32, u16, Cooc)> =
-            cooc.into_iter().map(|(key, info)| (rarity(key), key, info)).collect();
+        let mut candidates: Vec<(u32, u16, Cooc)> = cooc
+            .into_iter()
+            .map(|(key, info)| (rarity(key), key, info))
+            .collect();
         candidates.sort_by(|a, b| {
             b.2.count
                 .cmp(&a.2.count)
@@ -2309,7 +2395,11 @@ impl<'a> Ctx<'a> {
                             .map(|l| l.key.as_str())
                             .collect();
                         let lexemes: Vec<LexemeRef> = self
-                            .group_by_key_scored(&tokens, &counts, MAX_DOMAIN_SIBLINGS + listed.len())
+                            .group_by_key_scored(
+                                &tokens,
+                                &counts,
+                                MAX_DOMAIN_SIBLINGS + listed.len(),
+                            )
                             .into_iter()
                             .filter(|l| !listed.contains(&l.key.as_str()))
                             .take(MAX_DOMAIN_SIBLINGS)

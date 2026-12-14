@@ -111,10 +111,11 @@ pub struct DocsIndex {
 
 impl DocsIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
-        let meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).map_err(
-            |err| AppError::Internal(format!("artifact meta.json unreadable: {err}")),
-        )?)
-        .map_err(|err| AppError::Internal(format!("meta.json is not JSON: {err}")))?;
+        let meta =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).map_err(
+                |err| AppError::Internal(format!("artifact meta.json unreadable: {err}")),
+            )?)
+            .map_err(|err| AppError::Internal(format!("meta.json is not JSON: {err}")))?;
 
         // features.idx is `id \t name`; ids are dense but not necessarily in
         // file order, so place by id rather than pushing.
@@ -152,7 +153,9 @@ impl DocsIndex {
             if parts.len() != 3 {
                 continue;
             }
-            let (Ok(id), Ok(lo), Ok(hi)) = (parts[0].parse::<u16>(), parts[1].parse(), parts[2].parse()) else {
+            let (Ok(id), Ok(lo), Ok(hi)) =
+                (parts[0].parse::<u16>(), parts[1].parse(), parts[2].parse())
+            else {
                 return Err(AppError::Internal(format!("bad edition range: {line}")));
             };
             edition_ranges.push((id, lo, hi));
@@ -174,7 +177,9 @@ impl DocsIndex {
         // numbering (no surface-only edition sits below one with features).
         let feat_identity_limit = {
             let identity = feat_base.iter().all(|(edition, base)| {
-                edition_ranges.iter().any(|r| r.0 == *edition && r.1 == *base)
+                edition_ranges
+                    .iter()
+                    .any(|r| r.0 == *edition && r.1 == *base)
             });
             let limit = edition_ranges
                 .iter()
@@ -219,7 +224,10 @@ impl DocsIndex {
                 return Some(*range);
             }
         }
-        let i = self.edition_ranges.partition_point(|r| r.1 <= token).checked_sub(1)?;
+        let i = self
+            .edition_ranges
+            .partition_point(|r| r.1 <= token)
+            .checked_sub(1)?;
         let range = *self.edition_ranges.get(i)?;
         if token >= range.2 {
             return None;
@@ -249,7 +257,9 @@ impl DocsIndex {
     /// Edition-local token id of a token number.
     pub fn token_local_id(&self, token: u32) -> Option<u32> {
         let base = token as usize * 4;
-        Some(u32::from_le_bytes(self.tok2local.get(base..base + 4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            self.tok2local.get(base..base + 4)?.try_into().ok()?,
+        ))
     }
 
     /// Whether the edition's tokens carry morphology.
@@ -286,7 +296,10 @@ impl DocsIndex {
         if vid == 0 {
             return None;
         }
-        self.feature_values.get(fi)?.get(vid as usize).map(String::as_str)
+        self.feature_values
+            .get(fi)?
+            .get(vid as usize)
+            .map(String::as_str)
     }
 
     /// Every value of a feature with its id, for scans that match on substrings
@@ -331,7 +344,9 @@ impl DocsIndex {
     /// Index of a token's surface in `surfaces.txt`.
     pub fn token_surface_id(&self, token: u32) -> Option<u32> {
         let base = token as usize * 4;
-        Some(u32::from_le_bytes(self.tok2surf.get(base..base + 4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            self.tok2surf.get(base..base + 4)?.try_into().ok()?,
+        ))
     }
 
     /// Every distinct surface, by id.
@@ -402,7 +417,6 @@ impl DocsIndex {
     }
 
     fn find_token(&self, edition: u16, token_id32: u32) -> Option<u32> {
-
         let n = self.tok_keys.len() / TOK_KEY_BYTES;
         let key_at = |i: usize| -> Option<(u16, u32, u32)> {
             let base = i * TOK_KEY_BYTES;
@@ -446,7 +460,8 @@ impl DocsIndex {
                 let row = self.tok_feat.get(base..base + width * 2)?;
                 (0..width)
                     .filter_map(|fi| {
-                        let vid = u16::from_le_bytes(row[fi * 2..fi * 2 + 2].try_into().ok()?) as usize;
+                        let vid =
+                            u16::from_le_bytes(row[fi * 2..fi * 2 + 2].try_into().ok()?) as usize;
                         // 0 is the interner's empty slot, i.e. the column was NULL.
                         if vid == 0 {
                             return None;

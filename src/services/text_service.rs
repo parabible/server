@@ -5,14 +5,15 @@ use tokio::sync::RwLock;
 
 use crate::artifacts::{Artifacts, RangeIndex};
 use crate::error::AppError;
-use crate::models::rows::TextUnitContentRow;
 use crate::models::domain::{
-    Book, EditionContent, NavigationInfo, RangeInfo, SearchResultRow, TextResponse, BookStructure, StructureNode, StructureResponse,
+    Book, BookStructure, EditionContent, NavigationInfo, RangeInfo, SearchResultRow, StructureNode,
+    StructureResponse, TextResponse,
 };
 use crate::models::reference::{
-    format_reference, format_reference_range, lookup_book_by_reference_token,
-    ParsedReference, ReferenceGranularity, ReferenceSelector, VerseReference,
+    format_reference, format_reference_range, lookup_book_by_reference_token, ParsedReference,
+    ReferenceGranularity, ReferenceSelector, VerseReference,
 };
+use crate::models::rows::TextUnitContentRow;
 use crate::services::search_service::SearchHit;
 
 #[derive(Debug, Clone)]
@@ -149,7 +150,9 @@ impl TextService {
                 let mut positions: Vec<u32> = reference
                     .exact_references()
                     .iter()
-                    .flat_map(|candidate| index.positions_of_reference(edition, tradition, candidate))
+                    .flat_map(|candidate| {
+                        index.positions_of_reference(edition, tradition, candidate)
+                    })
                     .collect();
                 positions.sort_unstable();
                 positions.dedup();
@@ -160,7 +163,11 @@ impl TextService {
                     let prefixes: Vec<Vec<String>> = book
                         .reference_tokens
                         .iter()
-                        .map(|token| std::iter::once(token.clone()).chain(tail.iter().cloned()).collect())
+                        .map(|token| {
+                            std::iter::once(token.clone())
+                                .chain(tail.iter().cloned())
+                                .collect()
+                        })
                         .collect();
                     if let Some((lo, hi)) = prefixes
                         .iter()
@@ -169,12 +176,15 @@ impl TextService {
                     {
                         positions = (lo..=hi)
                             .filter(|pos| {
-                                index.verse_at(edition, tradition, *pos).is_some_and(|verse| {
-                                    prefixes.iter().any(|prefix| {
-                                        verse.verse_reference.len() > prefix.len()
-                                            && verse.verse_reference[..prefix.len()] == prefix[..]
+                                index
+                                    .verse_at(edition, tradition, *pos)
+                                    .is_some_and(|verse| {
+                                        prefixes.iter().any(|prefix| {
+                                            verse.verse_reference.len() > prefix.len()
+                                                && verse.verse_reference[..prefix.len()]
+                                                    == prefix[..]
+                                        })
                                     })
-                                })
                             })
                             .collect();
                     }
@@ -240,28 +250,28 @@ impl TextService {
             return Ok(Vec::new());
         };
         Ok(index
-                .slice(edition, tradition, lo, hi)
-                .into_iter()
-                .filter(|verse| {
-                    // Only the prefix branches populate `accepted`; an exact
-                    // reference resolves to a single position that is already the
-                    // answer, so there is nothing to filter against.
-                    accepted.is_empty()
-                        || accepted.iter().any(|prefix| {
-                            verse.verse_reference.len() >= prefix.len()
-                                && verse.verse_reference[..prefix.len()] == prefix[..]
-                        })
-                })
-                .map(|verse| OrderedVerse {
-                    textual_edition_slug: edition.to_string(),
-                    order_tradition_slug: tradition.to_string(),
-                    verse_id: verse.verse_id,
-                    verse_reference: verse.verse_reference,
-                    text_unit_slugs: verse.text_unit_slugs,
-                    corpus_rank: verse.corpus_rank,
-                    order_in_tradition: verse.order_in_tradition,
-                })
-                .collect())
+            .slice(edition, tradition, lo, hi)
+            .into_iter()
+            .filter(|verse| {
+                // Only the prefix branches populate `accepted`; an exact
+                // reference resolves to a single position that is already the
+                // answer, so there is nothing to filter against.
+                accepted.is_empty()
+                    || accepted.iter().any(|prefix| {
+                        verse.verse_reference.len() >= prefix.len()
+                            && verse.verse_reference[..prefix.len()] == prefix[..]
+                    })
+            })
+            .map(|verse| OrderedVerse {
+                textual_edition_slug: edition.to_string(),
+                order_tradition_slug: tradition.to_string(),
+                verse_id: verse.verse_id,
+                verse_reference: verse.verse_reference,
+                text_unit_slugs: verse.text_unit_slugs,
+                corpus_rank: verse.corpus_rank,
+                order_in_tradition: verse.order_in_tradition,
+            })
+            .collect())
     }
 
     /// The reading order an edition follows, as its builder declared it in
@@ -367,7 +377,9 @@ impl TextService {
 
         let driver_slot_groups = collect_driver_slot_groups(&driver_verses);
         if driver_slot_groups.is_empty() {
-            return Err(AppError::Internal("Resolved reference without ordered verses".into()));
+            return Err(AppError::Internal(
+                "Resolved reference without ordered verses".into(),
+            ));
         }
 
         // The passage is what the ordering tradition says it is, read off the
@@ -414,7 +426,11 @@ impl TextService {
         // verses of the window slug set. Previously they ran as three serial round trips.
         let (delimiters, next_slot, overlap_verses) = tokio::try_join!(
             self.get_ref_delimiters(&primary_edition),
-            self.fetch_next_ordered_slot(&tail_verse.textual_edition_slug, order_tradition, last_slot),
+            self.fetch_next_ordered_slot(
+                &tail_verse.textual_edition_slug,
+                order_tradition,
+                last_slot
+            ),
             self.fetch_ordered_verses_for_slug_overlap(editions, order_tradition, &window_slugs),
         )?;
 
@@ -531,7 +547,9 @@ impl TextService {
             return Ok(vec![]);
         };
         if reference_edition == primary_edition
-            || !artifacts.range.has_spine(reference_edition, order_tradition)
+            || !artifacts
+                .range
+                .has_spine(reference_edition, order_tradition)
         {
             return Ok(vec![]);
         }
@@ -602,20 +620,25 @@ impl TextService {
             // The book's corpus, from whichever displayed edition has it.
             let corpus = editions.iter().find_map(|edition| {
                 let (_, tradition, lo, _) = span_in(edition, &names)?;
-                index.verse_at(edition, &tradition, lo).map(|verse| verse.corpus)
+                index
+                    .verse_at(edition, &tradition, lo)
+                    .map(|verse| verse.corpus)
             });
             let mut candidates: Vec<&str> = Vec::new();
-            if let Some(nav) = corpus.as_deref().and_then(|c| artifacts.navigation_edition(c)) {
+            if let Some(nav) = corpus
+                .as_deref()
+                .and_then(|c| artifacts.navigation_edition(c))
+            {
                 candidates.push(nav);
             }
             if let Some(reference) = artifacts.reference_edition(&base_tradition) {
                 candidates.push(reference);
             }
             candidates.extend(editions.iter().map(String::as_str));
-            let Some((scheme, name, tradition, lo, hi)) = candidates
-                .iter()
-                .find_map(|edition| span_in(edition, &names).map(|(name, t, lo, hi)| (edition.to_string(), name, t, lo, hi)))
-            else {
+            let Some((scheme, name, tradition, lo, hi)) = candidates.iter().find_map(|edition| {
+                span_in(edition, &names)
+                    .map(|(name, t, lo, hi)| (edition.to_string(), name, t, lo, hi))
+            }) else {
                 continue;
             };
             let references = (lo..=hi)
@@ -796,9 +819,12 @@ impl TextService {
     ) -> Result<Vec<OrderedVerse>, AppError> {
         // An edition without a spine in this tradition has no verses in it.
         match self.spine_for(primary_edition, order_tradition) {
-            Some(index) => {
-                Self::resolve_reference_from_spine(index, primary_edition, order_tradition, reference)
-            }
+            Some(index) => Self::resolve_reference_from_spine(
+                index,
+                primary_edition,
+                order_tradition,
+                reference,
+            ),
             None => Ok(Vec::new()),
         }
     }
@@ -819,17 +845,32 @@ impl TextService {
     ) -> Result<Option<(VerseReference, VerseReference)>, AppError> {
         let order_tradition = self.order_tradition_for(edition).await?;
         let verses = match scheme.filter(|scheme| *scheme != edition) {
-            None => self.resolve_reference(edition, &order_tradition, reference).await?,
+            None => {
+                self.resolve_reference(edition, &order_tradition, reference)
+                    .await?
+            }
             Some(scheme) => {
                 let scheme_tradition = self.order_tradition_for(scheme).await?;
-                let named = self.resolve_reference(scheme, &scheme_tradition, reference).await?;
-                let slugs = unique_slugs(named.iter().flat_map(|verse| verse.text_unit_slugs.iter().cloned()));
-                self.fetch_ordered_verses_for_slug_overlap(&[edition.to_string()], &order_tradition, &slugs)
-                    .await?
+                let named = self
+                    .resolve_reference(scheme, &scheme_tradition, reference)
+                    .await?;
+                let slugs = unique_slugs(
+                    named
+                        .iter()
+                        .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
+                );
+                self.fetch_ordered_verses_for_slug_overlap(
+                    &[edition.to_string()],
+                    &order_tradition,
+                    &slugs,
+                )
+                .await?
             }
         };
         Ok(match (verses.first(), verses.last()) {
-            (Some(first), Some(last)) => Some((first.verse_reference.clone(), last.verse_reference.clone())),
+            (Some(first), Some(last)) => {
+                Some((first.verse_reference.clone(), last.verse_reference.clone()))
+            }
             _ => None,
         })
     }
@@ -858,9 +899,18 @@ impl TextService {
             }
         }
         verses.sort_by(|a, b| {
-            (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
-                &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
+            (
+                a.corpus_rank,
+                a.order_in_tradition,
+                &a.textual_edition_slug,
+                a.verse_id,
             )
+                .cmp(&(
+                    b.corpus_rank,
+                    b.order_in_tradition,
+                    &b.textual_edition_slug,
+                    b.verse_id,
+                ))
         });
         Ok(verses)
     }
@@ -889,24 +939,36 @@ impl TextService {
             ) else {
                 continue;
             };
-            verses.extend(index.slice(edition, order_tradition, lo, hi).into_iter().map(
-                |verse| OrderedVerse {
-                    textual_edition_slug: edition.clone(),
-                    order_tradition_slug: order_tradition.to_string(),
-                    verse_id: verse.verse_id,
-                    verse_reference: verse.verse_reference,
-                    text_unit_slugs: verse.text_unit_slugs,
-                    corpus_rank: verse.corpus_rank,
-                    order_in_tradition: verse.order_in_tradition,
-                },
-            ));
+            verses.extend(
+                index
+                    .slice(edition, order_tradition, lo, hi)
+                    .into_iter()
+                    .map(|verse| OrderedVerse {
+                        textual_edition_slug: edition.clone(),
+                        order_tradition_slug: order_tradition.to_string(),
+                        verse_id: verse.verse_id,
+                        verse_reference: verse.verse_reference,
+                        text_unit_slugs: verse.text_unit_slugs,
+                        corpus_rank: verse.corpus_rank,
+                        order_in_tradition: verse.order_in_tradition,
+                    }),
+            );
         }
         // Slot order, then edition and verse, so downstream grouping sees a
         // stable order.
         verses.sort_by(|a, b| {
-            (a.corpus_rank, a.order_in_tradition, &a.textual_edition_slug, a.verse_id).cmp(
-                &(b.corpus_rank, b.order_in_tradition, &b.textual_edition_slug, b.verse_id),
+            (
+                a.corpus_rank,
+                a.order_in_tradition,
+                &a.textual_edition_slug,
+                a.verse_id,
             )
+                .cmp(&(
+                    b.corpus_rank,
+                    b.order_in_tradition,
+                    &b.textual_edition_slug,
+                    b.verse_id,
+                ))
         });
         Ok(dedupe_verses_by_tradition(verses, order_tradition))
     }
@@ -1071,14 +1133,11 @@ impl TextService {
                     .unwrap_or_else(|| reference.book().primary_reference_token().to_string());
 
                 let prev = index.checked_sub(1).map(|prev_index| {
-                    format_reference(
-                        &[token.clone(), sections[prev_index].clone()],
-                        delimiters,
-                    )
+                    format_reference(&[token.clone(), sections[prev_index].clone()], delimiters)
                 });
-                let next = sections.get(index + 1).map(|section| {
-                    format_reference(&[token.clone(), section.clone()], delimiters)
-                });
+                let next = sections
+                    .get(index + 1)
+                    .map(|section| format_reference(&[token.clone(), section.clone()], delimiters));
 
                 Ok(NavigationInfo { prev, next })
             }
@@ -1507,7 +1566,11 @@ fn index_text_units(
 /// light, less those its displayed hits light already. A Hebrew search with
 /// the BHSA shown and the scrolls hidden adds nothing; with only the NET
 /// shown, it adds the BHSA words the NET renders.
-fn hidden_hit_coordinates(artifacts: &Artifacts, editions: &[String], hot_token_keys: &[String]) -> Vec<String> {
+fn hidden_hit_coordinates(
+    artifacts: &Artifacts,
+    editions: &[String],
+    hot_token_keys: &[String],
+) -> Vec<String> {
     let mut shown: HashSet<String> = HashSet::new();
     let mut hidden: BTreeSet<String> = BTreeSet::new();
     for key in hot_token_keys {
@@ -1666,7 +1729,10 @@ fn mark_html_words(
 /// served as markup, and words without morphology, are left as they are.
 pub fn annotate_lexemes(artifacts: &Artifacts, rows: &mut [Vec<EditionContent>]) {
     let docs = &artifacts.docs;
-    let (Some(fi_key), Some(fi_pos)) = (docs.feature_index("lexeme_normalized"), docs.feature_index("part_of_speech")) else {
+    let (Some(fi_key), Some(fi_pos)) = (
+        docs.feature_index("lexeme_normalized"),
+        docs.feature_index("part_of_speech"),
+    ) else {
         return;
     };
     let rarity = artifacts.rarity();
@@ -1708,9 +1774,15 @@ pub fn annotate_lexemes(artifacts: &Artifacts, rows: &mut [Vec<EditionContent>])
             if let Some(pos) = pos {
                 obj.insert("pos".into(), serde_json::Value::String(pos.to_string()));
             }
-            if let (Some(key), true) = (key, pos.is_some_and(|p| crate::artifacts::rarity::CONTENT_POS.contains(&p))) {
+            if let (Some(key), true) = (
+                key,
+                pos.is_some_and(|p| crate::artifacts::rarity::CONTENT_POS.contains(&p)),
+            ) {
                 if let Some(bits) = rarity.bits(vid) {
-                    obj.insert("ic".into(), serde_json::json!((f64::from(bits) * 10.0).round() / 10.0));
+                    obj.insert(
+                        "ic".into(),
+                        serde_json::json!((f64::from(bits) * 10.0).round() / 10.0),
+                    );
                 }
                 let bases = kin.of(key);
                 if !bases.is_empty() {
@@ -1852,7 +1924,11 @@ mod tests {
         }];
         inject_temp_markers(
             &mut content,
-            &["bible.bsb:2".into(), "bible.bsb:3".into(), "bible.net:4".into()],
+            &[
+                "bible.bsb:2".into(),
+                "bible.bsb:3".into(),
+                "bible.net:4".into(),
+            ],
             &["bible.bsb:1".into()],
         );
         assert_eq!(
@@ -1862,7 +1938,12 @@ mod tests {
             )
         );
         // Nothing to mark leaves the markup as it was.
-        let untouched = mark_html_words(r#"<span data-w="5">x</span>"#, "bible.bsb", &HashSet::new(), &HashSet::new());
+        let untouched = mark_html_words(
+            r#"<span data-w="5">x</span>"#,
+            "bible.bsb",
+            &HashSet::new(),
+            &HashSet::new(),
+        );
         assert!(untouched.is_none());
     }
 
@@ -1921,15 +2002,31 @@ mod tests {
             ordered_verse("bible.brenton", 24129, &["WIS", "19", "21"], 2, 1024),
             last.clone(),
             ordered_verse("bible.rahlfs_lxx", 24263, &["WIS", "19", "22"], 2, 1025),
-            ordered_verse("bible.rahlfs_lxx", 24264, &["SIR", "prologue", "1"], 2, 1026),
-            ordered_verse("bible.rahlfs_lxx", 24299, &["SIR", "prologue", "36"], 2, 1061),
+            ordered_verse(
+                "bible.rahlfs_lxx",
+                24264,
+                &["SIR", "prologue", "1"],
+                2,
+                1026,
+            ),
+            ordered_verse(
+                "bible.rahlfs_lxx",
+                24299,
+                &["SIR", "prologue", "36"],
+                2,
+                1061,
+            ),
         ];
 
         trim_beyond_passage_tail(&mut display, last.slot(), &last);
 
         assert_eq!(
             verse_refs(&display),
-            refs(&[&["WIS", "19", "21"], &["WIS", "19", "22"], &["WIS", "19", "22"]])
+            refs(&[
+                &["WIS", "19", "21"],
+                &["WIS", "19", "22"],
+                &["WIS", "19", "22"]
+            ])
         );
     }
 
@@ -1954,8 +2051,20 @@ mod tests {
         let mut display = vec![
             last.clone(),
             ordered_verse("bible.rahlfs_lxx", 15000, &["EST", "10", "3"], 0, 13000),
-            ordered_verse("bible.rahlfs_lxx", 15001, &["EST", "10", "3", "a"], 0, 13001),
-            ordered_verse("bible.rahlfs_lxx", 15002, &["EST", "10", "3", "b"], 0, 13002),
+            ordered_verse(
+                "bible.rahlfs_lxx",
+                15001,
+                &["EST", "10", "3", "a"],
+                0,
+                13001,
+            ),
+            ordered_verse(
+                "bible.rahlfs_lxx",
+                15002,
+                &["EST", "10", "3", "b"],
+                0,
+                13002,
+            ),
             ordered_verse("bible.rahlfs_lxx", 15013, &["JOB", "1", "1"], 0, 13013),
         ];
         trim_beyond_passage_tail(&mut display, last.slot(), &last);
@@ -1997,7 +2106,10 @@ mod tests {
 
         assert_eq!(rows.len(), 4);
         assert_eq!(verse_refs(&rows[0]), refs(&[&["1KI", "2", "45"]]));
-        assert_eq!(verse_refs(&rows[1]), refs(&[&["1KI", "2", "46"], &["1KI", "2", "46"]]));
+        assert_eq!(
+            verse_refs(&rows[1]),
+            refs(&[&["1KI", "2", "46"], &["1KI", "2", "46"]])
+        );
         assert_eq!(verse_refs(&rows[2]), refs(&[&["1KI", "2", "46", "a"]]));
         assert_eq!(verse_refs(&rows[3]), refs(&[&["1KI", "2", "46", "l"]]));
     }
@@ -2046,7 +2158,11 @@ mod tests {
             verse.text_unit_slugs = vec![format!("org.lev.4.{v}")];
             verse
         };
-        let driver_verses = vec![scroll(1, "24", 24), scroll(2, "25", 25), scroll(3, "26", 26)];
+        let driver_verses = vec![
+            scroll(1, "24", 24),
+            scroll(2, "25", 25),
+            scroll(3, "26", 26),
+        ];
         let display_verses = vec![
             bhsa(10, "23", 23),
             bhsa(11, "24", 24),
@@ -2064,7 +2180,11 @@ mod tests {
         let rows = partition_display_verses_by_driver_groups(&groups, &display_verses);
         let editions_per_row: Vec<Vec<&str>> = rows
             .iter()
-            .map(|row| row.iter().map(|v| v.textual_edition_slug.as_str()).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|v| v.textual_edition_slug.as_str())
+                    .collect()
+            })
             .collect();
         assert_eq!(
             editions_per_row,
@@ -2423,11 +2543,21 @@ mod tests {
         // verse_id across editions put `prologue` between 6 and 7.
         let mut rows = Vec::new();
         for (index, label) in ["1", "2", "3", "4", "5", "6", "7", "8"].iter().enumerate() {
-            rows.push(chapter_row("bible.brenton", "SIR", label, 24131 + index as u32 * 20));
+            rows.push(chapter_row(
+                "bible.brenton",
+                "SIR",
+                label,
+                24131 + index as u32 * 20,
+            ));
         }
         rows.push(chapter_row("bible.rahlfs_lxx", "SIR", "prologue", 24264));
         for (index, label) in ["1", "2", "3", "4", "5", "6", "7", "8"].iter().enumerate() {
-            rows.push(chapter_row("bible.rahlfs_lxx", "SIR", label, 24300 + index as u32 * 20));
+            rows.push(chapter_row(
+                "bible.rahlfs_lxx",
+                "SIR",
+                label,
+                24300 + index as u32 * 20,
+            ));
         }
 
         let books = build_books_from_chapter_rows(rows);
@@ -2451,7 +2581,10 @@ mod tests {
 
         // Labels the base already has keep the base's order.
         let mut base: Vec<String> = ["36", "37", "38"].iter().map(|s| s.to_string()).collect();
-        let other: Vec<String> = ["38", "36", "37", "39"].iter().map(|s| s.to_string()).collect();
+        let other: Vec<String> = ["38", "36", "37", "39"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         merge_chapter_order(&mut base, &other);
         assert_eq!(base, vec!["36", "37", "38", "39"]);
     }
@@ -2469,19 +2602,25 @@ mod tests {
     }
 }
 
-
 /// The chapter tree of one book from its references in reading order. A
 /// reference's chapter path is every token between the book and the unit
 /// (`["Ant","1","1","4"]` -> 1 > 1; `["SIR","prologue","3"]` -> prologue); a
 /// chapter-level row such as a Psalm's superscription (`["PSA","3"]`) counts
 /// toward its chapter. Nodes keep first-seen order, which is reading order.
-pub fn structure_nodes(book: &str, references: impl Iterator<Item = Vec<String>>) -> Vec<StructureNode> {
+pub fn structure_nodes(
+    book: &str,
+    references: impl Iterator<Item = Vec<String>>,
+) -> Vec<StructureNode> {
     let mut roots: Vec<StructureNode> = Vec::new();
     for reference in references {
         if reference.first().map(String::as_str) != Some(book) || reference.len() < 2 {
             continue;
         }
-        let path = if reference.len() == 2 { &reference[1..2] } else { &reference[1..reference.len() - 1] };
+        let path = if reference.len() == 2 {
+            &reference[1..2]
+        } else {
+            &reference[1..reference.len() - 1]
+        };
         let mut level = &mut roots;
         for (depth, token) in path.iter().enumerate() {
             let index = match level.iter().position(|node| node.id == *token) {
@@ -2508,12 +2647,22 @@ mod structure_tests {
     use super::structure_nodes;
 
     fn refs<'a>(rows: &'a [&'a str]) -> impl Iterator<Item = Vec<String>> + 'a {
-        rows.iter().map(|r| r.split('|').map(str::to_string).collect())
+        rows.iter()
+            .map(|r| r.split('|').map(str::to_string).collect())
     }
 
     #[test]
     fn two_level_scheme_nests_chapters_under_books() {
-        let nodes = structure_nodes("Ant", refs(&["Ant|1|pr|1", "Ant|1|pr|2", "Ant|1|1|1", "Ant|2|1|1", "JW|1|1|1"]));
+        let nodes = structure_nodes(
+            "Ant",
+            refs(&[
+                "Ant|1|pr|1",
+                "Ant|1|pr|2",
+                "Ant|1|1|1",
+                "Ant|2|1|1",
+                "JW|1|1|1",
+            ]),
+        );
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].reference, "Ant 1");
         assert_eq!(nodes[0].units, 3);
@@ -2526,8 +2675,14 @@ mod structure_tests {
 
     #[test]
     fn chapter_level_rows_and_named_chapters_count_toward_their_chapter() {
-        let nodes = structure_nodes("SIR", refs(&["SIR|prologue|1", "SIR|prologue|2", "SIR|1|1"]));
-        assert_eq!(nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["prologue", "1"]);
+        let nodes = structure_nodes(
+            "SIR",
+            refs(&["SIR|prologue|1", "SIR|prologue|2", "SIR|1|1"]),
+        );
+        assert_eq!(
+            nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["prologue", "1"]
+        );
         let psalms = structure_nodes("PSA", refs(&["PSA|3", "PSA|3|1", "PSA|3|2", "PSA|4|1"]));
         assert_eq!(psalms[0].units, 3);
         assert_eq!(psalms[0].reference, "PSA 3");
@@ -2544,8 +2699,12 @@ mod lexeme_annotation_tests {
     fn artifacts() -> Option<Artifacts> {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
-        dir.join("MANIFEST.json").exists().then(|| Artifacts::open(&dir).expect("artifacts open"))
+            .unwrap_or_else(|_| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts")
+            });
+        dir.join("MANIFEST.json")
+            .exists()
+            .then(|| Artifacts::open(&dir).expect("artifacts open"))
     }
 
     fn unit(edition: &str, json: Option<&str>, html: Option<&str>) -> EditionContent {
@@ -2568,20 +2727,33 @@ mod lexeme_annotation_tests {
         let mut rows = vec![vec![
             unit(
                 "bible.bhsa",
-                Some(r#"[{"t":"w","txt":"מֵ","id":297816},{"t":"w","txt":"עָפָ֣ר","id":297817,"tr":" "},{"t":"note","txt":"a","id":4}]"#),
+                Some(
+                    r#"[{"t":"w","txt":"מֵ","id":297816},{"t":"w","txt":"עָפָ֣ר","id":297817,"tr":" "},{"t":"note","txt":"a","id":4}]"#,
+                ),
                 None,
             ),
             unit("bible.net", None, Some(r#"<span data-w="1">dust</span>"#)),
         ]];
         annotate_lexemes(&artifacts, &mut rows);
-        let tokens: serde_json::Value = serde_json::from_str(rows[0][0].content_json.as_ref().unwrap().get()).unwrap();
+        let tokens: serde_json::Value =
+            serde_json::from_str(rows[0][0].content_json.as_ref().unwrap().get()).unwrap();
         assert_eq!(tokens[1]["lx"], "עָפָר");
         assert_eq!(tokens[1]["pos"], "noun");
         assert_eq!(tokens[0]["pos"], "prep");
-        assert!(tokens[1]["ic"].as_f64().is_some_and(|bits| bits > 8.0), "dust is a rare-ish content word");
-        assert!(tokens[0].get("ic").is_none(), "a preposition carries no rarity");
+        assert!(
+            tokens[1]["ic"].as_f64().is_some_and(|bits| bits > 8.0),
+            "dust is a rare-ish content word"
+        );
+        assert!(
+            tokens[0].get("ic").is_none(),
+            "a preposition carries no rarity"
+        );
         assert!(tokens[2].get("lx").is_none(), "a note is not a word");
-        assert_eq!(rows[0][1].content_html.as_deref(), Some(r#"<span data-w="1">dust</span>"#), "markup is left alone");
+        assert_eq!(
+            rows[0][1].content_html.as_deref(),
+            Some(r#"<span data-w="1">dust</span>"#),
+            "markup is left alone"
+        );
     }
 }
 
@@ -2594,15 +2766,23 @@ mod family_tests {
     fn kin_skips_prepositions_strongs_reaches_for() {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
+            .unwrap_or_else(|_| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts")
+            });
         if !dir.join("MANIFEST.json").exists() {
             return;
         }
         let artifacts = Artifacts::open(&dir).expect("artifacts open");
         let fi_key = artifacts.docs.feature_index("lexeme_normalized").unwrap();
         let rarity = artifacts.rarity();
-        assert_eq!(family_bases(&artifacts, rarity, fi_key, "ταπεινωσις"), vec!["ταπεινοω", "ταπεινος"]);
+        assert_eq!(
+            family_bases(&artifacts, rarity, fi_key, "ταπεινωσις"),
+            vec!["ταπεινοω", "ταπεινος"]
+        );
         let bases = family_bases(&artifacts, rarity, fi_key, "υψοω");
-        assert!(bases.contains(&"υψος") && !bases.contains(&"υπερ"), "{bases:?}");
+        assert!(
+            bases.contains(&"υψος") && !bases.contains(&"υπερ"),
+            "{bases:?}"
+        );
     }
 }

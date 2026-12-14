@@ -22,7 +22,18 @@ use super::state::AppState;
 /// Words with many tied counts: the commonest of each language, verbs with
 /// many renderings, and a function word.
 const LEXEMES: &[&str] = &[
-    "καί", "αὐτός", "θεός", "λέγω", "ὁράω", "λόγος", "πίστις", "אֲשֶׁר", "יְהוָה", "אָמַר", "עָשָׂה", "דָּבָר",
+    "καί",
+    "αὐτός",
+    "θεός",
+    "λέγω",
+    "ὁράω",
+    "λόγος",
+    "πίστις",
+    "אֲשֶׁר",
+    "יְהוָה",
+    "אָמַר",
+    "עָשָׂה",
+    "דָּבָר",
 ];
 
 fn paths(lexeme: &str) -> Vec<String> {
@@ -39,7 +50,10 @@ fn differences(a: &Value, b: &Value, path: String, out: &mut Vec<String>) {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             for key in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
-                let (u, v) = (x.get(key).unwrap_or(&Value::Null), y.get(key).unwrap_or(&Value::Null));
+                let (u, v) = (
+                    x.get(key).unwrap_or(&Value::Null),
+                    y.get(key).unwrap_or(&Value::Null),
+                );
                 differences(u, v, format!("{path}.{key}"), out);
             }
         }
@@ -64,7 +78,10 @@ async fn profiles(app: &Router, requests: &[String]) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(debug_assertions, ignore = "opens the artifacts twice, minutes unoptimized; run with --release")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "opens the artifacts twice, minutes unoptimized; run with --release"
+)]
 async fn a_profile_answers_the_same_every_time() {
     let Some(dir) = artifact_dir() else { return };
     let requests: Vec<String> = LEXEMES.iter().flat_map(|l| paths(l)).collect();
@@ -84,7 +101,11 @@ async fn a_profile_answers_the_same_every_time() {
             let mut out = Vec::new();
             differences(&a[i], other, String::new(), &mut out);
             if !out.is_empty() {
-                report.push(format!("{uri} vs {label}: {} differences, e.g.\n    {}", out.len(), out[..out.len().min(4)].join("\n    ")));
+                report.push(format!(
+                    "{uri} vs {label}: {} differences, e.g.\n    {}",
+                    out.len(),
+                    out[..out.len().min(4)].join("\n    ")
+                ));
             }
         }
     }

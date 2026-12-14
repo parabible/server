@@ -42,10 +42,12 @@ impl LemmaTable {
                 )))
             }
         };
-        let mut by_language: HashMap<String, HashMap<String, Vec<(char, String)>>> = HashMap::default();
+        let mut by_language: HashMap<String, HashMap<String, Vec<(char, String)>>> =
+            HashMap::default();
         for line in text.lines() {
             let mut cols = line.split('\t');
-            let (Some(language), Some(form), Some(pos), Some(lemma)) = (cols.next(), cols.next(), cols.next(), cols.next())
+            let (Some(language), Some(form), Some(pos), Some(lemma)) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
             else {
                 continue;
             };
@@ -79,10 +81,20 @@ impl LemmaTable {
 
     /// The lemma of a form, trying `preferred` first and then the other
     /// parts of speech in the order given.
-    pub fn lemma_preferring(&self, language: &str, form: &str, preferred: Option<char>, order: &[char]) -> Option<&str> {
+    pub fn lemma_preferring(
+        &self,
+        language: &str,
+        form: &str,
+        preferred: Option<char>,
+        order: &[char],
+    ) -> Option<&str> {
         preferred
             .and_then(|pos| self.lemma(language, form, pos))
-            .or_else(|| order.iter().find_map(|pos| self.lemma(language, form, *pos)))
+            .or_else(|| {
+                order
+                    .iter()
+                    .find_map(|pos| self.lemma(language, form, *pos))
+            })
     }
 
     /// Whether the language's table marks the form as an auxiliary or
@@ -101,7 +113,11 @@ impl LemmaTable {
             .get(language)
             .and_then(|forms| forms.get(form))
             .is_some_and(|entries| {
-                let lexical: Vec<char> = entries.iter().map(|(pos, _)| *pos).filter(|pos| *pos != 'x').collect();
+                let lexical: Vec<char> = entries
+                    .iter()
+                    .map(|(pos, _)| *pos)
+                    .filter(|pos| *pos != 'x')
+                    .collect();
                 !lexical.is_empty() && lexical.iter().all(|pos| *pos == 'r')
             })
     }
@@ -112,7 +128,12 @@ impl LemmaTable {
             .by_language
             .get(language)
             .and_then(|forms| forms.get(form))
-            .map(|v| v.iter().filter(|(pos, _)| *pos != 'x').map(|(_, lemma)| lemma.as_str()).collect())
+            .map(|v| {
+                v.iter()
+                    .filter(|(pos, _)| *pos != 'x')
+                    .map(|(_, lemma)| lemma.as_str())
+                    .collect()
+            })
             .unwrap_or_default();
         out.sort_unstable();
         out.dedup();

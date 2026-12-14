@@ -24,7 +24,19 @@ pub fn trim_punctuation(surface: &str) -> &str {
         c.is_ascii_punctuation()
             || matches!(
                 c,
-                '\u{00B7}' | '\u{0387}' | '—' | '–' | '“' | '”' | '‘' | '’' | '«' | '»' | '׃' | '־' | '׀'
+                '\u{00B7}'
+                    | '\u{0387}'
+                    | '—'
+                    | '–'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '«'
+                    | '»'
+                    | '׃'
+                    | '־'
+                    | '׀'
             )
     })
 }
@@ -80,7 +92,11 @@ impl SurfaceTable {
                 })
             })
             .collect();
-        Self { folded_of, folded, ids }
+        Self {
+            folded_of,
+            folded,
+            ids,
+        }
     }
 
     /// Distinct folded forms.
@@ -102,7 +118,9 @@ impl SurfaceTable {
 
     /// The folded id of a token's surface.
     pub fn token_folded_id(&self, docs: &DocsIndex, token: u32) -> Option<u32> {
-        self.folded_of.get(docs.token_surface_id(token)? as usize).copied()
+        self.folded_of
+            .get(docs.token_surface_id(token)? as usize)
+            .copied()
     }
 
     /// The folded form with this id.
@@ -111,7 +129,12 @@ impl SurfaceTable {
     }
 
     /// The tokens spelt as `folded`, among `within` (every token when `None`).
-    pub fn tokens_with(&self, docs: &DocsIndex, folded: u32, within: Option<&RoaringBitmap>) -> RoaringBitmap {
+    pub fn tokens_with(
+        &self,
+        docs: &DocsIndex,
+        folded: u32,
+        within: Option<&RoaringBitmap>,
+    ) -> RoaringBitmap {
         let spelt_so = |token: u32| {
             docs.token_surface_id(token)
                 .and_then(|surface| self.folded_of.get(surface as usize))
@@ -143,7 +166,8 @@ mod tests {
 
     #[test]
     fn a_table_answers_by_folded_form() {
-        let table = SurfaceTable::build(&["".into(), "Said,".into(), "said".into(), "Light".into()]);
+        let table =
+            SurfaceTable::build(&["".into(), "Said,".into(), "said".into(), "Light".into()]);
         assert_eq!(table.len(), 3);
         assert_eq!(table.folded_id("SAID"), table.folded_id("said,"));
         assert_ne!(table.folded_id("said"), table.folded_id("light"));

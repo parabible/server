@@ -31,7 +31,12 @@ static FALLBACK: &[u8] = include_bytes!("../../preview/assets/og-card.png");
 static VALUE_LABELS: &str = include_str!("../../preview/assets/value-labels.json");
 
 /// The texts a card shows when a link names none: the reader's own defaults.
-const DEFAULT_EDITIONS: [&str; 4] = ["bible.bhsa", "bible.rahlfs_lxx", "bible.sblgnt", "bible.net"];
+const DEFAULT_EDITIONS: [&str; 4] = [
+    "bible.bhsa",
+    "bible.rahlfs_lxx",
+    "bible.sblgnt",
+    "bible.net",
+];
 /// Columns at most: more would not be legible in a preview.
 const MAX_COLUMNS: usize = 3;
 /// Results shown on a search's card.
@@ -55,7 +60,10 @@ pub struct PreviewParams {
     other: HashMap<String, String>,
 }
 
-pub async fn preview(State(state): State<Arc<AppState>>, Query(params): Query<PreviewParams>) -> Response {
+pub async fn preview(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<PreviewParams>,
+) -> Response {
     respond(state, params).await
 }
 
@@ -97,7 +105,21 @@ fn compact_params(spec: &str) -> Option<PreviewParams> {
             "s" => params.scope = serde_json::from_value(serde_json::Value::String(value)).ok(),
             "r" => params.range = Some(value),
             "x" => params.texts = Some(value),
-            "e" => params.editions = Some(value.split(',').map(|e| if e.contains('.') { e.to_string() } else { format!("bible.{e}") }).collect::<Vec<_>>().join(",")),
+            "e" => {
+                params.editions = Some(
+                    value
+                        .split(',')
+                        .map(|e| {
+                            if e.contains('.') {
+                                e.to_string()
+                            } else {
+                                format!("bible.{e}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                )
+            }
             "a" => params.at = Some(value),
             "h" => params.hit = Some(value),
             _ => {
@@ -116,7 +138,9 @@ fn compact_params(spec: &str) -> Option<PreviewParams> {
                     ("u", name) if !name.is_empty() => format!("t.{n}.unaligned.{name}"),
                     _ => continue,
                 };
-                params.other.insert(key, if side == "!" { "true".into() } else { value });
+                params
+                    .other
+                    .insert(key, if side == "!" { "true".into() } else { value });
             }
         }
     }
@@ -154,7 +178,10 @@ fn base64url(s: &str) -> Option<Vec<u8>> {
 
 fn png_response(body: Vec<u8>, max_age: u32) -> Response {
     (
-        [(header::CONTENT_TYPE, "image/png".to_string()), (header::CACHE_CONTROL, format!("public, max-age={max_age}"))],
+        [
+            (header::CONTENT_TYPE, "image/png".to_string()),
+            (header::CACHE_CONTROL, format!("public, max-age={max_age}")),
+        ],
         body,
     )
         .into_response()
@@ -164,7 +191,9 @@ async fn respond(state: Arc<AppState>, params: PreviewParams) -> Response {
     let job_state = Arc::clone(&state);
     let png = state
         .compute
-        .run(Cost::Heavy, move || async move { Ok(draw(&job_state, params).await) })
+        .run(Cost::Heavy, move || async move {
+            Ok(draw(&job_state, params).await)
+        })
         .await;
     // A card stays good as long as the data does; the fixed one is not worth keeping long in its place.
     // A busy server says so rather than handing an unfurler the fixed card to keep.
@@ -206,15 +235,24 @@ async fn card(state: &Arc<AppState>, params: PreviewParams) -> Result<Option<Car
     if shown.is_empty() {
         shown = DEFAULT_EDITIONS.iter().map(|s| s.to_string()).collect();
     }
-    let terms: HashMap<String, String> = params.other.iter().filter(|(k, _)| k.starts_with("t.")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let terms: HashMap<String, String> = params
+        .other
+        .iter()
+        .filter(|(k, _)| k.starts_with("t."))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     if !terms.is_empty() {
         search_card(state, &params, terms, shown, &catalogue).await
     } else if let Some(reference) = params.reference.as_deref() {
         // A passage is in its corpus's own numbering unless the link names another.
-        let scheme = params
-            .scheme
-            .clone()
-            .or_else(|| reference.split_whitespace().next().and_then(lookup_book_by_reference_token).and_then(|b| link_numbering(b.id)).map(String::from));
+        let scheme = params.scheme.clone().or_else(|| {
+            reference
+                .split_whitespace()
+                .next()
+                .and_then(lookup_book_by_reference_token)
+                .and_then(|b| link_numbering(b.id))
+                .map(String::from)
+        });
         text_card(state, reference, scheme.as_deref(), shown, &catalogue).await
     } else {
         Ok(None)
@@ -229,8 +267,16 @@ async fn search_card(
     catalogue: &HashMap<String, Edition>,
 ) -> Result<Option<Card>, AppError> {
     let scope = params.scope.unwrap_or_default();
-    let at = params.at.as_deref().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1).max(1);
-    let searched = params.search_editions.clone().unwrap_or_else(|| search_editions(params.texts.as_deref()));
+    let at = params
+        .at
+        .as_deref()
+        .and_then(|a| a.parse::<u32>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let searched = params
+        .search_editions
+        .clone()
+        .unwrap_or_else(|| search_editions(params.texts.as_deref()));
     let ask = |range: Option<String>, page: u32, page_size: u32| search::SearchParams {
         editions: shown.join(","),
         search_editions: Some(searched.clone()),
@@ -241,7 +287,11 @@ async fn search_card(
         other: terms.clone(),
     };
     // The card is already a compute job: call the search itself, not its handler, which would queue for another.
-    let found = search::run_search(state.clone(), ask(params.range.clone(), (at - 1) / RESULTS, RESULTS)).await?;
+    let found = search::run_search(
+        state.clone(),
+        ask(params.range.clone(), (at - 1) / RESULTS, RESULTS),
+    )
+    .await?;
     let total = found.total_results;
     // A link to one result shows that one: the search again, over its passage only.
     let hit = params.hit.as_deref().and_then(hit_reference);
@@ -260,7 +310,10 @@ async fn search_card(
     if columns.is_empty() {
         return Ok(None);
     }
-    let mut heading: Vec<Piece> = describe_terms(&terms).into_iter().map(Piece::Chip).collect();
+    let mut heading: Vec<Piece> = describe_terms(&terms)
+        .into_iter()
+        .map(Piece::Chip)
+        .collect();
     heading.push(Piece::Text(format!(
         "{} {} in {}",
         thousands(total),
@@ -269,7 +322,10 @@ async fn search_card(
     )));
     Ok(Some(Card {
         heading,
-        rows: rows.iter().map(|r| row_of(r, &columns, &prefixes(catalogue))).collect(),
+        rows: rows
+            .iter()
+            .map(|r| row_of(r, &columns, &prefixes(catalogue)))
+            .collect(),
         columns: columns.into_iter().map(|(_, c)| c).collect(),
     }))
 }
@@ -283,10 +339,19 @@ async fn text_card(
 ) -> Result<Option<Card>, AppError> {
     let response = text::run_text(
         state.clone(),
-        text::TextParams { reference: reference.to_string(), editions: shown.join(","), scheme: scheme.map(String::from), include: None },
+        text::TextParams {
+            reference: reference.to_string(),
+            editions: shown.join(","),
+            scheme: scheme.map(String::from),
+            include: None,
+        },
     )
     .await?;
-    let units: Vec<&Vec<EditionContent>> = response.rows.iter().filter(|r| r.iter().any(|u| u.content_type != "heading")).collect();
+    let units: Vec<&Vec<EditionContent>> = response
+        .rows
+        .iter()
+        .filter(|r| r.iter().any(|u| u.content_type != "heading"))
+        .collect();
     if units.is_empty() {
         return Ok(None);
     }
@@ -294,15 +359,33 @@ async fn text_card(
     if columns.is_empty() {
         return Ok(None);
     }
-    let book = reference.split_whitespace().next().and_then(lookup_book_by_reference_token);
+    let book = reference
+        .split_whitespace()
+        .next()
+        .and_then(lookup_book_by_reference_token);
     let mut label = match &book {
-        Some(b) => format!("{} {}", b.display_name, reference.split_whitespace().skip(1).collect::<Vec<_>>().join(" ").replace('-', "\u{2013}")),
+        Some(b) => format!(
+            "{} {}",
+            b.display_name,
+            reference
+                .split_whitespace()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('-', "\u{2013}")
+        ),
         None => reference.to_string(),
     };
     // A place written in another numbering than its corpus's own says so: LXX Psalm 50 is not the English Psalm 50.
     if let (Some(scheme), Some(b)) = (scheme, &book) {
         if Some(scheme) != link_numbering(b.id) {
-            label.push_str(&format!(" ({} numbering)", catalogue.get(scheme).map(|e| e.shortname.as_str()).unwrap_or(scheme)));
+            label.push_str(&format!(
+                " ({} numbering)",
+                catalogue
+                    .get(scheme)
+                    .map(|e| e.shortname.as_str())
+                    .unwrap_or(scheme)
+            ));
         }
     }
     let several = units.len() > 1;
@@ -337,11 +420,21 @@ fn link_numbering(book_id: u32) -> Option<&'static str> {
 
 /// Each word-level text's coordinate prefix ("h" for the BHSA): how other texts name its words.
 fn prefixes(catalogue: &HashMap<String, Edition>) -> HashMap<String, String> {
-    catalogue.iter().filter_map(|(slug, e)| Some((slug.clone(), e.coordinate_prefix.clone()?))).collect()
+    catalogue
+        .iter()
+        .filter_map(|(slug, e)| Some((slug.clone(), e.coordinate_prefix.clone()?)))
+        .collect()
 }
 
 /// The main text of each corpus, as the clients' mainTexts: what `texts=main` searches.
-const MAIN_TEXTS: [&str; 6] = ["bible.bhsa", "bible.rahlfs_lxx", "bible.sblgnt", "af.grc", "philo.grc", "josephus.grc"];
+const MAIN_TEXTS: [&str; 6] = [
+    "bible.bhsa",
+    "bible.rahlfs_lxx",
+    "bible.sblgnt",
+    "af.grc",
+    "philo.grc",
+    "josephus.grc",
+];
 
 /// The API's `searchEditions` for a link's `texts`: `all`, or the texts named, the main ones among them.
 fn search_editions(texts: Option<&str>) -> String {
@@ -349,8 +442,16 @@ fn search_editions(texts: Option<&str>) -> String {
     if texts == "all" {
         return "all".into();
     }
-    let tokens: Vec<&str> = texts.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-    let mut list: Vec<&str> = if tokens.is_empty() || tokens.contains(&"main") { MAIN_TEXTS.to_vec() } else { vec![] };
+    let tokens: Vec<&str> = texts
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut list: Vec<&str> = if tokens.is_empty() || tokens.contains(&"main") {
+        MAIN_TEXTS.to_vec()
+    } else {
+        vec![]
+    };
     for t in tokens.into_iter().filter(|t| *t != "main") {
         if !list.contains(&t) {
             list.push(t);
@@ -362,7 +463,10 @@ fn search_editions(texts: Option<&str>) -> String {
 
 /// "JHN/3/16" (or "JHN 3:16") as the API's passage range "JHN 3:16".
 fn hit_reference(hit: &str) -> Option<String> {
-    let parts: Vec<&str> = hit.split(['/', ' ', ':']).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = hit
+        .split(['/', ' ', ':'])
+        .filter(|s| !s.is_empty())
+        .collect();
     match parts.as_slice() {
         [book, chapter, verse] => Some(format!("{book} {chapter}:{verse}")),
         _ => None,
@@ -370,10 +474,19 @@ fn hit_reference(hit: &str) -> Option<String> {
 }
 
 /// The texts to show, in the order asked: those with words in what is shown, three at most.
-fn columns_for(shown: &[String], rows: &[&Vec<EditionContent>], catalogue: &HashMap<String, Edition>) -> Vec<(String, Column)> {
+fn columns_for(
+    shown: &[String],
+    rows: &[&Vec<EditionContent>],
+    catalogue: &HashMap<String, Edition>,
+) -> Vec<(String, Column)> {
     shown
         .iter()
-        .filter(|slug| rows.iter().any(|r| r.iter().any(|u| &u.edition == *slug && u.content_type != "heading")))
+        .filter(|slug| {
+            rows.iter().any(|r| {
+                r.iter()
+                    .any(|u| &u.edition == *slug && u.content_type != "heading")
+            })
+        })
         .filter_map(|slug| {
             let e = catalogue.get(slug)?;
             let script = match e.language.as_str() {
@@ -381,13 +494,24 @@ fn columns_for(shown: &[String], rows: &[&Vec<EditionContent>], catalogue: &Hash
                 "grc" => Script::Greek,
                 _ => Script::Latin,
             };
-            Some((slug.clone(), Column { label: e.shortname.clone(), rtl: e.reading_direction == "rtl", script }))
+            Some((
+                slug.clone(),
+                Column {
+                    label: e.shortname.clone(),
+                    rtl: e.reading_direction == "rtl",
+                    script,
+                },
+            ))
         })
         .take(MAX_COLUMNS)
         .collect()
 }
 
-fn row_of(row: &SearchResultRow, columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
+fn row_of(
+    row: &SearchResultRow,
+    columns: &[(String, Column)],
+    prefixes: &HashMap<String, String>,
+) -> Row {
     let mut out = cells_of(&row.editions, &row.hidden_hits, columns, prefixes);
     out.reference = Some(place_label(&row.display_ref));
     out
@@ -408,11 +532,21 @@ struct Token {
 /// alignment or markup names one of them is aligned to a hit. So a hit in the LXX lights the BHSA word it
 /// renders, and the NET words that render that. `hidden_hits` are the row's hits in texts not shown (the
 /// search row's own), so the NET's "meek" is lit for a hit in a hidden SBLGNT.
-fn cells_of(units: &[EditionContent], hidden_hits: &[String], columns: &[(String, Column)], prefixes: &HashMap<String, String>) -> Row {
+fn cells_of(
+    units: &[EditionContent],
+    hidden_hits: &[String],
+    columns: &[(String, Column)],
+    prefixes: &HashMap<String, String>,
+) -> Row {
     let prefix = |edition: &str| prefixes.get(edition).cloned().unwrap_or_default();
     let tokens: Vec<(&EditionContent, Vec<Token>)> = units
         .iter()
-        .filter_map(|u| Some((u, serde_json::from_str::<Vec<Token>>(u.content_json.as_ref()?.get()).ok()?)))
+        .filter_map(|u| {
+            Some((
+                u,
+                serde_json::from_str::<Vec<Token>>(u.content_json.as_ref()?.get()).ok()?,
+            ))
+        })
         .collect();
     let mut hits: HashSet<String> = hidden_hits.iter().cloned().collect();
     for (u, toks) in &tokens {
@@ -425,7 +559,9 @@ fn cells_of(units: &[EditionContent], hidden_hits: &[String], columns: &[(String
         }
     }
     for u in units.iter().filter(|u| u.content_json.is_none()) {
-        hits.extend(html_hot_coordinates(u.content_html.as_deref().unwrap_or("")));
+        hits.extend(html_hot_coordinates(
+            u.content_html.as_deref().unwrap_or(""),
+        ));
     }
     let cells = columns
         .iter()
@@ -434,13 +570,20 @@ fn cells_of(units: &[EditionContent], hidden_hits: &[String], columns: &[(String
                 .iter()
                 .filter(|u| &u.edition == slug && u.content_type != "heading")
                 .flat_map(|u| match &u.content_json {
-                    Some(raw) => json_words(serde_json::from_str::<Vec<Token>>(raw.get()).unwrap_or_default(), &prefix(&u.edition), &hits),
+                    Some(raw) => json_words(
+                        serde_json::from_str::<Vec<Token>>(raw.get()).unwrap_or_default(),
+                        &prefix(&u.edition),
+                        &hits,
+                    ),
                     None => html_words(u.content_html.as_deref().unwrap_or(""), &hits),
                 })
                 .collect()
         })
         .collect();
-    Row { reference: None, cells }
+    Row {
+        reference: None,
+        cells,
+    }
 }
 
 /// A word-level text's words: tokens joined until one is followed by a space (Hebrew prefixes run on). A word
@@ -450,11 +593,21 @@ fn json_words(tokens: Vec<Token>, prefix: &str, hits: &HashSet<String>) -> Vec<W
     let mut word = Word::default();
     for t in tokens {
         // Critical signs (⸀, ⸂ …) are not the words.
-        word.text.extend(t.txt.as_deref().unwrap_or_default().chars().filter(|c| !('\u{2E00}'..='\u{2E7F}').contains(c)));
+        word.text.extend(
+            t.txt
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !('\u{2E00}'..='\u{2E7F}').contains(c)),
+        );
         let hot = t.temp.as_deref() == Some("hot");
         word.hot |= hot;
-        let own = t.id.filter(|_| !prefix.is_empty()).map(|id| format!("{prefix}{id}"));
-        word.aligned |= !hot && (own.is_some_and(|c| hits.contains(&c)) || t.h.iter().flatten().any(|c| hits.contains(c)));
+        let own =
+            t.id.filter(|_| !prefix.is_empty())
+                .map(|id| format!("{prefix}{id}"));
+        word.aligned |= !hot
+            && (own.is_some_and(|c| hits.contains(&c))
+                || t.h.iter().flatten().any(|c| hits.contains(c)));
         let tr = t.tr.unwrap_or_default();
         word.text.push_str(tr.trim_end());
         if tr.chars().any(char::is_whitespace) && !word.text.is_empty() {
@@ -475,7 +628,12 @@ fn html_hot_coordinates(html: &str) -> Vec<String> {
         let end = rest[i..].find('>').map(|j| i + j + 1).unwrap_or(rest.len());
         let tag = &rest[i..end];
         if attribute(tag, "class").is_some_and(|c| c.split_whitespace().any(|c| c == "hot")) {
-            out.extend(attribute(tag, "data-h").unwrap_or_default().split_whitespace().map(String::from));
+            out.extend(
+                attribute(tag, "data-h")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(String::from),
+            );
         }
         rest = &rest[end..];
     }
@@ -499,17 +657,30 @@ fn html_words(html: &str, hits: &HashSet<String>) -> Vec<Word> {
                 skip += 1;
             } else if lower.starts_with("</sup") {
                 skip = skip.saturating_sub(1);
-            } else if lower.starts_with("<br") || lower.starts_with("</p") || lower.starts_with("</div") || lower.starts_with("</li") {
+            } else if lower.starts_with("<br")
+                || lower.starts_with("</p")
+                || lower.starts_with("</div")
+                || lower.starts_with("</li")
+            {
                 chars.push((' ', false, false));
             } else if lower.starts_with("<span") {
-                let hot = attribute(tag, "class").is_some_and(|c| c.split_whitespace().any(|c| c == "hot"));
-                lit = (hot, !hot && attribute(tag, "data-h").is_some_and(|h| h.split_whitespace().any(|c| hits.contains(c))));
+                let hot = attribute(tag, "class")
+                    .is_some_and(|c| c.split_whitespace().any(|c| c == "hot"));
+                lit = (
+                    hot,
+                    !hot && attribute(tag, "data-h")
+                        .is_some_and(|h| h.split_whitespace().any(|c| hits.contains(c))),
+                );
             } else if lower.starts_with("</span") {
                 lit = (false, false);
             }
             rest = &rest[end..];
         } else if c == '&' {
-            let end = rest.find(';').filter(|i| *i < 8).map(|i| i + 1).unwrap_or(1);
+            let end = rest
+                .find(';')
+                .filter(|i| *i < 8)
+                .map(|i| i + 1)
+                .unwrap_or(1);
             let decoded = match &rest[..end] {
                 "&amp;" => '&',
                 "&lt;" => '<',
@@ -557,7 +728,11 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 /// "John 3:16", "Psalms 51", from a display_ref.
 fn place_label(display_ref: &[String]) -> String {
-    let book = display_ref.first().and_then(|b| lookup_book_by_reference_token(b)).map(|b| b.display_name).unwrap_or_default();
+    let book = display_ref
+        .first()
+        .and_then(|b| lookup_book_by_reference_token(b))
+        .map(|b| b.display_name)
+        .unwrap_or_default();
     match display_ref {
         [_, chapter, verse, ..] => format!("{book} {chapter}:{verse}"),
         [_, chapter] => format!("{book} {chapter}"),
@@ -580,17 +755,32 @@ fn verse_label(units: &[EditionContent], columns: &[(String, Column)]) -> Option
 fn describe_terms(terms: &HashMap<String, String>) -> Vec<String> {
     static LABELS: OnceLock<HashMap<String, HashMap<String, String>>> = OnceLock::new();
     let labels = LABELS.get_or_init(|| serde_json::from_str(VALUE_LABELS).unwrap_or_default());
-    let lemma = |k: &str| matches!(k, "lexeme" | "lexeme_normalized" | "lexeme_base" | "consonantal_root");
+    let lemma = |k: &str| {
+        matches!(
+            k,
+            "lexeme" | "lexeme_normalized" | "lexeme_base" | "consonantal_root"
+        )
+    };
     let value = |k: &str, v: &str| -> String {
         if lemma(k) {
             let marks = v.len() - v.trim_end_matches('=').len();
             let base = v.trim_end_matches('=');
             return match marks {
                 0 => base.to_string(),
-                n => format!("{base} {}", ["II", "III", "IV", "V", "VI"].get(n - 1).copied().unwrap_or("+")),
+                n => format!(
+                    "{base} {}",
+                    ["II", "III", "IV", "V", "VI"]
+                        .get(n - 1)
+                        .copied()
+                        .unwrap_or("+")
+                ),
             };
         }
-        labels.get(k).and_then(|m| m.get(v)).map(|l| l.to_lowercase()).unwrap_or_else(|| v.to_string())
+        labels
+            .get(k)
+            .and_then(|m| m.get(v))
+            .map(|l| l.to_lowercase())
+            .unwrap_or_else(|| v.to_string())
     };
     // One term as the link wrote it: its number, its own features and its
     // partner's as (name, value), and whether it is inverted.
@@ -598,7 +788,13 @@ fn describe_terms(terms: &HashMap<String, String>) -> Vec<String> {
     let mut by_term: Vec<TermParts> = Vec::new();
     for (key, v) in terms {
         let mut parts = key.splitn(3, '.');
-        let (Some("t"), Some(n), Some(rest)) = (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next()) else { continue };
+        let (Some("t"), Some(n), Some(rest)) = (
+            parts.next(),
+            parts.next().and_then(|n| n.parse::<u32>().ok()),
+            parts.next(),
+        ) else {
+            continue;
+        };
         let i = match by_term.iter().position(|t| t.0 == n) {
             Some(i) => i,
             None => {
@@ -617,14 +813,19 @@ fn describe_terms(terms: &HashMap<String, String>) -> Vec<String> {
     by_term.sort_by_key(|t| t.0);
     let words = |list: &mut Vec<(String, String)>| {
         list.sort_by_key(|(k, _)| !lemma(k));
-        list.iter().map(|(k, v)| value(k, v)).collect::<Vec<_>>().join(" ")
+        list.iter()
+            .map(|(k, v)| value(k, v))
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     by_term
         .into_iter()
         .map(|(_, mut own, mut partner, inverted)| {
             let mut s = words(&mut own);
             if !partner.is_empty() {
-                s = format!("{s} \u{2192} {}", words(&mut partner)).trim().to_string();
+                s = format!("{s} \u{2192} {}", words(&mut partner))
+                    .trim()
+                    .to_string();
             }
             if inverted {
                 format!("not {s}")
@@ -640,7 +841,11 @@ fn describe_terms(terms: &HashMap<String, String>) -> Vec<String> {
 fn range_label(range: Option<&str>) -> String {
     let tokens: Vec<&str> = match range {
         None | Some("") | Some("all") => return "every text".into(),
-        Some(r) => r.split(',').map(str::trim).filter(|t| !t.is_empty()).collect(),
+        Some(r) => r
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect(),
     };
     let corpus = |t: &str| match t {
         "ot" => Some("the Old Testament"),
@@ -717,20 +922,38 @@ mod tests {
     use super::*;
 
     fn marks(words: &[Word]) -> Vec<(&str, bool, bool)> {
-        words.iter().map(|w| (w.text.as_str(), w.hot, w.aligned)).collect()
+        words
+            .iter()
+            .map(|w| (w.text.as_str(), w.hot, w.aligned))
+            .collect()
     }
 
     #[test]
     fn a_translations_words_are_aligned_where_they_render_a_hit() {
         let hits: HashSet<String> = ["g2430".to_string()].into();
         let html = r#"<span data-w="1" data-h="g2429">For</span> <span data-w="2" data-h="g2430">love</span><sup>a</sup>, <span class="hot" data-h="g9">those</span><br/>Line"#;
-        assert_eq!(marks(&html_words(html, &hits)), [("For", false, false), ("love,", false, true), ("those", true, false), ("Line", false, false)]);
+        assert_eq!(
+            marks(&html_words(html, &hits)),
+            [
+                ("For", false, false),
+                ("love,", false, true),
+                ("those", true, false),
+                ("Line", false, false)
+            ]
+        );
     }
 
     #[test]
     fn a_word_level_texts_tokens_join_into_words() {
         let toks: Vec<Token> = serde_json::from_str(r#"[{"id":1,"txt":"⸂בְּ"},{"id":2,"txt":"רֵאשִׁ֖ית","tr":" "},{"id":3,"txt":"בָּרָ֣א","tr":" ","temp":"hot"},{"id":4,"txt":"ὑμᾶς","tr":", "}]"#).unwrap();
-        assert_eq!(marks(&json_words(toks, "h", &HashSet::new())), [("בְּרֵאשִׁ֖ית", false, false), ("בָּרָ֣א", true, false), ("ὑμᾶς,", false, false)]);
+        assert_eq!(
+            marks(&json_words(toks, "h", &HashSet::new())),
+            [
+                ("בְּרֵאשִׁ֖ית", false, false),
+                ("בָּרָ֣א", true, false),
+                ("ὑμᾶς,", false, false)
+            ]
+        );
     }
 
     #[test]
@@ -745,19 +968,62 @@ mod tests {
             content_json: json.map(|j| serde_json::value::RawValue::from_string(j.into()).unwrap()),
         };
         let units = vec![
-            unit("bible.rahlfs_lxx", Some(r#"[{"id":50,"txt":"καὶ","tr":" "},{"id":51,"txt":"ἐφοβήθην","tr":" ","temp":"hot","h":["h7"]}]"#), None),
-            unit("bible.bhsa", Some(r#"[{"id":6,"txt":"וָ"},{"id":7,"txt":"אִירָ֑א","tr":" "},{"id":8,"txt":"כִּֽי","tr":" "}]"#), None),
-            unit("bible.net", None, Some(r#"I <span data-h="h7">was afraid</span> because"#)),
+            unit(
+                "bible.rahlfs_lxx",
+                Some(
+                    r#"[{"id":50,"txt":"καὶ","tr":" "},{"id":51,"txt":"ἐφοβήθην","tr":" ","temp":"hot","h":["h7"]}]"#,
+                ),
+                None,
+            ),
+            unit(
+                "bible.bhsa",
+                Some(
+                    r#"[{"id":6,"txt":"וָ"},{"id":7,"txt":"אִירָ֑א","tr":" "},{"id":8,"txt":"כִּֽי","tr":" "}]"#,
+                ),
+                None,
+            ),
+            unit(
+                "bible.net",
+                None,
+                Some(r#"I <span data-h="h7">was afraid</span> because"#),
+            ),
         ];
         let columns: Vec<(String, Column)> = ["bible.bhsa", "bible.rahlfs_lxx", "bible.net"]
             .iter()
-            .map(|s| (s.to_string(), Column { label: s.to_string(), rtl: false, script: Script::Latin }))
+            .map(|s| {
+                (
+                    s.to_string(),
+                    Column {
+                        label: s.to_string(),
+                        rtl: false,
+                        script: Script::Latin,
+                    },
+                )
+            })
             .collect();
-        let prefixes: HashMap<String, String> = [("bible.bhsa".into(), "h".into()), ("bible.rahlfs_lxx".into(), "l".into())].into();
+        let prefixes: HashMap<String, String> = [
+            ("bible.bhsa".into(), "h".into()),
+            ("bible.rahlfs_lxx".into(), "l".into()),
+        ]
+        .into();
         let row = cells_of(&units, &[], &columns, &prefixes);
-        assert_eq!(marks(&row.cells[0]), [("וָאִירָ֑א", false, true), ("כִּֽי", false, false)]);
-        assert_eq!(marks(&row.cells[1]), [("καὶ", false, false), ("ἐφοβήθην", true, false)]);
-        assert_eq!(marks(&row.cells[2]), [("I", false, false), ("was", false, true), ("afraid", false, true), ("because", false, false)]);
+        assert_eq!(
+            marks(&row.cells[0]),
+            [("וָאִירָ֑א", false, true), ("כִּֽי", false, false)]
+        );
+        assert_eq!(
+            marks(&row.cells[1]),
+            [("καὶ", false, false), ("ἐφοβήθην", true, false)]
+        );
+        assert_eq!(
+            marks(&row.cells[2]),
+            [
+                ("I", false, false),
+                ("was", false, true),
+                ("afraid", false, true),
+                ("because", false, false)
+            ]
+        );
     }
 
     #[test]
@@ -767,12 +1033,24 @@ mod tests {
             display_ref: vec!["MAT".into(), "5".into(), "5".into()],
             content_type: "verse".into(),
             offset: 0,
-            content_html: Some(r#"<span data-h="g1694">Blessed</span> <span data-h="g1696">meek</span>"#.into()),
+            content_html: Some(
+                r#"<span data-h="g1694">Blessed</span> <span data-h="g1696">meek</span>"#.into(),
+            ),
             content_json: None,
         }];
-        let columns = vec![("bible.net".to_string(), Column { label: "NET".into(), rtl: false, script: Script::Latin })];
+        let columns = vec![(
+            "bible.net".to_string(),
+            Column {
+                label: "NET".into(),
+                rtl: false,
+                script: Script::Latin,
+            },
+        )];
         let row = cells_of(&units, &["g1696".into()], &columns, &HashMap::new());
-        assert_eq!(marks(&row.cells[0]), [("Blessed", false, false), ("meek", false, true)]);
+        assert_eq!(
+            marks(&row.cells[0]),
+            [("Blessed", false, false), ("meek", false, true)]
+        );
     }
 
     #[test]
@@ -782,7 +1060,9 @@ mod tests {
             let b = s.as_bytes();
             let mut out = String::new();
             for c in b.chunks(3) {
-                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                let n = (c[0] as u32) << 16
+                    | (*c.get(1).unwrap_or(&0) as u32) << 8
+                    | *c.get(2).unwrap_or(&0) as u32;
                 for i in 0..c.len() + 1 {
                     out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
                 }
@@ -790,22 +1070,56 @@ mod tests {
             out
         };
         let p = compact_params(&format!("{}.png", b64("0:lexeme=כחשׁ&1:lexeme=שָׂרָה&1a:edition=bible.net&2!&s=verse&r=ot,nt&e=bhsa,josephus.grc&a=21&h=GEN/18/15"))).unwrap();
-        assert_eq!(p.other.get("t.0.features.lexeme").map(String::as_str), Some("כחשׁ"));
-        assert_eq!(p.other.get("t.1.features.lexeme").map(String::as_str), Some("שָׂרָה"));
-        assert_eq!(p.other.get("t.1.aligned.edition").map(String::as_str), Some("bible.net"));
-        assert_eq!(p.other.get("t.2.inverted").map(String::as_str), Some("true"));
+        assert_eq!(
+            p.other.get("t.0.features.lexeme").map(String::as_str),
+            Some("כחשׁ")
+        );
+        assert_eq!(
+            p.other.get("t.1.features.lexeme").map(String::as_str),
+            Some("שָׂרָה")
+        );
+        assert_eq!(
+            p.other.get("t.1.aligned.edition").map(String::as_str),
+            Some("bible.net")
+        );
+        assert_eq!(
+            p.other.get("t.2.inverted").map(String::as_str),
+            Some("true")
+        );
         assert!(matches!(p.scope, Some(SearchScope::Verse)));
-        assert_eq!((p.range.as_deref(), p.editions.as_deref(), p.at.as_deref(), p.hit.as_deref()), (Some("ot,nt"), Some("bible.bhsa,josephus.grc"), Some("21"), Some("GEN/18/15")));
+        assert_eq!(
+            (
+                p.range.as_deref(),
+                p.editions.as_deref(),
+                p.at.as_deref(),
+                p.hit.as_deref()
+            ),
+            (
+                Some("ot,nt"),
+                Some("bible.bhsa,josephus.grc"),
+                Some("21"),
+                Some("GEN/18/15")
+            )
+        );
         assert!(compact_params("not*base64.png").is_none());
         assert_eq!(search_editions(None), MAIN_TEXTS.join(","));
-        assert_eq!(search_editions(Some("main,dss.1qisaa")), format!("{},dss.1qisaa", MAIN_TEXTS.join(",")));
+        assert_eq!(
+            search_editions(Some("main,dss.1qisaa")),
+            format!("{},dss.1qisaa", MAIN_TEXTS.join(","))
+        );
         assert_eq!(search_editions(Some("sp.sp")), "sp.sp");
         assert_eq!(search_editions(Some("all")), "all");
     }
 
     #[test]
     fn labels() {
-        let terms: HashMap<String, String> = [("t.1.features.lexeme".into(), "ענה=".into()), ("t.0.features.tense".into(), "aorist".into()), ("t.0.features.lexeme_normalized".into(), "λεγω".into()), ("t.1.inverted".into(), "true".into())].into();
+        let terms: HashMap<String, String> = [
+            ("t.1.features.lexeme".into(), "ענה=".into()),
+            ("t.0.features.tense".into(), "aorist".into()),
+            ("t.0.features.lexeme_normalized".into(), "λεγω".into()),
+            ("t.1.inverted".into(), "true".into()),
+        ]
+        .into();
         assert_eq!(describe_terms(&terms), ["λεγω aorist", "not ענה II"]);
         assert_eq!(range_label(Some("ot,nt")), "the Old and New Testaments");
         assert_eq!(range_label(Some("nt")), "the New Testament");

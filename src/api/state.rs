@@ -7,7 +7,8 @@ use crate::api::compute::Compute;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::services::{
-    DocumentService, EditionService, LexemeService, LexiconService, ResourceService, SearchService, TextService,
+    DocumentService, EditionService, LexemeService, LexiconService, ResourceService, SearchService,
+    TextService,
 };
 
 pub struct AppState {

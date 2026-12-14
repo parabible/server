@@ -630,7 +630,11 @@ mod tests {
         }
         let apion = parse_reference("Ag. Ap. 2:52-53").unwrap();
         match apion.selector {
-            ReferenceSelector::Range { book, start_tail, end_tail } => {
+            ReferenceSelector::Range {
+                book,
+                start_tail,
+                end_tail,
+            } => {
                 assert_eq!(book.abbrev, "AgAp");
                 assert_eq!(start_tail, vec!["2", "52"]);
                 assert_eq!(end_tail, vec!["2", "53"]);
@@ -788,7 +792,11 @@ mod tests {
             ("Life", "Life"),
             ("Vita", "Life"),
         ] {
-            assert_eq!(lookup_book_by_reference_token(name).unwrap().abbrev, abbrev, "{name}");
+            assert_eq!(
+                lookup_book_by_reference_token(name).unwrap().abbrev,
+                abbrev,
+                "{name}"
+            );
         }
         // Artifacts built before the renaming are still asked under the old token.
         let war = parse_reference("JW 1.1").unwrap();
@@ -816,7 +824,11 @@ mod tests {
             ("Diognetus", "Diogn"),
             ("Diog", "Diogn"),
         ] {
-            assert_eq!(lookup_book_by_reference_token(name).unwrap().abbrev, abbrev, "{name}");
+            assert_eq!(
+                lookup_book_by_reference_token(name).unwrap().abbrev,
+                abbrev,
+                "{name}"
+            );
         }
 
         // A reference is looked for under each of them, so artifacts built before the

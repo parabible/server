@@ -71,7 +71,15 @@ impl IntoResponse for AppError {
             code,
         });
         if matches!(self, AppError::Busy) {
-            return (status, [(header::RETRY_AFTER, "2"), (header::CACHE_CONTROL, "no-store")], body).into_response();
+            return (
+                status,
+                [
+                    (header::RETRY_AFTER, "2"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                body,
+            )
+                .into_response();
         }
         (status, body).into_response()
     }

@@ -34,7 +34,9 @@ fn parse_editions(input: &str, max: usize) -> Result<Vec<String>, AppError> {
     }
 
     if editions.len() > max {
-        return Err(AppError::BadRequest(format!("Too many editions (max {max})")));
+        return Err(AppError::BadRequest(format!(
+            "Too many editions (max {max})"
+        )));
     }
 
     for edition in &editions {

@@ -102,7 +102,12 @@ impl Fixture {
         let id = self.slugs.intern(slug);
         self.slug_meta.insert(
             id,
-            (corpus.to_string(), position_default, position_bhs, position_lxx),
+            (
+                corpus.to_string(),
+                position_default,
+                position_bhs,
+                position_lxx,
+            ),
         );
     }
 
@@ -191,7 +196,10 @@ impl Fixture {
             let uuid = uuid as u32;
             tok2unit.push(token.slug);
             tok2local.push(token.token_id);
-            edition_postings.entry(token.edition).or_default().push(uuid);
+            edition_postings
+                .entry(token.edition)
+                .or_default()
+                .push(uuid);
             for (fi, value) in &token.features {
                 postings.entry((*fi, value.clone())).or_default().push(uuid);
             }
@@ -216,7 +224,9 @@ impl Fixture {
                 }
                 tok2scope[kind].push(dense);
                 for (fi, value) in &token.features {
-                    let posted = scope_postings.entry((kind, *fi, value.clone())).or_default();
+                    let posted = scope_postings
+                        .entry((kind, *fi, value.clone()))
+                        .or_default();
                     if posted.last() != Some(&dense) {
                         posted.push(dense);
                     }
@@ -296,7 +306,10 @@ impl Fixture {
             bitmaps.push(&format!("f{fi}:{value}"), &tokens);
         }
         for (edition, tokens) in sorted(edition_postings) {
-            bitmaps.push(&format!("e:{}", self.editions.values[edition as usize]), &tokens);
+            bitmaps.push(
+                &format!("e:{}", self.editions.values[edition as usize]),
+                &tokens,
+            );
         }
         bitmaps.finish();
         let mut scopepost = BitmapStore::create(dir, "scopepost");
