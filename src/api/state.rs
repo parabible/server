@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::analytics::Analytics;
+use crate::api::caching::build_tag;
 use crate::artifacts::Artifacts;
 use crate::config::CONFIG;
 use crate::services::{
@@ -17,6 +18,8 @@ pub struct AppState {
     pub lexeme_service: LexemeService,
     pub resource_service: ResourceService,
     pub analytics: Analytics,
+    /// The ETag of every cacheable response (`crate::api::caching`).
+    pub cache_tag: String,
 }
 
 impl AppState {
@@ -73,6 +76,7 @@ impl AppState {
             edition_service: EditionService::new(artifacts.clone()),
             resource_service: ResourceService::new(artifacts.clone()),
             analytics: Analytics::disabled(),
+            cache_tag: build_tag(dir),
             artifacts,
         }
     }

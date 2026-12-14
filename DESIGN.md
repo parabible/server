@@ -478,7 +478,20 @@ form in such an edition light its hits.
 
 - **Edition metadata**: Cached in-memory on first access (OnceCell)
 - **Corpus/book hierarchy**: Static data, loaded once at startup
-- **Query results**: Not cached (the artifacts are mmap'd and read directly)
+- **Query results**: Not cached in the server (the artifacts are mmap'd and
+  read directly), but cacheable downstream. A response is a function of its
+  URL, the artifacts and the server build (the lexeme profile's rankings
+  break every tie explicitly and its maps use a fixed hasher,
+  `src/collections.rs`; `api/determinism_tests.rs` holds it to that, with
+  random seeds), so `api/caching.rs` marks every 200
+  under `/v1/` `public, max-age=600, s-maxage=86400` with an ETag naming the
+  build, and answers a request already holding that ETag with a 304 without
+  running its handler. Cloudflare keeps responses for a day and is purged on
+  release; after that it revalidates. `MANIFEST.json` cannot name a build (two
+  builds with different texts can write it identically), so the tag hashes
+  every artifact file's path, size and modification time and the
+  executable's. Anything but a 200 is `no-store`; preview images keep their
+  own lifetimes.
 
 ### 7.2 Concurrent Query Execution
 

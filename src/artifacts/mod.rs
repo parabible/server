@@ -29,7 +29,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use std::collections::HashMap;
+use crate::collections::{HashMap, HashSet};
 
 use crate::error::AppError;
 
@@ -64,7 +64,7 @@ pub struct Artifacts {
     /// Editions aligned to a parent in their own language: the Samaritan
     /// Pentateuch and the scrolls to the BHSA, the Septuagint's alternate
     /// texts to the primary Rahlfs. See `is_witness`.
-    witnesses: std::collections::HashSet<String>,
+    witnesses: HashSet<String>,
     /// edition slug -> the prefix its token ids carry as word coordinates
     /// (`textual_editions.coordinate_prefix`: `g` for the SBLGNT, `h` for the
     /// BHSA). Only original-language editions have one.
@@ -103,7 +103,7 @@ pub fn reference_editions_from_meta(meta: &serde_json::Value) -> HashMap<String,
 /// fixtures/corpora.json and carried in meta.json's `corpora`.
 /// Each edition's language, and the editions aligned to a parent in their own
 /// language (a witness to the text its parent prints, not a translation of it).
-pub fn languages_from_meta(meta: &serde_json::Value) -> (HashMap<String, String>, std::collections::HashSet<String>) {
+pub fn languages_from_meta(meta: &serde_json::Value) -> (HashMap<String, String>, HashSet<String>) {
     let rows = meta.get("textual_editions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let languages: HashMap<String, String> = rows
         .iter()
@@ -164,7 +164,7 @@ pub fn order_traditions_from_meta(meta: &serde_json::Value) -> Result<HashMap<St
         .get("textual_editions")
         .and_then(|v| v.as_array())
         .ok_or_else(|| AppError::Internal("meta.json has no textual_editions".into()))?;
-    let mut traditions = HashMap::new();
+    let mut traditions = HashMap::default();
     for row in rows {
         let slug = row
             .get("edition_slug")
@@ -229,7 +229,7 @@ impl Artifacts {
             lemmas: LemmaTable::open(dir)?,
             rendering_groups: OnceLock::new(),
             rarity: OnceLock::new(),
-            groupings: Mutex::new(HashMap::new()),
+            groupings: Mutex::new(HashMap::default()),
             schema_version,
             order_traditions,
             reference_editions,

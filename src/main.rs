@@ -1,6 +1,7 @@
 mod analytics;
 mod api;
 mod artifacts;
+mod collections;
 mod config;
 mod error;
 mod models;

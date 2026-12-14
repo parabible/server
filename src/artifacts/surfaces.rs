@@ -12,7 +12,7 @@
 //! The same fold defines what the lexeme profile calls a form (`forms`) and a
 //! rendering (`renderings`), so every one of those rows is a search here.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use roaring::RoaringBitmap;
 
@@ -69,7 +69,7 @@ pub struct SurfaceTable {
 impl SurfaceTable {
     pub fn build(surfaces: &[String]) -> Self {
         let mut folded: Vec<String> = Vec::new();
-        let mut ids: HashMap<String, u32> = HashMap::new();
+        let mut ids: HashMap<String, u32> = HashMap::default();
         let folded_of = surfaces
             .iter()
             .map(|surface| {

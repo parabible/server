@@ -93,7 +93,7 @@
 //! search both go through, so a group's count is a search's token count.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use crate::collections::{HashMap, HashSet};
 
 use super::align::AlignIndex;
 use super::docs::DocsIndex;
@@ -279,7 +279,7 @@ impl RenderingGroups {
             })
             .unwrap_or_default();
 
-        let mut by_edition: HashMap<String, EditionGroups> = HashMap::new();
+        let mut by_edition: HashMap<String, EditionGroups> = HashMap::default();
         for (slug, lo, hi) in docs.editions() {
             if !align.renders_any_in(lo, hi) {
                 continue;
@@ -296,8 +296,8 @@ impl RenderingGroups {
             };
 
             // Pass one: how often each form is aligned to each lemma, raw.
-            let mut forms: HashMap<u32, FormStats> = HashMap::new();
-            let mut raw: HashMap<(u32, u16), u32> = HashMap::new();
+            let mut forms: HashMap<u32, FormStats> = HashMap::default();
+            let mut raw: HashMap<(u32, u16), u32> = HashMap::default();
             for token in lo..hi {
                 let parents = align.parents(token);
                 if parents.is_empty() {
@@ -327,7 +327,7 @@ impl RenderingGroups {
                 let freq = freqs.get(&form).copied().unwrap_or(0) as u64;
                 count * count * 1000 / (freq + PRIOR_USES as u64)
             };
-            let mut renders: HashMap<(u32, u16), u32> = HashMap::new();
+            let mut renders: HashMap<(u32, u16), u32> = HashMap::default();
             for token in lo..hi {
                 let parents = align.parents(token);
                 if parents.is_empty() {
@@ -362,7 +362,7 @@ impl RenderingGroups {
 
             // Each form's promiscuity and strongest content lemma, and the
             // forms for which each lemma is a main rendering target.
-            let mut key_class: HashMap<u16, usize> = HashMap::new();
+            let mut key_class: HashMap<u16, usize> = HashMap::default();
             if let (Some(fi_p), Some(fi_k)) = (fi_pos, fi_key) {
                 for token in lo..hi {
                     for parent in align.parents(token) {
@@ -375,7 +375,7 @@ impl RenderingGroups {
                     }
                 }
             }
-            let mut targets: HashMap<u32, Vec<(u32, u16)>> = HashMap::new();
+            let mut targets: HashMap<u32, Vec<(u32, u16)>> = HashMap::default();
             for (&(form, key), &count) in &renders {
                 let stats = forms.get_mut(&form).expect("form counted");
                 stats.lemmas += 1;
@@ -389,7 +389,7 @@ impl RenderingGroups {
                     stats.auxiliary = lemmas_table.is_auxiliary(language, word);
                 }
             }
-            let mut forms_of_lemma: HashMap<u16, Vec<u32>> = HashMap::new();
+            let mut forms_of_lemma: HashMap<u16, Vec<u32>> = HashMap::default();
             for (form, mut lemmas) in targets {
                 if forms[&form].is_function() {
                     continue;
@@ -405,7 +405,10 @@ impl RenderingGroups {
 
             // Union-find over the edition's forms, joined where a shared lemma
             // and a shared stem say two spellings are one word.
-            let ids: Vec<u32> = forms.keys().copied().collect();
+            // In id order, so classes and their base forms come out the same
+            // whatever order the map holds them in.
+            let mut ids: Vec<u32> = forms.keys().copied().collect();
+            ids.sort_unstable();
             let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, f)| (*f, i)).collect();
             let mut parent: Vec<usize> = (0..ids.len()).collect();
             fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -433,7 +436,7 @@ impl RenderingGroups {
             }
 
             // Stem classes, each named by its base form.
-            let mut group_of_root: HashMap<usize, u32> = HashMap::new();
+            let mut group_of_root: HashMap<usize, u32> = HashMap::default();
             let mut members: Vec<Vec<u32>> = Vec::new();
             for (i, form) in ids.iter().enumerate() {
                 let root = find(&mut parent, i);
@@ -474,7 +477,7 @@ impl RenderingGroups {
         // Collocations, per language, over the editions with alignment: how
         // often each content form occurs and how often two are neighbours in
         // one verse. Function words (by promiscuity) take no part.
-        let mut by_language: HashMap<String, Units> = HashMap::new();
+        let mut by_language: HashMap<String, Units> = HashMap::default();
         for (slug, lo, hi) in docs.editions() {
             let Some(groups) = by_edition.get(slug) else {
                 continue;
@@ -630,8 +633,8 @@ impl RenderingGroups {
             .map(|(i, (phrase, _, rendered))| (i, self.analyse(surfaces, lemmas, edition, phrase, *rendered)))
             .collect();
         // Per core base: renderings where it stands alone, and all its renderings.
-        let mut alone: HashMap<&str, u32> = HashMap::new();
-        let mut total: HashMap<&str, u32> = HashMap::new();
+        let mut alone: HashMap<&str, u32> = HashMap::default();
+        let mut total: HashMap<&str, u32> = HashMap::default();
         for (i, a) in &analysed {
             let Some(a) = a else { continue };
             let count = phrases[*i].1;
@@ -641,7 +644,7 @@ impl RenderingGroups {
                 *alone.entry(core).or_default() += count;
             }
         }
-        let mut keys = HashMap::new();
+        let mut keys = HashMap::default();
         for (i, a) in &analysed {
             let phrase = phrases[*i].0.to_string();
             let Some(a) = a else {
@@ -743,7 +746,7 @@ impl RenderingGroups {
         let Some(groups) = self.by_edition.get(edition) else {
             return (0, 0, Vec::new());
         };
-        let lemmas: std::collections::HashSet<u16> = groups.renders.keys().map(|(_, key)| *key).collect();
+        let lemmas: HashSet<u16> = groups.renders.keys().map(|(_, key)| *key).collect();
         let mut ranked: Vec<(&str, u32)> = groups
             .forms
             .iter()

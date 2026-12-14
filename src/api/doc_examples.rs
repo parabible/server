@@ -23,7 +23,7 @@ use utoipa::OpenApi;
 use crate::api::routes::{create_router, ApiDoc};
 use crate::api::state::AppState;
 
-fn artifact_dir() -> Option<PathBuf> {
+pub(super) fn artifact_dir() -> Option<PathBuf> {
     let dir = std::env::var("PB3_ARTIFACT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data3/build/artifacts"));
@@ -31,13 +31,13 @@ fn artifact_dir() -> Option<PathBuf> {
 }
 
 /// One state for every test here: opening the artifacts takes a while.
-fn app() -> Option<Router> {
+pub(super) fn app() -> Option<Router> {
     static STATE: OnceLock<Option<Arc<AppState>>> = OnceLock::new();
     let state = STATE.get_or_init(|| artifact_dir().map(|dir| Arc::new(AppState::open(&dir))));
     state.clone().map(create_router)
 }
 
-async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
+pub(super) async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
     let response = app
         .clone()
         .oneshot(Request::get(uri).body(Body::empty()).unwrap())
@@ -50,7 +50,7 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
 
 /// Percent-encode a query string's keys and values as a browser would, so
 /// the samples can be written as people read them (`range=JHN 1`, Greek).
-fn encode_query(query: &str) -> String {
+pub(super) fn encode_query(query: &str) -> String {
     let encode = |s: &str| -> String {
         s.bytes()
             .map(|b| match b {

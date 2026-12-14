@@ -9,7 +9,7 @@
 //! enough to hold as maps; an absent file means the artifacts predate it and
 //! is not an error.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 use std::path::Path;
 
 use crate::error::AppError;

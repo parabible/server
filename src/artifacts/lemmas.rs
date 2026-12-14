@@ -18,7 +18,7 @@
 //!
 //! An absent file means no dictionary, not an error.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 use std::path::Path;
 
 use crate::error::AppError;
@@ -42,7 +42,7 @@ impl LemmaTable {
                 )))
             }
         };
-        let mut by_language: HashMap<String, HashMap<String, Vec<(char, String)>>> = HashMap::new();
+        let mut by_language: HashMap<String, HashMap<String, Vec<(char, String)>>> = HashMap::default();
         for line in text.lines() {
             let mut cols = line.split('\t');
             let (Some(language), Some(form), Some(pos), Some(lemma)) = (cols.next(), cols.next(), cols.next(), cols.next())

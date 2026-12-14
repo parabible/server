@@ -41,6 +41,7 @@ rustybuzz = "0.20.1"
 tiny-skia = "0.12.0"
 rusqlite = { version = "0.34", features = ["bundled"] }
 sha2 = "0.10"
+rustc-hash = "2.1.1"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

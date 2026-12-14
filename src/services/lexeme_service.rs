@@ -27,7 +27,9 @@
 //! Collocations count once per window and are scored by log-likelihood so
 //! function words do not top every list.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+
+use crate::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use parabible_search_index::mapped::MappedIndex;
@@ -692,7 +694,7 @@ impl LexemeService {
         // Which keys sit under a base, so a row can offer its homographs. Built
         // from the key strings themselves, which is where the distinguishing
         // marks are, so it costs one pass over the key dictionary.
-        let mut keys_by_base: HashMap<String, Vec<u16>> = HashMap::new();
+        let mut keys_by_base: HashMap<String, Vec<u16>> = HashMap::default();
         if !hits.is_empty() {
             let wanted: HashSet<&str> = hits.iter().map(|(_, _, b)| b.as_str()).collect();
             for (vid, key) in docs.feature_values(tables.fi_key) {
@@ -723,7 +725,7 @@ impl LexemeService {
                         gloss: tables.fi_gloss.and_then(|fi| {
                             // Philo and Josephus gloss nothing, so an unglossed
                             // token must not win the vote by weight of numbers.
-                            let mut votes: HashMap<u16, u32> = HashMap::new();
+                            let mut votes: HashMap<u16, u32> = HashMap::default();
                             for token in tokens.iter().take(GLOSS_SAMPLE) {
                                 let gid = docs.token_feature_id(token, fi);
                                 if docs.feature_value(fi, gid).is_none_or(str::is_empty) {
@@ -939,7 +941,7 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         })
         .unwrap_or_default();
 
-    let mut stripped_lexemes: HashMap<String, Vec<u16>> = HashMap::new();
+    let mut stripped_lexemes: HashMap<String, Vec<u16>> = HashMap::default();
     for (vid, value) in docs.feature_values(fi_lexeme) {
         stripped_lexemes.entry(stripped(value)).or_default().push(vid);
     }
@@ -959,9 +961,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         })?;
 
         // Spine order gives the edition's own book and chapter sequence.
-        let mut unit_loc: HashMap<u32, (u16, u16)> = HashMap::new();
+        let mut unit_loc: HashMap<u32, (u16, u16)> = HashMap::default();
         let mut books: Vec<BookTable> = Vec::new();
-        let mut book_index: HashMap<String, u16> = HashMap::new();
+        let mut book_index: HashMap<String, u16> = HashMap::default();
         let spine_len = artifacts.range.spine_len(slug, tradition).unwrap_or(0);
         for pos in 0..spine_len {
             let Some(verse) = artifacts.range.verse_at(slug, tradition, pos as u32) else {
@@ -1004,7 +1006,7 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
 
         let mut scopes: [RoaringBitmap; 4] = Default::default();
         let mut key_counts = vec![0u32; key_dict];
-        let mut pairs: HashMap<u16, HashMap<u16, u32>> = HashMap::new();
+        let mut pairs: HashMap<u16, HashMap<u16, u32>> = HashMap::default();
         for uuid in lo..hi {
             if let Some((b, c)) = mapped
                 .token_text_unit(uuid)
@@ -1037,7 +1039,7 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
             .into_iter()
             .map(|(key, spellings)| {
                 let mut list: Vec<(u16, u32)> = spellings.into_iter().collect();
-                list.sort_by(|a, b| b.1.cmp(&a.1));
+                list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 (key, list)
             })
             .collect();
@@ -1084,7 +1086,7 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
     // the text -- it is the tagger's judgement that this ענה is a different
     // word from that one -- so the bare form has to be able to mean all of
     // them. Greek keys carry no marker, so this map never touches them.
-    let mut homographs: HashMap<String, Vec<String>> = HashMap::new();
+    let mut homographs: HashMap<String, Vec<String>> = HashMap::default();
     for (_, key) in docs.feature_values(fi_key) {
         let bare = key.trim_end_matches('=');
         if bare.len() != key.len() || key.is_empty() {
@@ -1202,6 +1204,8 @@ fn sort_by_score(items: &mut [Collocate]) {
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.lexeme.cmp(&b.lexeme))
+            .then_with(|| a.key.cmp(&b.key))
     });
 }
 
@@ -1232,7 +1236,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn value_counts(&self, fi: usize, limit: usize) -> Vec<CountedValue> {
-        let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut counts: HashMap<String, u32> = HashMap::default();
         for token in self.occ.iter() {
             let vid = self.docs.token_feature_id(token, fi);
             if let Some(value) = self.docs.feature_value(fi, vid) {
@@ -1247,16 +1251,17 @@ impl<'a> Ctx<'a> {
         self.dominant_vid_in(self.occ, fi)
     }
 
-    /// Most frequent non-null value id of a feature across a set of tokens.
+    /// Most frequent non-null value id of a feature across a set of tokens,
+    /// ties to the lower id.
     fn dominant_vid_in(&self, tokens: &RoaringBitmap, fi: usize) -> Option<u16> {
-        let mut counts: HashMap<u16, u32> = HashMap::new();
+        let mut counts: HashMap<u16, u32> = HashMap::default();
         for token in tokens.iter() {
             let vid = self.docs.token_feature_id(token, fi);
             if vid > 0 {
                 *counts.entry(vid).or_default() += 1;
             }
         }
-        counts.into_iter().max_by_key(|(_, c)| *c).map(|(vid, _)| vid)
+        counts.into_iter().max_by_key(|&(vid, c)| (c, std::cmp::Reverse(vid))).map(|(vid, _)| vid)
     }
 
     fn lexeme_ref(&self, key: u16, info: &Cooc) -> LexemeRef {
@@ -1300,7 +1305,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn group_counts(&self, tokens: &RoaringBitmap) -> HashMap<u16, Cooc> {
-        let mut groups: HashMap<u16, Cooc> = HashMap::new();
+        let mut groups: HashMap<u16, Cooc> = HashMap::default();
         for token in tokens.iter() {
             let key = self.key_of(token);
             if key == 0 || self.is_own(key) {
@@ -1370,7 +1375,7 @@ impl<'a> Ctx<'a> {
     /// a pass over the range's tokens.
     fn scope_counts(&self) -> (Vec<u32>, HashMap<String, u32>) {
         let mut counts = vec![0u32; self.tables.editions[0].key_counts.len()];
-        let mut corpus_tokens: HashMap<String, u32> = HashMap::new();
+        let mut corpus_tokens: HashMap<String, u32> = HashMap::default();
         if !self.has_range {
             for ed in self.witnesses {
                 for (key, c) in ed.key_counts.iter().enumerate() {
@@ -1397,7 +1402,7 @@ impl<'a> Ctx<'a> {
     fn summary(&self) -> LexemeSummary {
         let occurrences = self.occ.len() as u32;
         let mut units = RoaringBitmap::new();
-        let mut corpus_occ: HashMap<String, u32> = HashMap::new();
+        let mut corpus_occ: HashMap<String, u32> = HashMap::default();
         for token in self.occ.iter() {
             if let Some(unit) = self.mapped.token_text_unit(token) {
                 units.insert(unit.get());
@@ -1478,7 +1483,7 @@ impl<'a> Ctx<'a> {
     /// Domain cells hold several codes (Louw-Nida: space-separated, SDBH:
     /// `|`-joined); count each code once per token.
     fn domain_codes(&self, fi: usize, sep: char, limit: usize) -> Vec<CountedValue> {
-        let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut counts: HashMap<String, u32> = HashMap::default();
         for token in self.occ.iter() {
             let vid = self.docs.token_feature_id(token, fi);
             if let Some(cell) = self.docs.feature_value(fi, vid) {
@@ -1615,7 +1620,7 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        let mut corpora: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut corpora: HashMap<String, (u32, u32)> = HashMap::default();
         for agg in books.values() {
             corpora.entry(agg.corpus.clone()).or_default().0 += agg.count;
         }
@@ -1737,7 +1742,7 @@ impl<'a> Ctx<'a> {
             }
             indices.push(fi);
         }
-        let mut cells: HashMap<Vec<u16>, u32> = HashMap::new();
+        let mut cells: HashMap<Vec<u16>, u32> = HashMap::default();
         for token in self.occ.iter() {
             let key: Vec<u16> = indices
                 .iter()
@@ -1770,7 +1775,7 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .map(|(i, feature)| {
-                let mut totals: HashMap<&str, u32> = HashMap::new();
+                let mut totals: HashMap<&str, u32> = HashMap::default();
                 for cell in &cells {
                     *totals.entry(cell.values[i].as_str()).or_default() += cell.count;
                 }
@@ -1806,7 +1811,7 @@ impl<'a> Ctx<'a> {
     /// (`SurfaceTable`): punctuation off, cantillation off, case lowered. A
     /// form is then one search, `surface=<form>` beside the lemma.
     fn forms(&self) -> Vec<CountedValue> {
-        let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut counts: HashMap<String, u32> = HashMap::default();
         for token in self.occ.iter() {
             if let Some(form) = self.artifacts.surfaces.token_folded(self.docs, token) {
                 if form.is_empty() {
@@ -1877,14 +1882,14 @@ impl<'a> Ctx<'a> {
             /// Editions of the profiled word that carried these alignments.
             via: Vec<String>,
         }
-        let mut per: HashMap<(String, &'static str), Acc> = HashMap::new();
+        let mut per: HashMap<(String, &'static str), Acc> = HashMap::default();
         let occ_by_edition = self.occurrences_by_edition();
         for token in self.occ.iter() {
             if self.in_witness(token) {
                 continue;
             }
             // One occurrence contributes one count per lemma per edition.
-            let mut seen: HashMap<(String, &'static str), Vec<u16>> = HashMap::new();
+            let mut seen: HashMap<(String, &'static str), Vec<u16>> = HashMap::default();
             for (partner, relation) in self.aligned_family(token) {
                 let Some(edition) = self.docs.token_edition(partner) else {
                     continue;
@@ -1957,7 +1962,9 @@ impl<'a> Ctx<'a> {
                         })
                     })
                     .collect();
-                items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)));
+                items.sort_by(|a, b| {
+                    b.count.cmp(&a.count).then_with(|| a.lexeme.cmp(&b.lexeme)).then_with(|| a.key.cmp(&b.key))
+                });
                 items.truncate(MAX_EQUIVALENTS);
                 let mut via = acc.via;
                 via.sort();
@@ -1972,7 +1979,12 @@ impl<'a> Ctx<'a> {
             })
             .filter(|e| !e.items.is_empty())
             .collect();
-        out.sort_by(|a, b| b.aligned.cmp(&a.aligned).then_with(|| a.edition.cmp(&b.edition)));
+        out.sort_by(|a, b| {
+            b.aligned
+                .cmp(&a.aligned)
+                .then_with(|| a.edition.cmp(&b.edition))
+                .then_with(|| a.direction.cmp(&b.direction))
+        });
         out
     }
 
@@ -2000,7 +2012,7 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         // edition -> (rendering -> count, occurrences aligned, editions of the profiled word they came from)
-        let mut per_edition: HashMap<String, (HashMap<String, u32>, u32, Vec<String>)> = HashMap::new();
+        let mut per_edition: HashMap<String, (HashMap<String, u32>, u32, Vec<String>)> = HashMap::default();
         let occ_by_edition = self.occurrences_by_edition();
         for token in self.occ.iter() {
             if self.in_witness(token) {
@@ -2033,7 +2045,7 @@ impl<'a> Ctx<'a> {
                         .map(|tokens| tokens.iter().collect())
                         .unwrap_or_default()
                 });
-                let mut groups: HashMap<String, (u32, Vec<CountedValue>)> = HashMap::new();
+                let mut groups: HashMap<String, (u32, Vec<CountedValue>)> = HashMap::default();
                 for (rendering, count) in counts {
                     let key = grouping.key(&rendering).to_string();
                     let group = groups.entry(key).or_default();
@@ -2079,7 +2091,7 @@ impl<'a> Ctx<'a> {
 
     /// The occurrences in scope, by the edition each is in.
     fn occurrences_by_edition(&self) -> HashMap<String, u32> {
-        let mut out: HashMap<String, u32> = HashMap::new();
+        let mut out: HashMap<String, u32> = HashMap::default();
         for token in self.occ.iter() {
             if let Some(edition) = self.docs.token_edition(token) {
                 *out.entry(edition.to_string()).or_default() += 1;
@@ -2168,7 +2180,7 @@ impl<'a> Ctx<'a> {
         };
         let target_scopes = self.scopes_of(self.occ, kind, &included);
 
-        let mut cooc: HashMap<u16, Cooc> = HashMap::new();
+        let mut cooc: HashMap<u16, Cooc> = HashMap::default();
         let mut members = RoaringBitmap::new();
         let mut seen: Vec<u16> = Vec::new();
         for sid in target_scopes.iter() {
@@ -2187,13 +2199,26 @@ impl<'a> Ctx<'a> {
         let f_w = target_scopes.len() as u32;
         let n = baseline.len() as u32;
 
-        let mut candidates: Vec<(u16, Cooc)> = cooc.into_iter().collect();
-        candidates.sort_by(|a, b| b.1.count.cmp(&a.1.count));
+        // Only the commonest neighbours are scored. Among those tied at the
+        // cut, the rarer word in the population goes first: with the same
+        // co-occurrence count it has the higher log-likelihood, so the cut
+        // keeps the likelier collocates, and the same ones every time.
+        let rarity = |key: u16| -> u32 {
+            included.iter().map(|ed| ed.key_counts.get(key as usize).copied().unwrap_or(0)).sum()
+        };
+        let mut candidates: Vec<(u32, u16, Cooc)> =
+            cooc.into_iter().map(|(key, info)| (rarity(key), key, info)).collect();
+        candidates.sort_by(|a, b| {
+            b.2.count
+                .cmp(&a.2.count)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| self.key_string(a.1).cmp(&self.key_string(b.1)))
+        });
         candidates.truncate(CANDIDATE_COLLOCATES);
 
         let mut items: Vec<Collocate> = candidates
             .into_iter()
-            .filter_map(|(key, info)| {
+            .filter_map(|(_, key, info)| {
                 let key_string = self.key_string(key)?;
                 let f_c = self
                     .mapped
@@ -2253,7 +2278,7 @@ impl<'a> Ctx<'a> {
             Some((fi, sep)) => {
                 let codes = self.domain_codes(fi, sep, MAX_DOMAIN_CODES);
                 let (counts, _) = if codes.is_empty() {
-                    (Vec::new(), HashMap::new())
+                    (Vec::new(), HashMap::default())
                 } else {
                     self.scope_counts()
                 };

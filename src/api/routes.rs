@@ -1,5 +1,6 @@
 use axum::{
     extract::DefaultBodyLimit,
+    middleware,
     routing::{get, post},
     Router,
 };
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
+use crate::api::caching;
 use crate::api::handlers;
 use crate::api::state::AppState;
 use crate::error::ErrorResponse;
@@ -181,5 +183,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/v1/lexicons/{lexicon_slug}/headwords",
             get(handlers::lexicon::get_headwords),
         )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            caching::cache_headers,
+        ))
         .with_state(state)
 }
