@@ -19,7 +19,7 @@ COPY crates/search-index/Cargo.toml ./crates/search-index/Cargo.toml
 RUN mkdir -p src crates/search-index/src && \
     echo 'fn main() { println!("dummy"); }' > src/main.rs && \
     echo '' > crates/search-index/src/lib.rs && \
-    cargo build --release --locked && \
+    cargo build --profile production --locked && \
     rm -rf src crates/search-index/src
 
 # Copy actual source code
@@ -30,10 +30,10 @@ COPY crates ./crates
 RUN touch src/main.rs crates/search-index/src/lib.rs
 
 # Build the application
-RUN cargo build --release --locked
+RUN cargo build --profile production --locked
 
 # Strip the binary for smaller size
-RUN strip target/release/parabible-server
+RUN strip target/production/parabible-server
 
 # =============================================================================
 # Stage 2: Runtime Environment (Distroless)
@@ -43,7 +43,7 @@ FROM gcr.io/distroless/cc-debian12 AS runtime
 WORKDIR /app
 
 # Copy the compiled binary
-COPY --from=builder /app/target/release/parabible-server /app/parabible-server
+COPY --from=builder /app/target/production/parabible-server /app/parabible-server
 
 # Distroless runs as nonroot by default
 USER nonroot

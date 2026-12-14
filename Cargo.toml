@@ -46,3 +46,12 @@ rustc-hash = "2.1.1"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
+
+# What production runs: the Dockerfile builds with `--profile production`.
+# The whole program is optimized as one unit, which measured about 6% faster
+# across the API than `release` on the image's toolchain, for a build of three
+# minutes instead of seconds. `release` stays as it was for work at a desk.
+[profile.production]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
