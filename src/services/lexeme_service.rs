@@ -488,6 +488,12 @@ impl LexemeService {
         }
     }
 
+    /// Build the tables now rather than on the first profile: about a second
+    /// at two CPUs.
+    pub async fn warm(&self, index: Arc<SearchIndex>) -> Result<(), AppError> {
+        self.tables(index).await.map(|_| ())
+    }
+
     async fn tables(&self, index: Arc<SearchIndex>) -> Result<Arc<ProfileTables>, AppError> {
         let artifacts = self.artifacts.clone();
         self.tables

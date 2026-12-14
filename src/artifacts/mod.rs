@@ -322,38 +322,61 @@ impl Artifacts {
             return found;
         }
         let occurrences = occurrences();
-        // Per phrase: how often, and what its occurrences render. The
+        // Per edition, per phrase: how often, and what its occurrences render.
+        // Every edition at once, and every edition's grouping cached:
+        // `renderings_of` reads all of a token's partners whichever edition
+        // is wanted, and a profile asks for each edition in turn, so working
+        // one edition at a time walked the lemma once per edition -- over
+        // fifteen seconds for καί the first time it was profiled. The
         // edition's words are aligned to the *coordinate* -- for a Septuagint
         // word, the Hebrew behind it -- so that is the lemma a word's
         // specificity is measured against; the part of speech is the
         // occurrence's own. Where occurrences of one phrase differ, the
         // commonest coordinate lemma speaks for the phrase.
-        let mut counts: HashMap<String, (u32, HashMap<Option<u16>, u32>, Option<char>)> = HashMap::new();
+        type PhraseCounts = HashMap<String, (u32, HashMap<Option<u16>, u32>, Option<char>)>;
+        let mut by_edition: HashMap<&str, PhraseCounts> = HashMap::default();
         for token in &occurrences {
             let root = self.align.coordinates(*token).first().copied().unwrap_or(*token);
             let own = self.rendered(*token);
             let behind = self.rendered(root);
             for rendering in self.renderings_of(*token) {
-                if rendering.edition == edition {
-                    let entry = counts.entry(rendering.phrase).or_insert((0, HashMap::new(), own.pos.or(behind.pos)));
-                    entry.0 += 1;
-                    *entry.1.entry(behind.lemma.or(own.lemma)).or_default() += 1;
-                }
+                let counts = by_edition.entry(rendering.edition).or_default();
+                let entry = counts.entry(rendering.phrase).or_insert((0, HashMap::default(), own.pos.or(behind.pos)));
+                entry.0 += 1;
+                *entry.1.entry(behind.lemma.or(own.lemma)).or_default() += 1;
             }
         }
-        let phrases: Vec<(&str, u32, Rendered)> = counts
+        let empty = PhraseCounts::default();
+        let group = |edition: &str, counts: &PhraseCounts| {
+            let phrases: Vec<(&str, u32, Rendered)> = counts
+                .iter()
+                .map(|(phrase, (count, lemmas, pos))| {
+                    // Ties go to the lower lemma id, not to the map's order,
+                    // which differs from process to process: a phrase's
+                    // group must not change when the server restarts.
+                    let lemma = lemmas
+                        .iter()
+                        .max_by_key(|(lemma, n)| (**n, std::cmp::Reverse(**lemma)))
+                        .and_then(|(lemma, _)| *lemma);
+                    (phrase.as_str(), *count, Rendered { lemma, pos: *pos })
+                })
+                .collect();
+            Arc::new(self.rendering_groups().grouping(&self.surfaces, &self.lemmas, edition, &phrases))
+        };
+        let grouping = group(edition, by_edition.get(edition).unwrap_or(&empty));
+        let others: Vec<(String, Arc<Grouping>)> = by_edition
             .iter()
-            .map(|(phrase, (count, lemmas, pos))| {
-                let lemma = lemmas.iter().max_by_key(|(_, n)| **n).and_then(|(lemma, _)| *lemma);
-                (phrase.as_str(), *count, Rendered { lemma, pos: *pos })
-            })
+            .filter(|(other, _)| **other != edition)
+            .map(|(other, counts)| (other.to_string(), group(other, counts)))
             .collect();
-        let grouping = Arc::new(self.rendering_groups().grouping(&self.surfaces, &self.lemmas, edition, &phrases));
         if let Ok(mut cache) = self.groupings.lock() {
-            if cache.len() > 20_000 {
+            if cache.len() + others.len() >= 20_000 {
                 cache.clear();
             }
             cache.insert((edition.to_string(), key), Arc::clone(&grouping));
+            for (other, grouping) in others {
+                cache.entry((other, key)).or_insert(grouping);
+            }
         }
         grouping
     }

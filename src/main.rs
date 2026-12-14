@@ -31,6 +31,19 @@ async fn main() {
 
     // Create application state
     let state = Arc::new(AppState::new());
+    // The first profile would otherwise build these tables itself.
+    let warm = Arc::clone(&state);
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let warmed = match warm.search_service.index().await {
+            Ok(index) => warm.lexeme_service.warm(index).await,
+            Err(err) => Err(err),
+        };
+        match warmed {
+            Ok(()) => tracing::info!(elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "Built profile tables"),
+            Err(err) => tracing::warn!(%err, "could not build profile tables ahead of time"),
+        }
+    });
 
     // Build router with middleware
     let app = create_router(state)
