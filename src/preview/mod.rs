@@ -261,6 +261,7 @@ fn lines(words: &[Word], column: &Column, size: f32, max: f32) -> (Vec<Vec<Place
     (out, space)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_lines(pixmap: &mut Pixmap, lines: &[Vec<Placed>], space: f32, size: f32, leading: f32, x: f32, top: f32, max: f32, rtl: bool) {
     let ink = paint(INK, 255);
     let hit = paint(BLUE, 115);
@@ -389,7 +390,7 @@ fn band(pixmap: &mut Pixmap) {
     let y = top + (BAND - badge) / 2.0;
     rounded(pixmap, x, y + 6.0, badge, badge, 18.0, &paint((0, 0, 0), 40));
     rounded(pixmap, x, y, badge, badge, 18.0, &paint((255, 255, 255), 255));
-    if let Some(logo) = Pixmap::decode_png(LOGO).ok() {
+    if let Ok(logo) = Pixmap::decode_png(LOGO) {
         let k = 55.0 / logo.width() as f32;
         let off = (badge - 55.0) / 2.0;
         pixmap.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint::default(), Transform::from_scale(k, k).post_translate(x + off, y + off), None);

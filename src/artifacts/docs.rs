@@ -256,7 +256,7 @@ impl DocsIndex {
     pub fn edition_has_features(&self, edition: &str) -> bool {
         self.edition_ids
             .get(edition)
-            .map_or(false, |id| self.feat_base.contains_key(&(*id as u16)))
+            .is_some_and(|id| self.feat_base.contains_key(&(*id as u16)))
     }
 
     // --- Token-level access by artifact token number -------------------------

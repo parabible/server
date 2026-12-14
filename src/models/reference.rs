@@ -26,18 +26,6 @@ pub enum Corpus {
 }
 
 impl Corpus {
-    pub fn book_bounds(&self) -> Vec<(u32, u32)> {
-        match self {
-            Corpus::OldTestament => vec![(1, 40)],
-            Corpus::NewTestament => vec![(40, 67)],
-            Corpus::Apocrypha => vec![(67, 108)],
-            Corpus::ApostolicFathers => vec![(1001, 1016)],
-            Corpus::Philo => vec![(3001, 3032)],
-            Corpus::Josephus => vec![(4001, 4005)],
-            Corpus::Bible => vec![(1, 67)],
-        }
-    }
-
     pub fn from_str(s: &str) -> Option<Corpus> {
         match s.to_lowercase().as_str() {
             "ot" | "oldtestament" | "old_testament" => Some(Corpus::OldTestament),
@@ -48,18 +36,6 @@ impl Corpus {
             "josephus" => Some(Corpus::Josephus),
             "bible" => Some(Corpus::Bible),
             _ => None,
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Corpus::OldTestament => "ot",
-            Corpus::NewTestament => "nt",
-            Corpus::Apocrypha => "dc",
-            Corpus::ApostolicFathers => "af",
-            Corpus::Philo => "philo",
-            Corpus::Josephus => "josephus",
-            Corpus::Bible => "bible",
         }
     }
 
@@ -74,18 +50,6 @@ impl Corpus {
             Corpus::Philo => vec!["philo"],
             Corpus::Josephus => vec!["josephus"],
             Corpus::Bible => vec!["ot", "nt"],
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Corpus::OldTestament => "Old Testament",
-            Corpus::NewTestament => "New Testament",
-            Corpus::Apocrypha => "Apocrypha",
-            Corpus::ApostolicFathers => "Apostolic Fathers",
-            Corpus::Philo => "Philo of Alexandria",
-            Corpus::Josephus => "Josephus",
-            Corpus::Bible => "Bible",
         }
     }
 }
@@ -158,13 +122,6 @@ impl ParsedReference {
         }
     }
 
-    pub fn chapter(&self) -> Option<u32> {
-        match &self.selector {
-            ReferenceSelector::Chapter { chapter, .. } => Some(*chapter),
-            _ => None,
-        }
-    }
-
     pub fn exact_references(&self) -> Vec<VerseReference> {
         match &self.selector {
             ReferenceSelector::Exact { book, tail } => book
@@ -207,10 +164,6 @@ impl ParsedReference {
             _ => None,
         }
     }
-
-    pub fn chapter_book_tokens(&self) -> &[String] {
-        &self.book().reference_tokens
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,19 +205,6 @@ pub fn get_all_book_entries() -> &'static [BookEntry] {
     &BOOK_DATA.books
 }
 
-pub fn get_book_info(id: u32) -> Option<&'static BookEntry> {
-    BOOK_DATA.books.iter().find(|book| book.id == id)
-}
-
-static BOOK_ID_TO_ABBREV: Lazy<HashMap<u32, &'static str>> = Lazy::new(|| {
-    let mut map = HashMap::new();
-    for book in &BOOK_DATA.books {
-        let abbrev: &'static str = Box::leak(book.abbrev.clone().into_boxed_str());
-        map.insert(book.id, abbrev);
-    }
-    map
-});
-
 static BOOK_MAP: Lazy<HashMap<String, BookSpec>> = Lazy::new(|| {
     let mut map = HashMap::new();
     for book in &BOOK_DATA.books {
@@ -287,21 +227,6 @@ static REFERENCE_TOKEN_MAP: Lazy<HashMap<String, BookSpec>> = Lazy::new(|| {
     }
     map
 });
-
-pub fn corpus_rank(corpus: &str) -> u8 {
-    // TODO: Consider whether alternative corpus sequences would actually be useful before
-    // adding a parameter/config for them. For now we hard-code ot < nt < dc < af, but if the
-    // feature proves beneficial we could support alternatives such as ot < dc < nt < af.
-    match corpus {
-        "ot" => 0,
-        "nt" => 1,
-        "dc" => 2,
-        "af" => 3,
-        "philo" => 4,
-        "josephus" => 5,
-        _ => 255,
-    }
-}
 
 pub fn format_reference(reference: &[String], delimiters: &[String]) -> String {
     if reference.is_empty() {
@@ -663,10 +588,6 @@ fn book_entry_to_spec(book: &BookEntry) -> BookSpec {
         abbrev: book.abbrev.clone(),
         reference_tokens,
     }
-}
-
-pub fn book_abbrev(book_id: u32) -> Option<&'static str> {
-    BOOK_ID_TO_ABBREV.get(&book_id).copied()
 }
 
 #[cfg(test)]

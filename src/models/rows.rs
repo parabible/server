@@ -25,7 +25,12 @@ pub struct TextualEditionRow {
     pub copyright_holders: Vec<String>,
     pub url_labels: Vec<String>,
     pub url_urls: Vec<String>,
+    // The next two are not read from this row (delimiters are read from
+    // meta.json by `TextService`), but `ref_delimiters` is a required key of
+    // a `textual_editions` row and both are type-checked when it is loaded.
+    #[allow(dead_code)]
     pub ref_delimiters: Vec<String>,
+    #[allow(dead_code)]
     pub spine_edition: Option<String>,
     /// Reading order the edition follows (`default`, `bhs`, `lxx`), declared by
     /// its builder. Navigation and search hit ordering are keyed by it.
@@ -59,11 +64,8 @@ pub struct LexiconEntryRow {
     pub entry_id: u32,
     pub original_id: String,
     pub headword: String,
-    pub headword_normalized: String,
     pub part_of_speech: String,
-    pub sort_key: String,
     pub html_content: String,
-    pub source_page_ref: String,
 }
 
 /// Slim join result from lexicon_token_lookup → lexicon_entries
@@ -86,7 +88,6 @@ pub struct LexiconEntry {
 /// Slim row for headword prefix search results
 #[derive(Debug, Clone, Deserialize)]
 pub struct LexiconHeadwordRow {
-    pub lexeme_normalized: String,
     pub lexeme: String,
     pub lexicon_entries: Vec<LexiconEntry>,
 }

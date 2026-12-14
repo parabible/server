@@ -67,11 +67,6 @@ impl LemmaTable {
         self.by_language.contains_key(language)
     }
 
-    /// Forms known, over every language.
-    pub fn len(&self) -> usize {
-        self.by_language.values().map(HashMap::len).sum()
-    }
-
     /// The lemma of a form as this part of speech.
     pub fn lemma(&self, language: &str, form: &str, pos: char) -> Option<&str> {
         self.by_language

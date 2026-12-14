@@ -592,7 +592,10 @@ fn describe_terms(terms: &HashMap<String, String>) -> Vec<String> {
         }
         labels.get(k).and_then(|m| m.get(v)).map(|l| l.to_lowercase()).unwrap_or_else(|| v.to_string())
     };
-    let mut by_term: Vec<(u32, Vec<(String, String)>, Vec<(String, String)>, bool)> = Vec::new();
+    // One term as the link wrote it: its number, its own features and its
+    // partner's as (name, value), and whether it is inverted.
+    type TermParts = (u32, Vec<(String, String)>, Vec<(String, String)>, bool);
+    let mut by_term: Vec<TermParts> = Vec::new();
     for (key, v) in terms {
         let mut parts = key.splitn(3, '.');
         let (Some("t"), Some(n), Some(rest)) = (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next()) else { continue };

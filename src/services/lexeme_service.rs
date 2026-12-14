@@ -767,6 +767,7 @@ impl LexemeService {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn profile(
         &self,
         index: Arc<SearchIndex>,
@@ -1874,10 +1875,12 @@ impl<'a> Ctx<'a> {
         if self.align.is_empty() {
             return Vec::new();
         }
+        /// One partner lemma's tally: (occurrences, their verses, spelling counts, gloss counts)
+        type LemmaTally = (u32, RoaringBitmap, HashMap<u16, u32>, HashMap<u16, u32>);
         #[derive(Default)]
         struct Acc {
             /// key value id -> (occurrences, their verses, spelling counts, gloss counts)
-            by_key: HashMap<u16, (u32, RoaringBitmap, HashMap<u16, u32>, HashMap<u16, u32>)>,
+            by_key: HashMap<u16, LemmaTally>,
             aligned: u32,
             /// Editions of the profiled word that carried these alignments.
             via: Vec<String>,
@@ -2012,7 +2015,8 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         // edition -> (rendering -> count, occurrences aligned, editions of the profiled word they came from)
-        let mut per_edition: HashMap<String, (HashMap<String, u32>, u32, Vec<String>)> = HashMap::default();
+        type RenderingTally = (HashMap<String, u32>, u32, Vec<String>);
+        let mut per_edition: HashMap<String, RenderingTally> = HashMap::default();
         let occ_by_edition = self.occurrences_by_edition();
         for token in self.occ.iter() {
             if self.in_witness(token) {

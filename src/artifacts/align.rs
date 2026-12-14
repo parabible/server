@@ -73,7 +73,7 @@ impl Csr {
     }
 
     fn is_empty(&self) -> bool {
-        self.dat.as_ref().map_or(true, |d| d.is_empty())
+        self.dat.as_ref().is_none_or(|d| d.is_empty())
     }
 }
 

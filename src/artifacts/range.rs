@@ -51,6 +51,9 @@ pub struct RangeIndex {
     /// Sorted fixed-width records, binary searched. Holding these as String-keyed
     /// map entries cost ~368 MB of heap for 1.47M references; interned and mmap'd
     /// they are 17.6 MB of file-backed pages.
+    // Nothing reads this table now; it stays mapped so that an artifact
+    // directory without `refpos.bin` is still refused at startup.
+    #[allow(dead_code)]
     refpos: Mmap,
     slug2pos: Mmap,
     slug_ids: HashMap<String, u32>,
@@ -313,38 +316,6 @@ impl RangeIndex {
         out.sort_unstable();
         out.dedup();
         out
-    }
-
-    /// Position of an exact reference, e.g. `["EXO","20","13"]`.
-    pub fn position_of(&self, edition: &str, tradition: &str, reference: &[String]) -> Option<u32> {
-        let ed = *self.refpos_editions.get(edition)?;
-        let tr = *self.refpos_traditions.get(tradition)?;
-        let ref_id = *self.ref_ids.get(&reference.join("|"))?;
-        let key = (ed, tr, ref_id);
-
-        let n = self.refpos.len() / REFPOS_BYTES;
-        let record = |i: usize| -> Option<(u16, u8, u32, u32)> {
-            let base = i * REFPOS_BYTES;
-            let rec = self.refpos.get(base..base + REFPOS_BYTES)?;
-            Some((
-                u16::from_le_bytes(rec[0..2].try_into().ok()?),
-                rec[2],
-                u32::from_le_bytes(rec[4..8].try_into().ok()?),
-                u32::from_le_bytes(rec[8..12].try_into().ok()?),
-            ))
-        };
-        let (mut lo, mut hi) = (0usize, n);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let (e, t, r, _) = record(mid)?;
-            if (e, t, r) < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let (e, t, r, pos) = record(lo)?;
-        ((e, t, r) == key).then_some(pos)
     }
 
     /// First and last position covered by a book- or chapter-level key. These have
@@ -666,11 +637,6 @@ impl RangeIndex {
             .collect()
     }
 
-    /// Slug for an id from `slug_ids_for_clauses_in`.
-    pub fn slug_at(&self, id: u32) -> Option<&str> {
-        self.slugs.get(id as usize).map(String::as_str)
-    }
-
     /// Distinct second components -- chapter labels, mostly -- for a book in one
     /// edition, in reading order. Drives the chapter list in `/v1/text`
     /// navigation, which the SQL got with a GROUP BY over `ref_lookup`.
@@ -888,6 +854,7 @@ impl RangeIndex {
 
     /// The `window_size` references immediately before or after an anchor, in
     /// reading order. Returns None when the anchor is at the corresponding edge.
+    #[allow(clippy::too_many_arguments)]
     pub fn adjacent_window(
         &self,
         edition: &str,

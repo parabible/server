@@ -42,9 +42,7 @@ pub struct Entry {
     pub entry_id: u32,
     pub original_id: String,
     pub headword: String,
-    pub headword_normalized: String,
     pub part_of_speech: String,
-    pub sort_key: String,
     pub html_content: String,
 }
 
@@ -130,6 +128,9 @@ fn fields(mut rest: &[u8], count: usize) -> Vec<String> {
     }
     out
 }
+
+/// An entry beside another in its lexicon's order: its id and headword.
+type Neighbour = (u32, String);
 
 impl LexiconIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
@@ -434,9 +435,7 @@ impl LexiconIndex {
             entry_id,
             original_id: f[0].clone(),
             headword: f[1].clone(),
-            headword_normalized: f[2].clone(),
             part_of_speech: f[3].clone(),
-            sort_key: f[4].clone(),
             html_content: f[5].clone(),
         })
     }
@@ -446,7 +445,7 @@ impl LexiconIndex {
         &self,
         lexicon_slug: &str,
         entry_id: u32,
-    ) -> (Option<(u32, String)>, Option<(u32, String)>) {
+    ) -> (Option<Neighbour>, Option<Neighbour>) {
         let Some(lexicon) = self.lexicon_id(lexicon_slug) else {
             return (None, None);
         };

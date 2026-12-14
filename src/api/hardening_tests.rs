@@ -19,7 +19,7 @@ fn too_long(body: &Value) -> bool {
 /// when it has exactly those parts.
 fn chapter_and_verse<'a>(reference: &'a str, book: &str) -> Option<(&'a str, &'a str)> {
     let tail = reference.strip_prefix(book)?.trim();
-    let mut parts = tail.split(|c: char| c == ':' || c == '.');
+    let mut parts = tail.split([':', '.']);
     let (chapter, verse) = (parts.next()?, parts.next()?);
     parts.next().is_none().then_some((chapter, verse))
 }

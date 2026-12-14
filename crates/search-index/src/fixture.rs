@@ -171,7 +171,8 @@ impl Fixture {
 
         let mut tok2unit = Vec::with_capacity(count);
         let mut tok2local = Vec::with_capacity(count);
-        let mut tok2scope: Vec<Vec<u32>> = vec![Vec::with_capacity(count); N_SCOPES];
+        let mut tok2scope: Vec<Vec<u32>> =
+            (0..N_SCOPES).map(|_| Vec::with_capacity(count)).collect();
         let mut scope_raw: Vec<Vec<u32>> = vec![Vec::new(); N_SCOPES];
         let mut scope_ids: Vec<HashMap<(u32, u64), u32>> = vec![HashMap::new(); N_SCOPES];
         let mut postings: HashMap<(usize, String), Vec<u32>> = HashMap::new();

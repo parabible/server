@@ -93,7 +93,9 @@
 //! search both go through, so a group's count is a search's token count.
 
 use std::borrow::Cow;
-use crate::collections::{HashMap, HashSet};
+use crate::collections::HashMap;
+#[cfg(test)]
+use crate::collections::HashSet;
 
 use super::align::AlignIndex;
 use super::docs::DocsIndex;
@@ -263,6 +265,12 @@ impl Grouping {
         self.keys.get(phrase).map_or(phrase, String::as_str)
     }
 }
+
+/// What `RenderingGroups::explain` says of a form: the alignments it owns, the
+/// distinct lemmas it renders, its stem class's label, and its renderings as
+/// (lemma key, count), most first.
+#[cfg(test)]
+type FormExplanation<'a> = (u32, u32, &'a str, Vec<(u16, u32)>);
 
 impl RenderingGroups {
     pub fn build(docs: &DocsIndex, align: &AlignIndex, surfaces: &SurfaceTable, lemmas_table: &LemmaTable) -> Self {
@@ -482,7 +490,7 @@ impl RenderingGroups {
             let Some(groups) = by_edition.get(slug) else {
                 continue;
             };
-            let content = |form: u32| groups.forms.get(&form).map_or(true, |s| !s.is_function());
+            let content = |form: u32| groups.forms.get(&form).is_none_or(|s| !s.is_function());
             let units = by_language.entry(groups.language.clone()).or_default();
             let mut previous: Option<(u32, u32)> = None;
             for token in lo..hi {
@@ -510,11 +518,6 @@ impl RenderingGroups {
     /// Editions with groups.
     pub fn edition_count(&self) -> usize {
         self.by_edition.len()
-    }
-
-    /// The language an edition with groups is in.
-    pub fn language(&self, edition: &str) -> Option<&str> {
-        self.by_edition.get(edition).map(|g| g.language.as_str())
     }
 
     /// Whether two neighbouring words of an edition's text are one unit.
@@ -549,10 +552,10 @@ impl RenderingGroups {
         let mut content: Vec<&str> = words
             .iter()
             .copied()
-            .filter(|w| stats_of(w).map_or(true, FormStats::is_content) && !lemmas.only_adverb(&groups.language, w))
+            .filter(|w| stats_of(w).is_none_or(FormStats::is_content) && !lemmas.only_adverb(&groups.language, w))
             .collect();
         if content.is_empty() {
-            content = words.iter().copied().filter(|w| stats_of(w).map_or(true, |s| !s.is_function())).collect();
+            content = words.iter().copied().filter(|w| stats_of(w).is_none_or(|s| !s.is_function())).collect();
         }
         if content.is_empty() {
             content = words.clone();
@@ -601,7 +604,7 @@ impl RenderingGroups {
                 .and_then(|key| groups.renders.get(&(form, key)))
                 .map_or(0, |count| (*count as i64 * 1000) / (stats.freq + PRIOR_USES) as i64);
             let rank = (-specific, stats.lemmas, stats.freq);
-            if core.map_or(true, |(best, _)| rank < best) {
+            if core.is_none_or(|(best, _)| rank < best) {
                 core = Some((rank, i));
             }
         }
@@ -742,6 +745,7 @@ impl RenderingGroups {
     /// Calibration: how many aligned forms an edition has, how many distinct
     /// lemmas they render, and the forms ranked by promiscuity, most first.
     #[doc(hidden)]
+    #[cfg(test)]
     pub fn promiscuity_profile<'a>(&self, surfaces: &'a SurfaceTable, edition: &str) -> (usize, usize, Vec<(&'a str, u32)>) {
         let Some(groups) = self.by_edition.get(edition) else {
             return (0, 0, Vec::new());
@@ -752,14 +756,15 @@ impl RenderingGroups {
             .iter()
             .filter_map(|(f, stats)| Some((surfaces.form(*f)?, stats.lemmas)))
             .collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1));
+        ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
         (groups.forms.len(), lemmas.len(), ranked)
     }
 
     /// One form's statistics in an edition -- aligned tokens, distinct lemmas
     /// rendered, stem class label -- for calibration and diagnosis.
     #[doc(hidden)]
-    pub fn explain<'a>(&self, surfaces: &'a SurfaceTable, edition: &str, form: &str) -> Option<(u32, u32, &'a str, Vec<(u16, u32)>)> {
+    #[cfg(test)]
+    pub fn explain<'a>(&self, surfaces: &'a SurfaceTable, edition: &str, form: &str) -> Option<FormExplanation<'a>> {
         let groups = self.by_edition.get(edition)?;
         let id = surfaces.folded_id(form)?;
         let stats = groups.forms.get(&id)?;
@@ -769,7 +774,7 @@ impl RenderingGroups {
             .filter(|((f, _), _)| *f == id)
             .map(|((_, key), count)| (*key, *count))
             .collect();
-        renders.sort_by(|a, b| b.1.cmp(&a.1));
+        renders.sort_by_key(|a| std::cmp::Reverse(a.1));
         Some((stats.owned, stats.lemmas, surfaces.form(groups.canonical[stats.group as usize])?, renders))
     }
 }

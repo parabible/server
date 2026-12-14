@@ -56,6 +56,7 @@ fn parse_editions(input: &str, max: usize) -> Result<Vec<String>, AppError> {
 }
 
 /// Validate a feature field name (for search queries)
+#[cfg(test)]
 pub fn validate_field_name(input: &str) -> Result<&str, AppError> {
     static FIELD_REGEX: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*$").unwrap());

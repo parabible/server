@@ -84,6 +84,7 @@ impl SurfaceTable {
     }
 
     /// Distinct folded forms.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.folded.len()
     }

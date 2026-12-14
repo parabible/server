@@ -22,7 +22,6 @@ struct OrderedVerse {
     verse_id: u32,
     verse_reference: VerseReference,
     text_unit_slugs: Vec<String>,
-    corpus: String,
     corpus_rank: u8,
     order_in_tradition: u32,
 }
@@ -189,7 +188,6 @@ impl TextService {
                         verse_id: verse.verse_id,
                         verse_reference: verse.verse_reference,
                         text_unit_slugs: verse.text_unit_slugs,
-                        corpus: verse.corpus,
                         corpus_rank: verse.corpus_rank,
                         order_in_tradition: verse.order_in_tradition,
                     })
@@ -230,7 +228,6 @@ impl TextService {
                         verse_id: verse.verse_id,
                         verse_reference: verse.verse_reference,
                         text_unit_slugs: verse.text_unit_slugs,
-                        corpus: verse.corpus,
                         corpus_rank: verse.corpus_rank,
                         order_in_tradition: verse.order_in_tradition,
                     })
@@ -261,7 +258,6 @@ impl TextService {
                     verse_id: verse.verse_id,
                     verse_reference: verse.verse_reference,
                     text_unit_slugs: verse.text_unit_slugs,
-                    corpus: verse.corpus,
                     corpus_rank: verse.corpus_rank,
                     order_in_tradition: verse.order_in_tradition,
                 })
@@ -855,7 +851,6 @@ impl TextService {
                         verse_id: verse.verse_id,
                         verse_reference: verse.verse_reference,
                         text_unit_slugs: verse.text_unit_slugs,
-                        corpus: verse.corpus,
                         corpus_rank: verse.corpus_rank,
                         order_in_tradition: verse.order_in_tradition,
                     });
@@ -901,7 +896,6 @@ impl TextService {
                     verse_id: verse.verse_id,
                     verse_reference: verse.verse_reference,
                     text_unit_slugs: verse.text_unit_slugs,
-                    corpus: verse.corpus,
                     corpus_rank: verse.corpus_rank,
                     order_in_tradition: verse.order_in_tradition,
                 },
@@ -1078,12 +1072,12 @@ impl TextService {
 
                 let prev = index.checked_sub(1).map(|prev_index| {
                     format_reference(
-                        &vec![token.clone(), sections[prev_index].clone()],
+                        &[token.clone(), sections[prev_index].clone()],
                         delimiters,
                     )
                 });
                 let next = sections.get(index + 1).map(|section| {
-                    format_reference(&vec![token.clone(), section.clone()], delimiters)
+                    format_reference(&[token.clone(), section.clone()], delimiters)
                 });
 
                 Ok(NavigationInfo { prev, next })
@@ -1398,7 +1392,7 @@ fn push_edition_units(
             let total = text_units.len();
             let num_verses = *slug_verse_count.get(slug.as_str()).unwrap_or(&1);
             let per_verse = if num_verses > 0 {
-                (total + num_verses - 1) / num_verses // ceiling division
+                total.div_ceil(num_verses) // ceiling division
             } else {
                 total
             };
@@ -1825,7 +1819,6 @@ mod tests {
             verse_id,
             verse_reference: reference.iter().map(|part| (*part).into()).collect(),
             text_unit_slugs: vec![format!("slug.{verse_id}")],
-            corpus: if corpus_rank == 2 { "nt" } else { "ot" }.into(),
             corpus_rank,
             order_in_tradition,
         }
@@ -2199,7 +2192,6 @@ mod tests {
             verse_id: 1,
             verse_reference: vec!["PSA".into(), "51".into()],
             text_unit_slugs: vec!["org.psa.51.1".into()],
-            corpus: "ot".into(),
             corpus_rank: 1,
             order_in_tradition: 100,
         };
@@ -2346,7 +2338,6 @@ mod tests {
                         verse_id: 1,
                         verse_reference: vec!["Didache".into(), "3".into(), "1".into()],
                         text_unit_slugs: vec!["did.3.1".into()],
-                        corpus: "af".into(),
                         corpus_rank: 3,
                         order_in_tradition: 1,
                     }]),
@@ -2390,7 +2381,6 @@ mod tests {
                     verse_id: 1,
                     verse_reference: vec!["Gen".into(), "1".into(), "1".into()],
                     text_unit_slugs: vec!["gen.1.1".into()],
-                    corpus: "ot".into(),
                     corpus_rank: 1,
                     order_in_tradition: 1,
                 },
@@ -2400,7 +2390,6 @@ mod tests {
                     verse_id: 1,
                     verse_reference: vec!["Genesis".into(), "1".into(), "1".into()],
                     text_unit_slugs: vec!["gen.1.1".into()],
-                    corpus: "ot".into(),
                     corpus_rank: 1,
                     order_in_tradition: 1,
                 },

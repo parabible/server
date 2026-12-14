@@ -1094,10 +1094,9 @@ impl SearchIndex {
         let mut hot_uuids = Vec::new();
         let mut warm = Vec::new();
         for uuid in scope_tokens.iter() {
-            if range_token_mask
+            if !range_token_mask
                 .map(|range| range.contains(uuid))
                 .unwrap_or(true)
-                == false
             {
                 continue;
             }

@@ -66,7 +66,6 @@ impl LexiconService {
             .headwords_by_prefix(lexicons, prefix, limit)
             .into_iter()
             .map(|h| LexiconHeadwordRow {
-                lexeme_normalized: String::new(),
                 lexeme: h.lexeme,
                 lexicon_entries: h
                     .entries
@@ -110,11 +109,8 @@ impl LexiconService {
                 entry_id: entry.entry_id,
                 original_id: entry.original_id,
                 headword: entry.headword,
-                headword_normalized: entry.headword_normalized,
                 part_of_speech: entry.part_of_speech,
-                sort_key: entry.sort_key,
                 html_content: entry.html_content,
-                source_page_ref: String::new(),
             },
             nav(next),
             nav(prev),

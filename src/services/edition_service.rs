@@ -175,7 +175,7 @@ impl EditionService {
             let mut cache = self.cache.write().await;
             *cache = Some(edition_cache.clone());
         }
-        return Ok(edition_cache);
+        Ok(edition_cache)
     }
 }
 
