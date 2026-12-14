@@ -2,3 +2,8 @@ target/
 
 # Docker build artifacts
 *.tar.zst
+# Local configuration
+.env
+
+# Tooling markers
+.codex
