@@ -590,14 +590,18 @@ impl TextService {
     /// How the books `editions` cover divide up for navigation, each in the
     /// reference scheme of the edition best placed to say: the corpus's declared
     /// navigation edition (fixtures/corpora.json), else the reference edition of
-    /// the base's ordering tradition, else the base, else any displayed edition
-    /// that has the book. Read off the spine.
+    /// the ordering tradition of the first edition asked for that has the book,
+    /// else that edition. The first that has it, not the first: a book the base
+    /// lacks is read in the texts beside it, so it is numbered as the first of
+    /// those numbers it (the Psalms as the LXX has them, beside the SBLGNT), not
+    /// by a tradition no text on screen follows there. Read off the spine.
     pub async fn get_structure(&self, editions: &[String]) -> Result<StructureResponse, AppError> {
         let artifacts = &self.artifacts;
         let base = editions
             .first()
             .ok_or_else(|| AppError::BadRequest("No editions specified".into()))?;
-        let base_tradition = self.order_tradition_for(base).await?;
+        // An unknown base is refused, as it always was; the tradition is each book's own, below.
+        self.order_tradition_for(base).await?;
         let index = &artifacts.range;
         // A book's rows are found by the name the edition's references give it. That is the
         // abbreviation the book list goes by (`api/catalogue_tests.rs` holds the two together), but
@@ -631,7 +635,11 @@ impl TextService {
             {
                 candidates.push(nav);
             }
-            if let Some(reference) = artifacts.reference_edition(&base_tradition) {
+            if let Some(reference) = editions
+                .iter()
+                .find_map(|edition| span_in(edition, &names))
+                .and_then(|(_, tradition, _, _)| artifacts.reference_edition(&tradition))
+            {
                 candidates.push(reference);
             }
             candidates.extend(editions.iter().map(String::as_str));

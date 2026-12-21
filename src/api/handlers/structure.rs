@@ -13,7 +13,8 @@ use crate::validation::validate_editions;
 
 #[derive(Deserialize, IntoParams)]
 pub struct StructureParams {
-    /// Comma-separated edition slugs, base edition first (as for `/v1/text`).
+    /// Comma-separated edition slugs, base edition first (as for `/v1/text`), the rest in
+    /// the order they are read: a book the base lacks is numbered by the first that has it.
     #[param(example = "josephus.grc,josephus.whiston")]
     pub editions: String,
 }
@@ -22,8 +23,9 @@ pub struct StructureParams {
 ///
 /// For each book the chapters (and sub-chapters, where the scheme has them)
 /// come from the edition best placed to say: the corpus's declared
-/// navigation edition, else the reference edition of the base's ordering
-/// tradition, else the base itself. Each node carries the reference that
+/// navigation edition, else the reference edition of the ordering tradition
+/// of the first edition asked for that has the book, else that edition
+/// itself. Each node carries the reference that
 /// resolves to it; when a book's `scheme` is not the base edition, pass it as
 /// `scheme` to `/v1/text` so the reference is read in that edition's numbering.
 #[utoipa::path(
