@@ -2606,7 +2606,11 @@ mod tests {
 /// reference's chapter path is every token between the book and the unit
 /// (`["Ant","1","1","4"]` -> 1 > 1; `["SIR","prologue","3"]` -> prologue); a
 /// chapter-level row such as a Psalm's superscription (`["PSA","3"]`) counts
-/// toward its chapter. Nodes keep first-seen order, which is reading order.
+/// toward its chapter. A lettered part of a verse is that verse's, not a level
+/// of its own: `["EXO","28","29","a"]` is a unit of chapter 28, where reading
+/// "29" as a level made every book with such a verse look two-level, its
+/// chapters holding a chapter apiece. Nodes keep first-seen order, which is
+/// reading order.
 pub fn structure_nodes(
     book: &str,
     references: impl Iterator<Item = Vec<String>>,
@@ -2619,7 +2623,7 @@ pub fn structure_nodes(
         let path = if reference.len() == 2 {
             &reference[1..2]
         } else {
-            &reference[1..reference.len() - 1]
+            &reference[1..unit_start(&reference)]
         };
         let mut level = &mut roots;
         for (depth, token) in path.iter().enumerate() {
@@ -2640,6 +2644,19 @@ pub fn structure_nodes(
         }
     }
     roots
+}
+
+/// Where the unit begins in a reference of three tokens or more: at its last
+/// token, or at the last two when that is a letter after a verse's number
+/// (`["EXO","28","29","a"]`, verse 29a). The apps split a reference the same way.
+fn unit_start(reference: &[String]) -> usize {
+    let numbered = |token: &String| !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+    let last = reference.len() - 1;
+    if reference.len() >= 4 && !numbered(&reference[last]) && numbered(&reference[last - 1]) {
+        last - 1
+    } else {
+        last
+    }
 }
 
 #[cfg(test)]
@@ -2687,6 +2704,26 @@ mod structure_tests {
         assert_eq!(psalms[0].units, 3);
         assert_eq!(psalms[0].reference, "PSA 3");
         assert_eq!(psalms.len(), 2);
+    }
+
+    #[test]
+    fn a_lettered_verse_is_a_unit_of_its_chapter() {
+        let nodes = structure_nodes(
+            "EXO",
+            refs(&["EXO|28|28", "EXO|28|29", "EXO|28|29|a", "EXO|29|1"]),
+        );
+        assert_eq!(
+            nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["28", "29"]
+        );
+        assert_eq!(nodes[0].units, 3);
+        assert!(nodes.iter().all(|n| n.children.is_empty()));
+        // Under a level between book and unit as well, and a named chapter there is still a chapter.
+        let nodes = structure_nodes("Ant", refs(&["Ant|1|pr|1", "Ant|1|1|4", "Ant|1|1|4|a"]));
+        let chapters: Vec<&str> = nodes[0].children.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(chapters, ["pr", "1"]);
+        assert_eq!(nodes[0].children[1].units, 2);
+        assert!(nodes[0].children[1].children.is_empty());
     }
 }
 
