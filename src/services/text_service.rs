@@ -492,6 +492,15 @@ impl TextService {
             ),
         )?;
         let mut rows = self.assemble_text_rows(editions, &row_groups, &display_verses, &text_units);
+        // A passage found by a numbering none of the editions asked for has text in (`scheme`
+        // naming a text beside them: the Psalms by the LXX's chapters, asked of the SBLGNT) is
+        // rows with nothing in them. That is no content, as it is when no `scheme` is named.
+        if rows.iter().all(|row| row.is_empty()) {
+            return Err(AppError::NotFound(format!(
+                "No content found for reference '{}'",
+                reference.input
+            )));
+        }
         if lexemes {
             annotate_lexemes(&self.artifacts, &mut rows);
         }
