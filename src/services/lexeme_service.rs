@@ -1389,11 +1389,14 @@ impl<'a> Ctx<'a> {
                 (log_likelihood(info.count, f_w, f_c, n), item)
             })
             .collect();
+        // Two keys can share a label (גַּד the noun and גַּד the god), and
+        // the map's order differs between runs, so the key comes last.
         scored.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.1.count.cmp(&a.1.count))
                 .then_with(|| a.1.lexeme.cmp(&b.1.lexeme))
+                .then_with(|| a.1.key.cmp(&b.1.key))
         });
         scored.truncate(limit);
         scored.into_iter().map(|(_, item)| item).collect()
