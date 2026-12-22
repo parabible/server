@@ -70,12 +70,17 @@ them in `PB3_ARTIFACT_DIR`, and **without artifacts those tests pass without
 checking anything**, so point it at a set before trusting a green run:
 
 ```sh
-PB3_ARTIFACT_DIR=$PWD/artifacts-sample cargo test --release -- --test-threads=2
+PB3_ARTIFACT_DIR=$PWD/artifacts-sample PB3_PARTIAL_ARTIFACTS=1 \
+  cargo test --release -- --test-threads=2
 ```
 
-Against the sample, seven tests fail because they name texts only the full
-library has. The search engine's own tests (`crates/search-index`) build
-small artifact directories for themselves and need nothing.
+`PB3_PARTIAL_ARTIFACTS` says the artifacts are only a part of the library,
+as the sample is: a check that names a text they lack is then skipped (run
+with `--nocapture` to see which). Without it nothing is skipped, which is
+how to test a full build, where a missing text is a fault. CI runs the
+tests this way against the sample. The search engine's own tests
+(`crates/search-index`) build small artifact directories for themselves and
+need nothing.
 
 ## Where things are
 

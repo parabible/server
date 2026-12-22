@@ -39,6 +39,56 @@ pub(super) fn app() -> Option<Router> {
     state.clone().map(create_router)
 }
 
+/// Whether the run says its artifacts are a part of the library
+/// (`PB3_PARTIAL_ARTIFACTS` set, as CI sets it for the published sample).
+/// Then a check that names an edition they lack is skipped, and says so.
+/// Otherwise nothing is skipped: against a full build, an edition gone
+/// missing is a regression in the pipeline and fails like any other.
+pub(crate) fn partial_artifacts() -> bool {
+    std::env::var_os("PB3_PARTIAL_ARTIFACTS").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The editions a request names (`editions`, `searchEditions`, `witnesses`,
+/// `scheme`, `edition`, a term's `aligned.edition`) that the artifacts lack.
+async fn absent_editions(app: &Router, uri: &str) -> Vec<String> {
+    let (_, listed) = get(app, "/v1/editions").await;
+    let present: Vec<&str> = listed["editions"]
+        .as_array()
+        .map(|editions| editions.iter().filter_map(|e| e["slug"].as_str()).collect())
+        .unwrap_or_default();
+    let query = uri.split_once('?').map_or("", |(_, q)| q);
+    let mut absent: Vec<String> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(key, _)| {
+            matches!(
+                *key,
+                "editions" | "searchEditions" | "witnesses" | "scheme" | "edition"
+            ) || key.ends_with(".edition")
+        })
+        .flat_map(|(_, value)| value.split(','))
+        .filter(|slug| !slug.is_empty() && *slug != "all" && !present.contains(slug))
+        .map(str::to_string)
+        .collect();
+    absent.sort();
+    absent.dedup();
+    absent
+}
+
+/// True when `uri` should not be asked: the artifacts are partial and lack
+/// an edition it names (see `partial_artifacts`).
+pub(super) async fn skip_for_partial_artifacts(app: &Router, uri: &str) -> bool {
+    if !partial_artifacts() {
+        return false;
+    }
+    let absent = absent_editions(app, uri).await;
+    if absent.is_empty() {
+        return false;
+    }
+    eprintln!("skipped, the artifacts lack {}: {uri}", absent.join(", "));
+    true
+}
+
 pub(super) async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
     let response = app
         .clone()
@@ -150,9 +200,12 @@ async fn every_described_example_finds_something() {
         };
         for query in described_examples(description) {
             let uri = format!("{path}?{}", encode_query(&query));
+            tested += 1;
+            if skip_for_partial_artifacts(&app, &uri).await {
+                continue;
+            }
             let (status, body) = get(&app, &uri).await;
             failures.extend(check_found(&uri, status, &body).err());
-            tested += 1;
         }
     }
     assert!(
@@ -221,6 +274,11 @@ async fn every_try_it_out_default_succeeds() {
         let Some(uri) = try_it_out_uri(path, &item["get"]) else {
             continue;
         };
+        if skip_for_partial_artifacts(&app, &uri).await {
+            // Skipped, but the sample exists: it is not missing.
+            tested.push(path.clone());
+            continue;
+        }
         let (status, body) = get(&app, &uri).await;
         failures.extend(check_found(&uri, status, &body).err());
         tested.push(path.clone());

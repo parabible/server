@@ -2,6 +2,8 @@ target/
 
 # Docker build artifacts
 *.tar.zst
+# The sample artifacts, unpacked where the README says
+/artifacts-sample/
 # Local configuration
 .env
 

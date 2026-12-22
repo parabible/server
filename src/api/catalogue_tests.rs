@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::doc_examples::{app, artifact_dir, get};
+use super::doc_examples::{app, artifact_dir, get, partial_artifacts};
 use crate::models::reference::lookup_book_by_reference_token;
 
 /// The books an edition lists are the books it can be read in, no more and
@@ -64,8 +64,11 @@ fn a_book_goes_by_the_name_its_references_use() {
         .filter_map(|line| line.split('|').next())
         .filter(|token| !token.is_empty())
         .collect();
+    // Not vacuous. A full build names well over a hundred (every corpus);
+    // a partial one (`partial_artifacts`) only has to name some.
+    let floor = if partial_artifacts() { 0 } else { 100 };
     assert!(
-        named.len() > 100,
+        named.len() > floor,
         "the reference dictionary names {} books",
         named.len()
     );

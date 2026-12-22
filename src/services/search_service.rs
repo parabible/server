@@ -983,6 +983,10 @@ mod alignment_tests {
         let Some((artifacts, index)) = open() else {
             return;
         };
+        if crate::api::partial_artifacts() && artifacts.edition_language("bible.net").is_none() {
+            eprintln!("skipped, the artifacts lack bible.net");
+            return;
+        }
         let search = SearchService::new(artifacts.clone(), &artifact_dir().unwrap());
         assert!(search.index.set(index.clone()).is_ok());
         let editions = vec!["bible.net".to_string(), "bible.bhsa".to_string()];

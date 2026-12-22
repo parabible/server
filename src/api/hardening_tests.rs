@@ -7,7 +7,7 @@ use axum::http::{header, Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use super::doc_examples::{app, encode_query, get};
+use super::doc_examples::{app, encode_query, get, skip_for_partial_artifacts};
 
 const TEN_OT_EDITIONS: &str = "bible.bhsa,bible.rahlfs_lxx,bible.bsb,bible.net,bible.jps,bible.brenton,bible.ult,bible.ust,bible.dss.11q5,bible.sp";
 
@@ -111,7 +111,12 @@ async fn every_editions_largest_three_chapters_are_served() {
         }
     }
     // Not vacuous: most editions' windows can be written and are served.
-    assert!(served > 50, "only {served} windows served");
+    // (At least two thirds as many as there are editions: 79 for 75.)
+    let editions = editions["editions"].as_array().unwrap().len();
+    assert!(
+        served * 3 >= editions * 2,
+        "only {served} windows served for {editions} editions"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -122,7 +127,11 @@ async fn the_largest_passages_a_reader_meets_are_served() {
         "ref=Spec 1:1-3:209&editions=philo.grc,philo.yonge".to_string(),
         "ref=JW 1&editions=josephus.grc,josephus.whiston,josephus.thackeray&scheme=josephus.whiston".to_string(),
     ] {
-        let (status, body) = get(&app, &format!("/v1/text?{}", encode_query(&query))).await;
+        let uri = format!("/v1/text?{}", encode_query(&query));
+        if skip_for_partial_artifacts(&app, &uri).await {
+            continue;
+        }
+        let (status, body) = get(&app, &uri).await;
         assert_eq!(status, StatusCode::OK, "{query}: {body}");
     }
 }
@@ -131,7 +140,11 @@ async fn the_largest_passages_a_reader_meets_are_served() {
 async fn a_bulk_passage_is_refused_before_it_is_read() {
     let Some(app) = app() else { return };
     let query = format!("ref=PSA 1:1-150:6&editions={TEN_OT_EDITIONS}");
-    let (status, body) = get(&app, &format!("/v1/text?{}", encode_query(&query))).await;
+    let uri = format!("/v1/text?{}", encode_query(&query));
+    if skip_for_partial_artifacts(&app, &uri).await {
+        return;
+    }
+    let (status, body) = get(&app, &uri).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(too_long(&body), "{body}");
     assert!(

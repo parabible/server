@@ -11,6 +11,8 @@ mod determinism_tests;
 #[cfg(test)]
 mod doc_examples;
 #[cfg(test)]
+pub(crate) use doc_examples::partial_artifacts;
+#[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
 mod page_tests;
