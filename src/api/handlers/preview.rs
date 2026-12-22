@@ -520,6 +520,8 @@ fn row_of(
 #[derive(Deserialize)]
 struct Token {
     id: Option<u64>,
+    /// what stands before the word: an opening quotation mark or bracket
+    l: Option<String>,
     txt: Option<String>,
     tr: Option<String>,
     temp: Option<String>,
@@ -592,6 +594,9 @@ fn json_words(tokens: Vec<Token>, prefix: &str, hits: &HashSet<String>) -> Vec<W
     let mut out = Vec::new();
     let mut word = Word::default();
     for t in tokens {
+        // An opening mark is the leader of the word it opens, not the trailer of the one before („ [).
+        word.text
+            .push_str(t.l.as_deref().unwrap_or_default().trim_start());
         // Critical signs (⸀, ⸂ …) are not the words.
         word.text.extend(
             t.txt
@@ -952,6 +957,21 @@ mod tests {
                 ("בְּרֵאשִׁ֖ית", false, false),
                 ("בָּרָ֣א", true, false),
                 ("ὑμᾶς,", false, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_opening_mark_stays_with_the_word_it_opens() {
+        // Philo, Opif. 26: φησιν „ἐν ἀρχῇ“, and a bracketed gloss of the Septuagint's (Gen 14:2).
+        let toks: Vec<Token> = serde_json::from_str(r#"[{"id":1,"txt":"φησιν","tr":" "},{"id":2,"l":"„","txt":"ἐν","tr":" "},{"id":3,"txt":"ἀρχῇ","tr":"“ ","temp":"hot"},{"id":4,"l":"[","txt":"αὕτη","tr":"]."}]"#).unwrap();
+        assert_eq!(
+            marks(&json_words(toks, "", &HashSet::new())),
+            [
+                ("φησιν", false, false),
+                ("„ἐν", false, false),
+                ("ἀρχῇ“", true, false),
+                ("[αὕτη].", false, false)
             ]
         );
     }
