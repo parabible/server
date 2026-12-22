@@ -19,8 +19,10 @@ pub struct PageParams {
     /// editions that can be read this way.
     #[param(example = "bible.bsb")]
     pub edition: String,
-    /// A chapter, or any verse or range within it, in the edition's own
-    /// numbering; the answer is always the whole chapter.
+    /// A chapter, or any verse or range within it; the answer is the whole
+    /// chapter. Read in another edition's numbering (`scheme`), a chapter is
+    /// this edition's text of it, which can be part of one of this edition's
+    /// chapters (`from_verse`, `to_verse`) or several of them (`chapters`).
     #[serde(rename = "ref")]
     #[param(rename = "ref", example = "PSA 23")]
     pub reference: String,
@@ -38,6 +40,13 @@ pub struct PageParams {
 /// lines up. This is the edition read alone: its paragraphs and poetry lines
 /// at their levels, its headings of every rank, its notes in place.
 ///
+/// A chapter of another numbering (`scheme`) is the passage it names, as this
+/// edition has it, which need not be one of this edition's chapters:
+/// Whiston's `Ant 18.3` is sections 55-84 of the Greek's book 18 (`from_verse`,
+/// `to_verse`), his `Life 12` the Greek's sections 62-67, each a chapter
+/// (`chapters`). Part of a chapter is cut at verse markers and keeps the
+/// chapter's node and its paragraphs.
+///
 /// The chapter is [USJ](https://docs.usfm.bible/usfm/latest/usj/index.html),
 /// the JSON form of USFM, with two additions made the way USFM provides for:
 ///
@@ -50,7 +59,7 @@ pub struct PageParams {
 ///   parallel view.
 ///
 /// `navigation` names the chapters before and after, across books, in the
-/// edition's own numbering.
+/// edition's own numbering; for part of a chapter, that chapter.
 #[utoipa::path(
     get,
     path = "/v1/page",

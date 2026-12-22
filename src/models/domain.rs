@@ -192,7 +192,8 @@ pub struct EditionContent {
 #[derive(Serialize, ToSchema)]
 pub struct PageResponse {
     pub edition: String,
-    /// The chapter served, as the edition writes it (`PSA 23`).
+    /// The chapter served, as the edition writes it (`PSA 23`); when the page
+    /// holds more than one, the first.
     pub reference: String,
     /// The book as the edition's references name it.
     pub book: String,
@@ -201,14 +202,39 @@ pub struct PageResponse {
     /// it, which is not always as the reference did (`scheme`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verse: Option<String>,
+    /// When that verse is not in the page's first chapter: the chapter it is
+    /// in. A verse of another numbering is answered with its chapter there,
+    /// which can begin in an earlier chapter of this edition's (`ref=GEN
+    /// 31:55` by the English count is the Hebrew's 32:1, on the page that
+    /// begins at its 31:1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verse_chapter: Option<String>,
     /// When it named a range within the chapter: the range's last verse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub through: Option<String>,
-    /// The chapters read before and after this one, across books.
+    /// When the page holds more than one of the edition's chapters: each of
+    /// them, in order, as the edition writes it. A chapter of another
+    /// numbering can be several of this edition's (`ref=Life 12` by
+    /// Whiston's is the Greek's sections 62-67, each a chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<Vec<String>>,
+    /// When the page begins inside its (first) chapter: the verse it begins
+    /// at. A chapter of another numbering can be part of one of this
+    /// edition's (`ref=Ant 18.3` by Whiston's is sections 55-84 of the
+    /// Greek's book 18); the page keeps the chapter's node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_verse: Option<String>,
+    /// When the page ends inside its (last) chapter: the last verse it holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_verse: Option<String>,
+    /// The chapters read before and after this page, across books. A page
+    /// that is part of a chapter names that chapter: the rest of it is what
+    /// is read before or after.
     pub navigation: NavigationInfo,
-    /// The chapter as USJ, the JSON form of USFM: `{"type": "USJ", "version":
-    /// "3.1", "content": [...]}`. A book's first chapter is preceded by the
-    /// book's titles. Passed through as stored, never rebuilt.
+    /// The page as USJ, the JSON form of USFM: `{"type": "USJ", "version":
+    /// "3.1", "content": [...]}`. A page that begins a book is preceded by
+    /// the book's titles. A whole chapter is passed through as stored, never
+    /// rebuilt; part of one keeps the stored text of what it holds.
     #[schema(value_type = Object)]
     pub document: Box<serde_json::value::RawValue>,
 }

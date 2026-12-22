@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
+use crate::artifacts::range::SpineVerse;
 use crate::artifacts::{Artifacts, RangeIndex};
 use crate::error::AppError;
 use crate::models::domain::{
@@ -846,50 +847,155 @@ impl TextService {
         }
     }
 
-    /// The verses of `edition` a reference names, first and last, as the
-    /// edition itself numbers them; `None` when it has none of them.
+    /// What a page of `edition` holds for a reference (`/v1/page`); `None`
+    /// when the edition has none of the verses it names.
     ///
     /// The reference is read in the edition's own numbering unless `scheme`
     /// names another edition whose numbering it is written in (the reader's
     /// chapters may follow another text's: Psalm 23 by the English count is
-    /// the Septuagint's Psalm 22). Then it is resolved there, and the verses
+    /// the Septuagint's Psalm 22). Then it is resolved there, and its verses
     /// are the edition's that carry any of the same units.
-    pub(crate) async fn own_references(
+    ///
+    /// In the edition's own numbering the page is the chapter the reference
+    /// begins in. In another the page is the passage the reference names, or
+    /// for a verse or a range the chapter of that numbering it begins in, and
+    /// that need not be one of the edition's chapters: Whiston's chapter
+    /// `Ant 18.3` is sections 55-84 of the Greek's book 18, his `Life 12` six
+    /// of the Greek's sections, each a chapter of its own.
+    pub(crate) async fn own_passage(
         &self,
         edition: &str,
         reference: &ParsedReference,
         scheme: Option<&str>,
-    ) -> Result<Option<(VerseReference, VerseReference)>, AppError> {
+    ) -> Result<Option<OwnPassage>, AppError> {
         let order_tradition = self.order_tradition_for(edition).await?;
-        let verses = match scheme.filter(|scheme| *scheme != edition) {
-            None => {
-                self.resolve_reference(edition, &order_tradition, reference)
-                    .await?
-            }
-            Some(scheme) => {
-                let scheme_tradition = self.order_tradition_for(scheme).await?;
-                let named = self
-                    .resolve_reference(scheme, &scheme_tradition, reference)
-                    .await?;
-                let slugs = unique_slugs(
-                    named
-                        .iter()
-                        .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
-                );
-                self.fetch_ordered_verses_for_slug_overlap(
-                    &[edition.to_string()],
-                    &order_tradition,
-                    &slugs,
-                )
-                .await?
-            }
+        let Some(scheme) = scheme.filter(|scheme| *scheme != edition) else {
+            let verses = self
+                .resolve_reference(edition, &order_tradition, reference)
+                .await?;
+            let (Some(first), Some(last)) = (verses.first(), verses.last()) else {
+                return Ok(None);
+            };
+            let chapter = chapter_key(&first.verse_reference);
+            return Ok(Some(OwnPassage {
+                named: (first.verse_reference.clone(), last.verse_reference.clone()),
+                names_verses: names_verses(reference, &verses),
+                first: chapter.clone(),
+                last: chapter,
+                begins_at: None,
+                ends_before: None,
+            }));
         };
-        Ok(match (verses.first(), verses.last()) {
-            (Some(first), Some(last)) => {
-                Some((first.verse_reference.clone(), last.verse_reference.clone()))
+
+        let scheme_tradition = self.order_tradition_for(scheme).await?;
+        let named = self
+            .resolve_reference(scheme, &scheme_tradition, reference)
+            .await?;
+        let slugs_of = |verses: &[OrderedVerse]| {
+            unique_slugs(
+                verses
+                    .iter()
+                    .flat_map(|verse| verse.text_unit_slugs.iter().cloned()),
+            )
+        };
+        let own_named = self
+            .fetch_ordered_verses_for_slug_overlap(
+                &[edition.to_string()],
+                &order_tradition,
+                &slugs_of(&named),
+            )
+            .await?;
+        let (Some(named_first), Some(named_last)) = (own_named.first(), own_named.last()) else {
+            return Ok(None);
+        };
+        let names_verses = names_verses(reference, &named);
+
+        let index = &self.artifacts.range;
+        let passage_slugs = match named.first() {
+            Some(verse) if names_verses => unique_slugs(
+                rows_under(
+                    index,
+                    scheme,
+                    &scheme_tradition,
+                    &scheme_chapter(&verse.verse_reference),
+                )
+                .into_iter()
+                .flat_map(|(_, verse)| verse.text_unit_slugs),
+            ),
+            _ => slugs_of(&named),
+        };
+        let positions = index.positions_for_slugs(edition, &order_tradition, &passage_slugs);
+        let (Some(&lo), Some(&hi)) = (positions.first(), positions.last()) else {
+            return Ok(None);
+        };
+        let (Some(first), Some(last)) = (
+            index.verse_at(edition, &order_tradition, lo),
+            index.verse_at(edition, &order_tradition, hi),
+        ) else {
+            return Ok(None);
+        };
+
+        // Text of the edition's that the scheme has nothing of (the argument
+        // heading each book of the Greek Antiquities, which Whiston lacks)
+        // goes with what follows it in its chapter, or when nothing follows,
+        // with what precedes it: no text falls between two passages.
+        let reached = |verse: &SpineVerse| {
+            !index
+                .positions_for_slugs(scheme, &scheme_tradition, &verse.text_unit_slugs)
+                .is_empty()
+        };
+        // A verse is not divided: rows that share its label (a verse built
+        // as several units) go wherever any of it goes.
+        let same_verse = |a: &SpineVerse, b: &SpineVerse| a.verse_reference == b.verse_reference;
+
+        let first_chapter = chapter_key(&first.verse_reference);
+        let begins_at = match index.prefix_span(edition, &order_tradition, &first_chapter) {
+            Some((start, _)) if start < lo => {
+                let rows = rows_under(index, edition, &order_tradition, &first_chapter);
+                rows.iter()
+                    .position(|(pos, _)| *pos == lo)
+                    .and_then(|mut at| {
+                        while at > 0
+                            && (same_verse(&rows[at - 1].1, &rows[at].1)
+                                || !reached(&rows[at - 1].1))
+                        {
+                            at -= 1;
+                        }
+                        (at > 0).then(|| rows[at].1.verse_reference.clone())
+                    })
             }
             _ => None,
-        })
+        };
+        let last_chapter = chapter_key(&last.verse_reference);
+        let ends_before = match index.prefix_span(edition, &order_tradition, &last_chapter) {
+            Some((_, end)) if end > hi => {
+                let rows = rows_under(index, edition, &order_tradition, &last_chapter);
+                rows.iter()
+                    .position(|(pos, _)| *pos == hi)
+                    .and_then(|mut at| {
+                        while at + 1 < rows.len() && same_verse(&rows[at + 1].1, &rows[at].1) {
+                            at += 1;
+                        }
+                        rows[at + 1..]
+                            .iter()
+                            .any(|(_, verse)| reached(verse))
+                            .then(|| rows[at + 1].1.verse_reference.clone())
+                    })
+            }
+            _ => None,
+        };
+
+        Ok(Some(OwnPassage {
+            named: (
+                named_first.verse_reference.clone(),
+                named_last.verse_reference.clone(),
+            ),
+            names_verses,
+            first: first.verse_reference,
+            last: last.verse_reference,
+            begins_at,
+            ends_before,
+        }))
     }
 
     async fn fetch_ordered_verses_for_slug_overlap(
@@ -1242,6 +1348,78 @@ impl TextService {
             backwards,
         ))
     }
+}
+
+/// What a page of an edition holds for a reference: `TextService::own_passage`.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnPassage {
+    /// The first and last of the edition's verses the reference names.
+    pub named: (VerseReference, VerseReference),
+    /// Whether the reference names a verse or a range of verses in the
+    /// numbering it is written in, rather than a chapter of it.
+    pub names_verses: bool,
+    /// The first and last of the edition's verses the page holds. In the
+    /// edition's own numbering, where the page is always one whole chapter,
+    /// they are that chapter (`["PSA", "23"]`).
+    pub first: VerseReference,
+    pub last: VerseReference,
+    /// When the page begins after the start of the chapter `first` is in:
+    /// the verse it begins at, `first` or an earlier one the scheme has
+    /// nothing of.
+    pub begins_at: Option<VerseReference>,
+    /// When the page ends before the end of the chapter `last` is in: the
+    /// verse after it, the first that is not the page's.
+    pub ends_before: Option<VerseReference>,
+}
+
+/// The chapter of the edition's document a verse is in: its book and label.
+fn chapter_key(verse: &[String]) -> VerseReference {
+    verse.iter().take(2).cloned().collect()
+}
+
+/// The chapter of a numbering a verse is in: its reference without the last
+/// part, which for Whiston's `Ant 18.3.2` is `Ant 18.3`. A reference of two
+/// parts (a section of the Life, a psalm's title) is its own chapter.
+fn scheme_chapter(verse: &[String]) -> VerseReference {
+    let parts = if verse.len() > 2 {
+        verse.len() - 1
+    } else {
+        verse.len()
+    };
+    verse[..parts].to_vec()
+}
+
+/// Whether a reference names verses where it was resolved, rather than a
+/// chapter: a verse it names is labelled with it, while a chapter written as
+/// a verse would be (Whiston's `Ant 18.3`) is only the prefix of its verses.
+fn names_verses(reference: &ParsedReference, resolved: &[OrderedVerse]) -> bool {
+    match reference.granularity() {
+        ReferenceGranularity::Chapter => false,
+        ReferenceGranularity::VerseRange => true,
+        ReferenceGranularity::SingleVerse => {
+            let exact = reference.exact_references();
+            resolved
+                .iter()
+                .any(|verse| exact.contains(&verse.verse_reference))
+        }
+    }
+}
+
+/// The rows of a spine whose references begin with `prefix`, with their
+/// positions, in spine order.
+fn rows_under(
+    index: &RangeIndex,
+    edition: &str,
+    tradition: &str,
+    prefix: &[String],
+) -> Vec<(u32, SpineVerse)> {
+    let Some((lo, hi)) = index.prefix_span(edition, tradition, prefix) else {
+        return Vec::new();
+    };
+    (lo..=hi)
+        .filter_map(|pos| Some((pos, index.verse_at(edition, tradition, pos)?)))
+        .filter(|(_, verse)| verse.verse_reference.starts_with(prefix))
+        .collect()
 }
 
 fn unique_slugs<I>(values: I) -> Vec<String>
