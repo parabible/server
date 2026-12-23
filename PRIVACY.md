@@ -1,18 +1,15 @@
 # Privacy
 
-This says what the Parabible API server records about the people who use it,
-and how the copy of it behind parabible.com is run. Every statement about the
-server can be checked against the code in this repository; the files are named
-where they apply. Anyone else running this software decides for themselves
-what to keep, with the settings described at the end.
+This describes what the Parabible API server records and how the service
+at parabible.com is run. Other operators choose their own settings. The
+apps, hosting infrastructure, feedback and gifts use systems outside this
+repository.
 
-It also says what Parabible keeps when you send feedback or give. That is
-handled by a separate system whose code is not in this repository.
-
-In short: reading and searching need no account and set no cookies, no
-network address is stored, and nothing recorded about your use is tied to you
-from one day to the next. The exceptions are the two things you choose to
-tell us: a message you send, and a gift you give.
+Reading and searching through the API need no account. The server sets no
+cookies. Parabible keeps usage events and request logs. Both can describe
+what you read. Request logs can also contain words you looked up. The API
+uses network addresses to count visitors but has no address field in its
+events table. Feedback and gifts can include your contact details.
 
 ## What the server records
 
@@ -20,45 +17,58 @@ tell us: a message you send, and a gift you give.
 
 The Parabible apps tell the server which pages are viewed and which features
 are used, so that we can see what is worth working on. The apps send these to
-`POST /v1/e` (`src/api/handlers/events.rs`, `src/analytics.rs`). For each
-event the server stores:
+`POST /v1/e`. See the [event filters](src/api/handlers/events.rs) and
+[database writer](src/analytics.rs) for the fields below.
 
 | Stored | What it is |
 |---|---|
 | time | when the event arrived, to the second |
 | app | `desktop` or `mobile` |
 | visitor | a one-day identifier, explained below |
-| session | a random string the app makes for one browser tab, forgotten when the tab closes |
+| session | a daily hash of a random identifier the app keeps for the browser tab |
 | name | the kind of event: `pageview`, `search`, `share`, and the like |
 | path | for a page view, the page's path, which names the passage (`/GEN/1`) |
-| referrer | for the first page view of a visit, the site it came from (its host name only) or a campaign's `utm_source` |
+| referrer | for the first page view of a visit, a referring host name or short campaign label from `utm_source` |
 | country | a two-letter country code, as Cloudflare reports it |
 | device | `phone`, `tablet` or `desktop`, as the app measures the screen |
 | browser, os | the family of each (`Firefox`, `Android`), worked out from the browser's user agent, which is not itself stored |
-| props | a few details of the event: the texts on screen, a search's scope and range and how many terms it has and which features they use, which guide was opened, that the feedback form was opened or a message sent (never what it said) |
+| props | selected details such as editions, search features, scope, range, term and result counts, an error code, which guide was opened, how a link was shared, or the category of feedback |
 
-A search event records the shape of the search, not the words searched for.
+The API accepts known events and filters the properties allowed for each.
+Search events describe how a search was set up. The server discards properties
+for search words, feedback messages and contact details. A page view can
+include a passage path and a referring host or campaign label. Clients supply
+these values, so a distinctive label or combination of events could still
+identify someone.
 
-**The visitor identifier.** To count visitors without knowing who they are,
-the server hashes together the requesting address, the browser's user agent
-and a random value made fresh each day (SHA-256; `visitor` in
-`src/analytics.rs`). Only the hash is stored. The day's random value is
-deleted when the next day's first event arrives, after which no one, we
-included, can work out which address a stored hash came from, or tell that
-two days' visits were the same person's. The address is used for this and is
-not stored.
+**Visitor and session counts.** The API computes separate visitor and session
+identifiers using SHA-256 and a daily random value. The visitor count uses
+the address supplied by the proxy and the browser’s user agent. The session
+count uses the app’s tab identifier. Incoming batches wait briefly in memory
+before the writer saves the hashes in SQLite. It keeps the random value
+in the same database and deletes older values on a successful write for
+a new UTC day. A tab left open across midnight gets a different stored
+identifier. Timing, passages, device information and other details may still
+allow activity to be linked.
 
-Events from known crawlers are dropped. The apps send nothing while being
+These changes apply to newly recorded events once this version is deployed.
+Older records may contain the original tab identifier, additional properties
+and less restricted paths or referral information. Upgrading does not
+rewrite those records.
+
+The API filters common crawler user agents. The apps send nothing while being
 developed or driven by automation. There is no setting in the apps to turn
 events off; blocking requests to `/v1/e` stops them and breaks nothing.
 
 ### Request logs
 
-For each request it answers, the server writes a log line saying what was
-asked for: the passage and texts of a reading request; the terms, scope,
-range and number of results of a search; the word of a lexeme profile. These
-lines hold no address, no user agent and no identifier, so they say what was
-read and searched for but not by whom.
+At the default log level the server records details of some requests, including
+passages, editions, lexeme lookups, search scope and range, and result counts.
+It omits the search terms field at this level. Debug logging can include
+search terms and full request URLs. Error messages may include input supplied
+in a request. Earlier versions logged search terms by default. Logs and events
+can sometimes be correlated by time. Proxy and hosting logs are configured
+separately.
 
 ### What the server does not do
 
@@ -71,16 +81,16 @@ advertising or analytics companies.
   read only by a private dashboard. Counts drawn from them (how many
   visitors, which books, which countries) are also shown on a private page
   kept with the feedback, which asks for them each time it is opened and
-  stores none of them. They are not deleted on a schedule; the
-  file stops growing at a fixed size (one gigabyte unless set otherwise),
-  after which new events are dropped rather than old ones removed.
+  stores none of them. There is no scheduled deletion. The
+  main database has a growth limit (1,024 MiB by default). Batches that
+  would exceed it are dropped. Old events stay in the file.
 - Request logs are kept on the same machine.
 - Requests reach the API, and the apps reach their readers, through
   Cloudflare, which as the network provider handles the address of every
   request and keeps copies of responses to answer repeat requests faster.
   The country code above comes from Cloudflare. Cloudflare's own privacy
   policy covers what it does with that traffic.
-- Nothing recorded is sold or shared.
+- Parabible does not sell usage records. The service providers described here process data to run the service.
 
 ## Feedback
 
@@ -139,26 +149,31 @@ beside your name. No one is sent those notes unless they said yes.
 - They are kept until deleted. Write to james@parabible.com and he will
   delete what Parabible holds about you. Donorbox and Stripe keep their own
   records of a gift, which Parabible cannot delete.
-- Nothing is sold or shared.
+- Parabible does not sell feedback or gift records.
 
 ## In the apps
 
-The apps keep your settings (which texts are open, and the like) in your
-browser's storage, on your device; the mobile app also keeps copies of what
-you have read so it can work offline. None of that is sent to us. The desktop
-app and the Support page load the Ubuntu typeface from Google Fonts, so
-Google receives those requests. Sending feedback and giving are described
+The apps keep settings such as open texts in your browser’s storage. The
+mobile app also keeps copies of what you have read so it can work offline.
+The API receives requests for the texts you open, and usage events can
+include the editions on display. The desktop app and the Support page load
+the Ubuntu typeface from Google Fonts, so Google receives those requests. Sending feedback and giving are described
 above.
 
 ## Running your own copy
 
 - `ANALYTICS_DB` names the file usage events are stored in. Unset, the
   server accepts events and discards them.
-- `ANALYTICS_MAX_MB` caps that file's size.
+- `ANALYTICS_MAX_MB` limits growth of the main database in MiB. It defaults
+  to 1024 (1 GiB). Allow separate space for journals, logs and backups.
+  Lowering the setting does not shrink an existing file or remove events.
+- Protect the database, dashboard and backups. If you use analytics, have
+  your reverse proxy replace client-supplied forwarding and country headers
+  and restrict direct access to the server.
 - `RUST_LOG` sets how much is logged.
 
 ## Questions
 
 Write to james@parabible.com.
 
-*Last revised 16 December 2026.*
+*Last revised 22 December 2026.*

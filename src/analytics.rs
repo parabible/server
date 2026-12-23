@@ -3,7 +3,7 @@
 //! stored: a visitor is a hash of the day's salt, the address and the user
 //! agent, so one person is one visitor for a day and a stranger the next.
 //! The salt lives in the database, so a restart keeps a day's visitors whole,
-//! and the day before's is deleted with the first event of a new day.
+//! and the previous salt is removed on the next successful daily write.
 //!
 //! The file is opened in rollback-journal mode, not WAL, so Grafana can read
 //! it from a read-only mount: a WAL reader needs to write the `-shm` file.
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS events (
     ts       INTEGER NOT NULL, -- unix seconds
     app      TEXT NOT NULL,    -- desktop | mobile
     visitor  TEXT NOT NULL,    -- the day's hash of address and user agent
-    session  TEXT NOT NULL,    -- the client's, one per tab
+    session  TEXT NOT NULL,    -- daily hash of the client's tab id
     name     TEXT NOT NULL,    -- pageview, search, ...
     path     TEXT,
     referrer TEXT,             -- a host, or a campaign's utm_source
@@ -100,6 +100,10 @@ pub struct Analytics {
 }
 
 impl Analytics {
+    pub fn enabled(&self) -> bool {
+        self.queue.is_some()
+    }
+
     pub fn disabled() -> Self {
         Self {
             queue: None,
@@ -231,14 +235,17 @@ fn write(conn: &mut Connection, submissions: &[Submission]) -> rusqlite::Result<
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )?;
         for Submission { ts, visit, events } in submissions {
-            let visitor = visitor(&salt(&tx, ts / 86_400)?, &visit.address, &visit.user_agent);
+            let daily = salt(&tx, ts / 86_400)?;
+            let visitor = identifier(&daily, &visit.address, &visit.user_agent);
+            // A tab may stay open across midnight. Never persist its raw ID.
+            let session = identifier(&daily, "session", &visit.session);
             let (browser, os) = (browser(&visit.user_agent), os(&visit.user_agent));
             for event in events {
                 insert.execute(params![
                     ts,
                     visit.app,
                     visitor,
-                    visit.session,
+                    session,
                     event.name,
                     event.path,
                     event.referrer,
@@ -267,12 +274,12 @@ fn salt(conn: &Connection, day: i64) -> rusqlite::Result<Vec<u8>> {
     })
 }
 
-fn visitor(salt: &[u8], address: &str, user_agent: &str) -> String {
+fn identifier(salt: &[u8], key: &str, value: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(salt);
-    hash.update(address.as_bytes());
+    hash.update(key.as_bytes());
     hash.update([0]);
-    hash.update(user_agent.as_bytes());
+    hash.update(value.as_bytes());
     hash.finalize()[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -431,7 +438,9 @@ mod tests {
     #[test]
     fn the_store_stops_growing_at_its_cap() {
         let path = scratch_db("cap");
-        let cap = 64 * 1024;
+        // Allow one full transaction including the index and daily session
+        // hashes. A smaller cap can reject even the very first batch.
+        let cap = 128 * 1024;
         let analytics = Analytics::open(path.to_str().unwrap(), cap).unwrap();
         for i in 0..2_000 {
             analytics.submit(submission(
@@ -442,7 +451,7 @@ mod tests {
         analytics.close();
         assert!(std::fs::metadata(&path).unwrap().len() <= cap);
         let kept = event_count(&path);
-        assert!(kept > 0 && kept < 4_000, "kept {kept}");
+        assert!((FLUSH_EVENTS as i64..2_000).contains(&kept), "kept {kept}");
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -466,6 +475,27 @@ mod tests {
         }
         analytics.close();
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn one_tab_gets_a_different_stored_id_each_utc_day() {
+        let mut conn = memory();
+        let rows = [1, 2, 86_400].map(|ts| Submission {
+            ts,
+            ..submission("1.2.3.4", &["pageview"])
+        });
+        write(&mut conn, &rows).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT session FROM events ORDER BY ts")
+            .unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        assert!(ids.iter().all(|id| id != "s1"));
     }
 
     #[test]
