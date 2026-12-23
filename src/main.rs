@@ -21,11 +21,11 @@ use crate::config::CONFIG;
 
 #[tokio::main]
 async fn main() {
-    // Initialize tracing
+    // Load file settings before the tracing filter or any lazy configuration.
+    dotenvy::dotenv().ok();
     tracing_subscriber::registry()
         .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with(tracing_subscriber::fmt::layer().json())
         .init();

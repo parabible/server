@@ -263,8 +263,11 @@ pub(crate) async fn run_search(
             .await?;
     }
 
-    let terms_json = serde_json::to_string(&terms.iter().map(|t| &t.features).collect::<Vec<_>>())
-        .unwrap_or_default();
+    // Preserve the dashboard field only when detailed logging is requested.
+    let terms_json = tracing::enabled!(tracing::Level::DEBUG).then(|| {
+        let features: Vec<_> = terms.iter().map(|term| &term.features).collect();
+        serde_json::to_string(&features).unwrap_or_default()
+    });
     let term_count = terms.len();
     let (page, page_size) = validate_pagination(params.page, params.page_size)?;
 
@@ -311,7 +314,7 @@ pub(crate) async fn run_search(
         primary_edition = %primary_edition,
         scope = ?params.scope,
         term_count = term_count,
-        search_terms = %terms_json,
+        search_terms = terms_json.as_deref(),
         range = ?params.range,
         result_count = total,
         page = page,

@@ -23,7 +23,6 @@ pub struct Config {
 }
 
 pub static CONFIG: Lazy<Config> = Lazy::new(|| {
-    dotenvy::dotenv().ok();
     Config {
         artifact_dir: std::env::var("ARTIFACT_DIR")
             .ok()
@@ -34,9 +33,8 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
             .ok()
             .and_then(|mb| mb.parse::<u64>().ok())
             .filter(|&mb| mb > 0)
-            .unwrap_or(1024)
-            * 1024
-            * 1024,
+            .and_then(|mb| mb.checked_mul(1024 * 1024))
+            .unwrap_or(1024 * 1024 * 1024),
         compute_permits: std::env::var("COMPUTE_PERMITS")
             .ok()
             .and_then(|p| p.parse().ok())

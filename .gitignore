@@ -1,11 +1,22 @@
+# Rust, local releases and unpacked data
 target/
-
-# Docker build artifacts
 *.tar.zst
-# The sample artifacts, unpacked where the README says
+/artifacts/
 /artifacts-sample/
-# Local configuration
-.env
+/.sample.*/
 
-# Tooling markers
+# Local configuration and developer tools
+.env
+.env.*
+!.env.example
+.claude/
 .codex
+*.log
+
+# Optional analytics store, including SQLite journal and WAL files
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
