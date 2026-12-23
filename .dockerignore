@@ -1,25 +1,15 @@
-# Build artifacts
-target/
-
-# Version control
-.git/
-.gitignore
-
-# Environment files (secrets)
-.env
-
-# Documentation
-*.md
-
-# Editor/IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Claude
-.claude/
-
-# Misc
-*.rs.bk
-Cargo.lock.bak
+# Only build inputs belong in the Docker context.
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!NOTICE.md
+!src/
+!src/**
+!crates/
+!crates/search-index/
+!crates/search-index/Cargo.toml
+!crates/search-index/src/
+!crates/search-index/src/**
+!scripts/
+!scripts/license_notices.py

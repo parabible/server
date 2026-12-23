@@ -8,7 +8,7 @@ WORKDIR /app
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
-    libssl-dev \
+    python3 \
     && rm -rf /var/lib/apt/lists/*
 
 # Cache dependencies by copying only Cargo files first
@@ -35,6 +35,13 @@ RUN cargo build --profile production --locked
 # Strip the binary for smaller size
 RUN strip target/production/parabible-server
 
+# Carry the notices for the compiled application, embedded assets and
+# resolved dependency versions into the runtime image.
+COPY LICENSE NOTICE.md ./notices/
+COPY scripts/license_notices.py ./scripts/
+RUN cp src/preview/assets/SBL_BLit.LICENSE.txt src/preview/assets/UFL.txt notices/ && \
+    python3 scripts/license_notices.py > notices/THIRD-PARTY.txt
+
 # =============================================================================
 # Stage 2: Runtime Environment (Distroless)
 # =============================================================================
@@ -45,7 +52,8 @@ WORKDIR /app
 # Copy the compiled binary
 COPY --from=builder /app/target/production/parabible-server /app/parabible-server
 
-# Distroless runs as nonroot by default
+COPY --from=builder /app/notices /usr/share/doc/parabible-server
+
 USER nonroot
 
 # Expose the API port
@@ -54,7 +62,7 @@ EXPOSE 3000
 # Environment variables with defaults
 ENV HOST=0.0.0.0 \
     PORT=3000 \
-    RUST_LOG=info,tower_http=debug \
+    RUST_LOG=info \
     ARTIFACT_DIR=/artifacts
 
 # Run the server
