@@ -4,70 +4,43 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  # The sample artifacts the server's tests read: a release of this
-  # repository carrying parabible-sample-artifacts.tar.zst. Pinned, so a new
-  # sample is a change made here, not something CI picks up by itself.
-  SAMPLE_RELEASE: sample-2026-12-14
 
 jobs:
-  lint:
-    name: Format, lints, search engine
+  quality:
+    name: Format, Clippy and dependency notices
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # Lints follow the current toolchain, as they do at a desk.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The engine's tests build their own artifact directories.
-      - run: cargo test -p parabible-search-index --locked
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all --check
+      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - run: python3 scripts/license_notices.py > target/THIRD-PARTY.txt
 
-  test:
-    name: Server against the sample
+  tests:
+    name: Workspace tests on Rust 1.84
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # The minimum the crate declares, and what the Docker image builds with.
-      - uses: dtolnay/rust-toolchain@1.84
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Cache the sample artifacts
-        id: sample
-        uses: actions/cache@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          path: artifacts-sample
-          key: sample-artifacts-${{ env.SAMPLE_RELEASE }}
-
-      - name: Download the sample artifacts
-        if: steps.sample.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$SAMPLE_RELEASE" \
-            --pattern parabible-sample-artifacts.tar.zst --dir "$RUNNER_TEMP"
-          tar --zstd -xf "$RUNNER_TEMP/parabible-sample-artifacts.tar.zst"
-          test -f artifacts-sample/MANIFEST.json
-
-      # Without artifacts these tests pass without checking anything, so the
-      # run fails above if the sample is missing rather than going green.
-      # The sample is a part of the library: checks that name editions it
-      # lacks are skipped (PB3_PARTIAL_ARTIFACTS), and run in full against a
-      # full build.
-      - name: Test
+          persist-credentials: false
+      - run: rustup toolchain install 1.84 --profile minimal
+      - name: Download and verify the public sample
+        run: ./scripts/unpack_sample.sh
+      - name: Test the workspace with the sample
         env:
           PB3_ARTIFACT_DIR: ${{ github.workspace }}/artifacts-sample
           PB3_PARTIAL_ARTIFACTS: "1"
-        run: cargo test --release --workspace --locked -- --test-threads=2
+        run: cargo +1.84 test --workspace --release --locked -- --test-threads=2 --nocapture
