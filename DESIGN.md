@@ -18,7 +18,7 @@ record the measurements behind the move and how it was made.
 | Technology | Version | Purpose |
 |------------|---------|---------|
 | **Rust** | 2021 edition | Systems programming language with memory safety |
-| **Axum** | 0.7 | Async web framework built on Tower/Hyper |
+| **Axum** | 0.8 | Async web framework built on Tower/Hyper |
 | **Serving artifacts** | memmap2, CRoaring (pinned `=2.6.0`), roaring | Read-only data built by `data3`, mapped rather than loaded |
 | **Tokio** | 1.x | Async runtime |
 
@@ -674,7 +674,8 @@ where an unknown value is simply an empty term.
 
 ### 8.3 CORS Configuration
 
-Tower-http CORS middleware configured for frontend origins.
+Any origin may call the API (Tower-http's `CorsLayer`): it is public, and there
+are no cookies or sign-in for another site to borrow.
 
 ## 9. Future Considerations
 
