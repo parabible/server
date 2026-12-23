@@ -6,8 +6,9 @@ This document describes the technical architecture and design decisions for the 
 
 Everything the server serves is read from **compiled artifacts** built by `data3`
 (`rebuild-artifacts.sh` / `pb3-compile`) and memory-mapped at startup. There is
-no database. The server served from ClickHouse until October 2026;
-[INDEX_REDESIGN.md](INDEX_REDESIGN.md) and [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
+no database for reads or searches. Optional analytics use a separate SQLite file.
+The server served from ClickHouse until October 2026.
+[INDEX_REDESIGN.archive.md](INDEX_REDESIGN.archive.md) and [MIGRATION_PLAN.archive.md](MIGRATION_PLAN.archive.md)
 record the measurements behind the move and how it was made.
 
 ## 2. Technology Stack

@@ -1,6 +1,9 @@
 # Migration Plan — from ClickHouse image to compiled artifacts
 
-Companion to [INDEX_REDESIGN.md](INDEX_REDESIGN.md), which holds the measurements and
+> **Archived migration plan.** The server migration is complete.
+> See [DESIGN.md](DESIGN.md) for the current architecture.
+
+Companion to [INDEX_REDESIGN.archive.md](INDEX_REDESIGN.archive.md), which holds the measurements and
 the artifact designs. This document covers **how to get there** across four places:
 
 | target | what changes |
@@ -91,7 +94,7 @@ builders/*/output/data.db  ──► pb3-compile ──►  artifacts/          
 ```
 
 Artifact inventory and measured access costs are in
-[INDEX_REDESIGN.md §7b](INDEX_REDESIGN.md); the totals are ~410 MB uncompressed, and
+[INDEX_REDESIGN.archive.md §7b](INDEX_REDESIGN.archive.md); the totals are ~410 MB uncompressed, and
 every endpoint is a key→blob or array lookup.
 
 ---
@@ -131,7 +134,7 @@ builders/*/output/data.db  ──► master_ingest.py (normalise only)  ──�
 ### 4.2 Compiler stages
 
 Each stage is independently testable and corresponds to a prototype already built
-and benchmarked (see [INDEX_REDESIGN.md §9](INDEX_REDESIGN.md)):
+and benchmarked (see [INDEX_REDESIGN.archive.md §9](INDEX_REDESIGN.archive.md)):
 
 | stage | output | prototype |
 |---|---|---|
@@ -207,7 +210,7 @@ Both are behavioural changes, not refactors, and need fixture updates:
   scope may match across editions. Two `expected_empty` fixtures in
   `scripts/benchmark_search.sh` become non-empty (890 and 1,862).
 - **Range resolution is positional**, with per-corpus fallback defaulting to the ENG
-  versification. See [INDEX_REDESIGN.md §6.4](INDEX_REDESIGN.md).
+  versification. See [INDEX_REDESIGN.archive.md §6.4](INDEX_REDESIGN.archive.md).
 
 `scripts/benchmark_search.sh` should be regenerated with `UPDATE_EXPECTED=1` **only
 after** the new results are checked against ClickHouse ground truth — the fixture is a

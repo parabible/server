@@ -1,7 +1,7 @@
 # Index Redesign — Findings and Recommended Changes
 
 Status: **implemented.** The server now serves only from the compiled artifacts
-and contains no ClickHouse code (October 2026); see [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
+and contains no ClickHouse code (October 2026); see [MIGRATION_PLAN.archive.md](MIGRATION_PLAN.archive.md)
 §9c and [DESIGN.md](DESIGN.md) §3. This document is kept as the record of the
 measurements and designs behind that change, which were taken against the
 ClickHouse deployment of the time.
