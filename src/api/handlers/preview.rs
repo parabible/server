@@ -188,6 +188,9 @@ fn png_response(body: Vec<u8>, max_age: u32) -> Response {
 }
 
 async fn respond(state: Arc<AppState>, params: PreviewParams) -> Response {
+    if !preview::ready() {
+        return png_response(FALLBACK.to_vec(), 3_600);
+    }
     let job_state = Arc::clone(&state);
     let png = state
         .compute

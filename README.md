@@ -87,6 +87,7 @@ Process settings take precedence over a local `.env` file. See [.env.example](.e
 |---|---|---|
 | `ARTIFACT_DIR` | `/artifacts` | The artifacts to serve. The server will not start without them. |
 | `HOST`, `PORT` | `0.0.0.0`, `3000` | Where to listen. |
+| `PREVIEW_FONT` | `assets/fonts/SBL_BLit.ttf` | The Hebrew and Greek font of link-preview cards. Without it the server runs and every card is the fixed one. |
 | `COMPUTE_PERMITS` | the cores available | Requests' work that may run at once; half of it may be heavy work. |
 | `REQUEST_TIMEOUT_SECS` | `8` in release, `300` in debug and tests | The longest a request may take. |
 | `ANALYTICS_DB` | unset | A SQLite file for the apps' usage events; unset, they are discarded. See [PRIVACY.md](PRIVACY.md). |
@@ -159,10 +160,12 @@ That licence covers the code only:
 - The texts and lexicons the server reads belong to their publishers and keep
   their own terms. Each edition's are in the `license` field of
   `/v1/editions`.
-- The fonts drawn on preview cards, in `src/preview/assets/`, keep theirs:
-  Ubuntu under the Ubuntu Font Licence (`UFL.txt`), and SBL BibLit under its
-  own licence (`SBL_BLit.LICENSE.txt`). Commercial use of SBL BibLit requires
-  a separate licence.
+- The fonts drawn on preview cards keep theirs. Ubuntu, in
+  `src/preview/assets/`, is under the Ubuntu Font Licence (`UFL.txt`). SBL
+  BibLit, in `assets/fonts/`, is under its own licence
+  (`SBL_BLit.LICENSE.txt`), and commercial use of it requires a separate one.
+  It is not compiled into the server, which reads it at startup and runs
+  without it.
 
 See [NOTICE.md](NOTICE.md) for credits and distribution instructions.
 The image includes application, font and dependency notices in

@@ -5,20 +5,22 @@
 //!
 //! Text is shaped with rustybuzz (HarfBuzz's shaping in Rust), so Hebrew points
 //! and cantillation sit where the font places them, and each glyph's outline is
-//! filled with tiny-skia. No browser and no system fonts: the fonts are built
-//! in (src/preview/assets).
+//! filled with tiny-skia. No browser and no system fonts: Ubuntu is built in
+//! (src/preview/assets), and SBL BibLit, whose licence is for non-commercial
+//! use, is read from `PREVIEW_FONT` (assets/fonts).
 
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
 use std::sync::OnceLock;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 
+use crate::config::CONFIG;
+
 pub const WIDTH: u32 = 1200;
 pub const HEIGHT: u32 = 630;
 const BAND: f32 = 120.0;
 const PAD: f32 = 48.0;
 
-static BIBLIT: &[u8] = include_bytes!("assets/SBL_BLit.ttf");
 static UBUNTU: &[u8] = include_bytes!("assets/Ubuntu-Regular.ttf");
 static UBUNTU_MEDIUM: &[u8] = include_bytes!("assets/Ubuntu-Medium.ttf");
 static UBUNTU_BOLD: &[u8] = include_bytes!("assets/Ubuntu-Bold.ttf");
@@ -32,18 +34,40 @@ pub enum Font {
     UbuntuBold,
 }
 
+/// The fonts, in the order of `Font`; `None` when SBL BibLit cannot be read.
+fn faces() -> Option<&'static [Face<'static>; 4]> {
+    static FACES: OnceLock<Option<[Face<'static>; 4]>> = OnceLock::new();
+    FACES
+        .get_or_init(|| {
+            let path = &CONFIG.preview_font;
+            let biblit = match read_font(path) {
+                Ok(face) => face,
+                Err(err) => {
+                    tracing::warn!(%err, path, "no font for preview cards; serving the fixed card");
+                    return None;
+                }
+            };
+            let load = |data: &'static [u8]| Face::from_slice(data, 0).expect("built-in font");
+            Some([biblit, load(UBUNTU), load(UBUNTU_MEDIUM), load(UBUNTU_BOLD)])
+        })
+        .as_ref()
+}
+
+/// A font file, kept for the life of the process.
+fn read_font(path: &str) -> Result<Face<'static>, String> {
+    let data = std::fs::read(path).map_err(|err| err.to_string())?;
+    // Parsed before it is leaked, so a file that is no font is not kept.
+    Face::from_slice(&data, 0).ok_or("not a font")?;
+    Ok(Face::from_slice(data.leak(), 0).expect("parsed above"))
+}
+
+/// Whether cards can be drawn. The first call reads the font.
+pub fn ready() -> bool {
+    faces().is_some()
+}
+
 fn face(font: Font) -> &'static Face<'static> {
-    static FACES: OnceLock<[Face<'static>; 4]> = OnceLock::new();
-    let faces = FACES.get_or_init(|| {
-        let load = |data: &'static [u8]| Face::from_slice(data, 0).expect("built-in font");
-        [
-            load(BIBLIT),
-            load(UBUNTU),
-            load(UBUNTU_MEDIUM),
-            load(UBUNTU_BOLD),
-        ]
-    });
-    &faces[font as usize]
+    &faces().expect("cards are drawn only when `ready`")[font as usize]
 }
 
 /// A word of a passage, and whether the search found it or a word aligned to what it found.
@@ -635,6 +659,13 @@ mod tests {
             ],
             rows: vec![row; rows],
         }
+    }
+
+    #[test]
+    fn a_missing_or_broken_font_is_an_error_and_not_a_panic() {
+        assert!(read_font("assets/fonts/absent.ttf").is_err());
+        assert!(read_font("Cargo.toml").is_err());
+        assert!(read_font("assets/fonts/SBL_BLit.ttf").is_ok());
     }
 
     #[test]

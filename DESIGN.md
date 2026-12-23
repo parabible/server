@@ -532,6 +532,7 @@ Environment-based configuration with sensible defaults:
 | `ARTIFACT_DIR` | `/artifacts` | Serving artifacts built by data3 (`pb3-compile`); the server will not start without them |
 | `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `3000` | Server port |
+| `PREVIEW_FONT` | `assets/fonts/SBL_BLit.ttf` | The preview cards' Hebrew and Greek font, read at startup rather than compiled in because its licence is not the code's; without it every card is the fixed one |
 | `COMPUTE_PERMITS` | the cores available | Request jobs that may run at once (§7.4); half of them, at least one, may be heavy |
 | `REQUEST_TIMEOUT_SECS` | `8` (`300` in a debug build) | The longest a request may take (§7.4); a job waits at most 3/8 of it for a permit |
 | `ANALYTICS_DB` | unset | The SQLite file analytics events go to; unset, they are dropped |

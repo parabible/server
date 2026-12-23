@@ -4,6 +4,9 @@
 !Cargo.lock
 !LICENSE
 !NOTICE.md
+!assets/
+!assets/fonts/
+!assets/fonts/**
 !src/
 !src/**
 !crates/

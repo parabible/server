@@ -8,6 +8,10 @@ pub struct Config {
     /// The serving artifacts built by data3 (`pb3-compile`). Every endpoint
     /// reads them; the server will not start without them.
     pub artifact_dir: String,
+    /// The Hebrew and Greek font of the link-preview cards (`PREVIEW_FONT`).
+    /// Its licence is not the code's, so it is read at run time and not
+    /// compiled in; without it every card is the fixed one.
+    pub preview_font: String,
     /// The SQLite file analytics events go to (see `crate::analytics`).
     /// Unset, events are accepted and dropped.
     pub analytics_db: Option<String>,
@@ -28,6 +32,10 @@ pub static CONFIG: Lazy<Config> = Lazy::new(|| {
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "/artifacts".into()),
+        preview_font: std::env::var("PREVIEW_FONT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "assets/fonts/SBL_BLit.ttf".into()),
         analytics_db: std::env::var("ANALYTICS_DB").ok().filter(|v| !v.is_empty()),
         analytics_max_bytes: std::env::var("ANALYTICS_MAX_MB")
             .ok()

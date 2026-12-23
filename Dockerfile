@@ -35,11 +35,12 @@ RUN cargo build --profile production --locked
 # Strip the binary for smaller size
 RUN strip target/production/parabible-server
 
-# Carry the notices for the compiled application, embedded assets and
+# Carry the notices for the compiled application, fonts and
 # resolved dependency versions into the runtime image.
 COPY LICENSE NOTICE.md ./notices/
 COPY scripts/license_notices.py ./scripts/
-RUN cp src/preview/assets/SBL_BLit.LICENSE.txt src/preview/assets/UFL.txt notices/ && \
+COPY assets/fonts ./assets/fonts
+RUN cp assets/fonts/SBL_BLit.LICENSE.txt src/preview/assets/UFL.txt notices/ && \
     python3 scripts/license_notices.py > notices/THIRD-PARTY.txt
 
 # =============================================================================
@@ -51,6 +52,10 @@ WORKDIR /app
 
 # Copy the compiled binary
 COPY --from=builder /app/target/production/parabible-server /app/parabible-server
+
+# The preview cards' Hebrew and Greek font, a separate work under its own
+# licence, which travels with it. The server reads it at startup.
+COPY --from=builder /app/assets/fonts /app/assets/fonts
 
 COPY --from=builder /app/notices /usr/share/doc/parabible-server
 

@@ -37,6 +37,8 @@ async fn main() {
         request_timeout_secs = CONFIG.request_timeout.as_secs(),
         "Request limits"
     );
+    // Read the preview cards' font now, so a missing one is reported here.
+    preview::ready();
     // The first profile would otherwise build these tables itself.
     let warm = Arc::clone(&state);
     tokio::spawn(async move {
