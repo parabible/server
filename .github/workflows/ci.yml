@@ -30,17 +30,17 @@ jobs:
       - run: python3 scripts/license_notices.py > target/THIRD-PARTY.txt
 
   tests:
-    name: Workspace tests on Rust 1.84
+    name: Workspace tests on Rust 1.100
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.84 --profile minimal
+      - run: rustup toolchain install 1.100 --profile minimal
       - name: Download and verify the public sample
         run: ./scripts/unpack_sample.sh
       - name: Test the workspace with the sample
         env:
           PB3_ARTIFACT_DIR: ${{ github.workspace }}/artifacts-sample
           PB3_PARTIAL_ARTIFACTS: "1"
-        run: cargo +1.84 test --workspace --release --locked -- --test-threads=2 --nocapture
+        run: cargo +1.100 test --workspace --release --locked -- --test-threads=2 --nocapture

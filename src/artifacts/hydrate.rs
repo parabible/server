@@ -85,7 +85,7 @@ impl HydrateIndex {
                 .collect(),
             slug_ids: read_index(dir, "slugs.txt")?,
         };
-        if index.keys.len() % KEY_BYTES != 0 {
+        if !index.keys.len().is_multiple_of(KEY_BYTES) {
             return Err(AppError::Internal(
                 "units.idx is not a whole number of records".into(),
             ));

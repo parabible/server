@@ -131,7 +131,8 @@ impl Analytics {
         conn.execute_batch(SCHEMA)?;
         // Per connection, and only the writer's grows the file. A cap below
         // the current size holds it where it is.
-        let page_size: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let max_bytes = i64::try_from(max_bytes).unwrap_or(i64::MAX);
         conn.pragma_update(
             None,
             "max_page_count",

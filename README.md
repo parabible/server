@@ -41,7 +41,7 @@ only trusted artifacts. Stop the server before replacing mapped files.
 
 ### Run with Rust
 
-Install Rust 1.84 or later and a C/C++ build toolchain. Swagger UI is
+Install Rust 1.100 or later and a C/C++ build toolchain. Swagger UI is
 included in the locked Cargo dependencies.
 
 ```sh
@@ -118,7 +118,7 @@ and leave `PB3_PARTIAL_ARTIFACTS` unset.
 
 [CI](.github/workflows/ci.yml) runs on pull requests, pushes to main and
 manual dispatches. It checks formatting, Clippy and dependency notices on
-stable Rust and tests the workspace with the verified sample on Rust 1.84.
+stable Rust and tests the workspace with the verified sample on Rust 1.100.
 
 ## Where things are
 
