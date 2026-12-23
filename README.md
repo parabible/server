@@ -91,7 +91,7 @@ Process settings take precedence over a local `.env` file. See [.env.example](.e
 | `REQUEST_TIMEOUT_SECS` | `8` in release, `300` in debug and tests | The longest a request may take. |
 | `ANALYTICS_DB` | unset | A SQLite file for the apps' usage events; unset, they are discarded. See [PRIVACY.md](PRIVACY.md). |
 | `ANALYTICS_MAX_MB` | `1024` | Main SQLite database growth limit in MiB (1 GiB by default). Batches that would exceed it are dropped. Lowering it does not shrink the file. |
-| `RUST_LOG` | `info` | Log filter. Debug logging may record full URLs or search terms. |
+| `RUST_LOG` | `info` | Log filter. At `info` the log includes what people search for and look up; `warn` leaves that out. Debug logging may also record full URLs. See [PRIVACY.md](PRIVACY.md). |
 
 ## Tests and quality checks
 

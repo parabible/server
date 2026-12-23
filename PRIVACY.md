@@ -7,7 +7,7 @@ repository.
 
 Reading and searching through the API need no account. The server sets no
 cookies. Parabible keeps usage events and request logs. Both can describe
-what you read. Request logs can also contain words you looked up. The API
+what you read. Request logs also contain words you searched for or looked up. The API
 uses network addresses to count visitors but has no address field in its
 events table. Feedback and gifts can include your contact details.
 
@@ -63,12 +63,13 @@ events off; blocking requests to `/v1/e` stops them and breaks nothing.
 ### Request logs
 
 At the default log level the server records details of some requests, including
-passages, editions, lexeme lookups, search scope and range, and result counts.
-It omits the search terms field at this level. Debug logging can include
-search terms and full request URLs. Error messages may include input supplied
-in a request. Earlier versions logged search terms by default. Logs and events
-can sometimes be correlated by time. Proxy and hosting logs are configured
-separately.
+passages, editions, lexeme lookups, and searches: the words and grammatical
+features searched for, the scope and range, and how many results there were.
+We read these to see what people look for and where searches fail. These
+records carry no network address and no visitor or session identifier, but
+logs and events can sometimes be correlated by time. Debug logging can also
+include full request URLs. Error messages may include input supplied in a
+request. Proxy and hosting logs are configured separately.
 
 ### What the server does not do
 
