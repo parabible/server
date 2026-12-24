@@ -18,7 +18,7 @@ Standard Bible and three lexicons, about 550 MB unpacked.
 
 ### Get the sample
 
-Check the [sample licences](https://github.com/parabible/artifacts/blob/sample-v1/NOTICE.md)
+Check the [sample licences](https://github.com/parabible/artifacts/blob/main/NOTICE.md)
 before use. Some texts and lexicons have non-commercial terms.
 
 From the server checkout, download and unpack
