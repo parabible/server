@@ -198,9 +198,9 @@ dependencies = [
 
 [[package]]
 name = "croaring"
-version = "2.6.0"
+version = "2.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0e813b58ac55ac5ccea5ec63beb8c80f37dedd78da3f594c848313415a08c8c"
+checksum = "a1ae80a248554e6fad8d6e0021e6bc878470735b7ec1534ac01fdddb4b606132"
 dependencies = [
  "allocator-api2",
  "croaring-sys",
@@ -208,9 +208,9 @@ dependencies = [
 
 [[package]]
 name = "croaring-sys"
-version = "4.7.1"
+version = "5.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62bdd6feb27873ce157167bd66e14893a4c1c6b46256b1434c0e4754649b99f5"
+checksum = "aed2607cf3bb112a48187466217a1c5c385c67058c7c4d36c825cb5d2e739bbb"
 dependencies = [
  "cc",
 ]

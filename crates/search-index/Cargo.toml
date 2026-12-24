@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 rust-version = "1.100"
 
 [dependencies]
-croaring = "=2.6.0"
+croaring = "=2.9.1"
 memmap2 = "0.9"
 roaring = "0.10"
 thiserror = "2.0"
