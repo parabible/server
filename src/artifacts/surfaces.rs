@@ -14,6 +14,8 @@
 
 use roaring::RoaringBitmap;
 
+use crate::collections::StrTable;
+
 use super::docs::DocsIndex;
 
 /// A surface form without the punctuation the source attached to it.
@@ -71,91 +73,33 @@ pub fn fold_surface(surface: &str) -> String {
 pub struct SurfaceTable {
     /// surface id -> folded id
     folded_of: Vec<u32>,
-    /// The folded forms end to end, in id order, and where each one ends.
-    /// A `Vec<String>` and a map keyed by the same strings held every form
-    /// twice, each in an allocation of its own: 86 MB for what is 6 MB of text.
-    forms: String,
-    ends: Vec<u32>,
-    /// Folded ids hashed by their form, open addressing; `EMPTY` where free.
-    slots: Vec<u32>,
-}
-
-const EMPTY: u32 = u32::MAX;
-
-fn hash_of(form: &str) -> usize {
-    use std::hash::Hasher;
-    let mut hasher = rustc_hash::FxHasher::default();
-    hasher.write(form.as_bytes());
-    hasher.finish() as usize
+    /// The folded forms, by folded id. A `Vec<String>` and a map keyed by the
+    /// same strings held every form twice, each in an allocation of its own:
+    /// 86 MB for what is 6 MB of text.
+    forms: StrTable,
 }
 
 impl SurfaceTable {
     pub fn build<'a>(surfaces: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut table = Self {
-            folded_of: Vec::new(),
-            forms: String::new(),
-            ends: Vec::new(),
-            slots: vec![EMPTY; 1024],
-        };
-        for surface in surfaces {
-            let form = fold_surface(surface);
-            let id = match table.find(&form) {
-                Ok(id) => id,
-                Err(slot) => {
-                    let id = table.ends.len() as u32;
-                    table.forms.push_str(&form);
-                    table.ends.push(table.forms.len() as u32);
-                    table.slots[slot] = id;
-                    // Kept under half full, so a probe is short.
-                    if table.ends.len() * 2 > table.slots.len() {
-                        table.grow();
-                    }
-                    id
-                }
-            };
-            table.folded_of.push(id);
-        }
-        table.folded_of.shrink_to_fit();
-        table.forms.shrink_to_fit();
-        table.ends.shrink_to_fit();
-        table
-    }
-
-    /// The id of `form`, or the free slot it would take.
-    fn find(&self, form: &str) -> Result<u32, usize> {
-        let mask = self.slots.len() - 1;
-        let mut slot = hash_of(form) & mask;
-        loop {
-            match self.slots[slot] {
-                EMPTY => return Err(slot),
-                id if self.form(id) == Some(form) => return Ok(id),
-                _ => slot = (slot + 1) & mask,
-            }
-        }
-    }
-
-    fn grow(&mut self) {
-        let mask = self.slots.len() * 2 - 1;
-        let mut slots = vec![EMPTY; mask + 1];
-        for id in 0..self.ends.len() as u32 {
-            let mut slot = hash_of(self.form(id).unwrap_or("")) & mask;
-            while slots[slot] != EMPTY {
-                slot = (slot + 1) & mask;
-            }
-            slots[slot] = id;
-        }
-        self.slots = slots;
+        let mut forms = StrTable::default();
+        let mut folded_of: Vec<u32> = surfaces
+            .into_iter()
+            .map(|surface| forms.insert(&fold_surface(surface)))
+            .collect();
+        folded_of.shrink_to_fit();
+        forms.shrink_to_fit();
+        Self { folded_of, forms }
     }
 
     /// Distinct folded forms.
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.ends.len()
+        self.forms.len()
     }
 
     /// The folded id a query names, or `None` when no token is spelt so.
     pub fn folded_id(&self, word: &str) -> Option<u32> {
-        self.find(&fold_surface(word)).ok()
+        self.forms.id(&fold_surface(word))
     }
 
     /// A token's folded surface; `None` for a token without one, `Some("")`
@@ -173,12 +117,7 @@ impl SurfaceTable {
 
     /// The folded form with this id.
     pub fn form(&self, folded: u32) -> Option<&str> {
-        let end = *self.ends.get(folded as usize)? as usize;
-        let start = match folded {
-            0 => 0,
-            _ => *self.ends.get(folded as usize - 1)? as usize,
-        };
-        self.forms.get(start..end)
+        self.forms.get(folded)
     }
 
     /// The tokens spelt as `folded`, among `within` (every token when `None`).

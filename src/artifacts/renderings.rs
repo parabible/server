@@ -92,9 +92,9 @@
 //! group. `Artifacts::rendering_key` is the one function the profile and the
 //! search both go through, so a group's count is a search's token count.
 
-use crate::collections::HashMap;
 #[cfg(test)]
 use crate::collections::HashSet;
+use crate::collections::{HashMap, StrTable};
 use std::borrow::Cow;
 
 use super::align::AlignIndex;
@@ -263,16 +263,50 @@ struct Analysed {
 }
 
 /// The grouping of one lemma's renderings in one edition: phrase -> key.
+///
+/// Only the phrases that go by another name are held, since `key` answers
+/// any other with the phrase itself, and they are held end to end with each
+/// distinct key once. As a map from `String` to `String` the groupings of
+/// the 791 lemmas readers profiled in seven weeks were 3.3 million
+/// allocations and 229 MB resident for 47 MB of text.
 #[derive(Debug, Default)]
 pub struct Grouping {
-    keys: HashMap<String, String>,
+    phrases: StrTable,
+    /// phrase id -> key id
+    key_of: Vec<u32>,
+    keys: StrTable,
 }
 
 impl Grouping {
     /// The key a rendering belongs to; the rendering itself when it was not
     /// among those the grouping was built from.
     pub fn key<'a>(&'a self, phrase: &'a str) -> &'a str {
-        self.keys.get(phrase).map_or(phrase, String::as_str)
+        self.phrases
+            .id(phrase)
+            .and_then(|id| self.keys.get(*self.key_of.get(id as usize)?))
+            .unwrap_or(phrase)
+    }
+
+    /// `phrase` goes by `key`; said twice, the later stands.
+    fn set(&mut self, phrase: &str, key: &str) {
+        let known = self.phrases.id(phrase);
+        if known.is_none() && phrase == key {
+            return;
+        }
+        let key = self.keys.insert(key);
+        match known {
+            Some(id) => self.key_of[id as usize] = key,
+            None => {
+                self.phrases.insert(phrase);
+                self.key_of.push(key);
+            }
+        }
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.phrases.shrink_to_fit();
+        self.key_of.shrink_to_fit();
+        self.keys.shrink_to_fit();
     }
 }
 
@@ -716,24 +750,24 @@ impl RenderingGroups {
                 *alone.entry(core).or_default() += count;
             }
         }
-        let mut keys = HashMap::default();
+        let mut grouping = Grouping::default();
         for (i, a) in &analysed {
-            let phrase = phrases[*i].0.to_string();
+            let phrase = phrases[*i].0;
             let Some(a) = a else {
-                keys.insert(phrase.clone(), phrase);
+                grouping.set(phrase, phrase);
                 continue;
             };
             let core = a.bases[a.core].as_str();
             let stands_alone = alone.get(core).copied().unwrap_or(0) * 100
                 >= total.get(core).copied().unwrap_or(1) * STANDS_ALONE_PERCENT;
-            let key = if a.bases.len() == 1 || stands_alone {
-                core.to_string()
+            if a.bases.len() == 1 || stands_alone {
+                grouping.set(phrase, core);
             } else {
-                a.bases.join(" ")
-            };
-            keys.insert(phrase, key);
+                grouping.set(phrase, &a.bases.join(" "));
+            }
         }
-        Grouping { keys }
+        grouping.shrink_to_fit();
+        grouping
     }
 
     /// What a reader sees for a group: the key itself when it is one word (a
@@ -911,6 +945,43 @@ fn same_word(a: &str, b: &str, prefixing: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grouping(pairs: &[(&str, &str)]) -> Grouping {
+        let mut grouping = Grouping::default();
+        for (phrase, key) in pairs {
+            grouping.set(phrase, key);
+        }
+        grouping.shrink_to_fit();
+        grouping
+    }
+
+    #[test]
+    fn a_grouping_answers_for_every_phrase() {
+        let said = grouping(&[
+            ("he said", "say"),
+            ("said", "say"),
+            ("say", "say"),
+            ("went up", "go up"),
+            ("spoke", "speak"),
+            ("spoke", "say"),
+        ]);
+        assert_eq!(said.key("he said"), "say");
+        assert_eq!(said.key("said"), "say");
+        // A phrase that goes by itself is not held, and neither is one never given.
+        assert_eq!(said.key("say"), "say");
+        assert_eq!(said.key("answered"), "answered");
+        assert_eq!(said.key("went up"), "go up");
+        // Said twice, the later stands.
+        assert_eq!(said.key("spoke"), "say");
+        assert_eq!(said.phrases.len(), 4);
+        assert_eq!(said.keys.len(), 3);
+
+        let back = grouping(&[("spoke", "speak"), ("spoke", "spoke")]);
+        assert_eq!(back.key("spoke"), "spoke");
+        let itself = grouping(&[("say", "say"), ("go", "go")]);
+        assert_eq!(itself.phrases.len(), 0);
+        assert_eq!(itself.key("say"), "say");
+    }
 
     #[test]
     fn inflections_merge_and_other_words_do_not() {
