@@ -111,3 +111,58 @@ async fn a_profile_answers_the_same_every_time() {
     }
     assert!(report.is_empty(), "profiles differ:\n{}", report.join("\n"));
 }
+
+/// Hebrew lemmas whose bare key stands for homographs as well (`ענה` for
+/// four verbs), and so is profiled over more occurrences than a search for
+/// the key finds.
+const POOLED: &[&str] = &["אֵת", "ענה", "קרא", "בְּאֵר"];
+
+/// A profile's rendering groups and the searches its rows launch are worked
+/// out from one grouping, cached by lemma, so they must not depend on which
+/// was asked first. They did for a pooled lemma: the profile grouped its
+/// renderings over the homographs together and the search over the one key,
+/// and whichever came first left its grouping for the other.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "opens the artifacts twice, minutes unoptimized; run with --release"
+)]
+async fn a_profile_and_its_searches_answer_the_same_in_either_order() {
+    let Some(dir) = artifact_dir() else { return };
+    let first = create_router(Arc::new(AppState::open(&dir)));
+    let second = create_router(Arc::new(AppState::open(&dir)));
+    for lexeme in POOLED {
+        let profile = format!(
+            "/v1/lexemes/{}?language=hbo&include=renderings",
+            encode_query(lexeme)
+        );
+        let (status, asked_first) = get(&first, &profile).await;
+        if status != StatusCode::OK {
+            // Artifacts holding a part of the library may lack the word.
+            continue;
+        }
+        let key = asked_first["key"].as_str().unwrap();
+        let mut searches = Vec::new();
+        for block in asked_first["renderings"].as_array().unwrap() {
+            let edition = block["edition"].as_str().unwrap();
+            for row in block["items"].as_array().unwrap().iter().take(6) {
+                searches.push(format!(
+                    "/v1/search?editions=bible.bhsa&pageSize=5&t.0.features.lexeme_normalized={}\
+                     &t.0.aligned.edition={edition}&t.0.aligned.rendering_group={}",
+                    encode_query(key),
+                    encode_query(row["key"].as_str().unwrap()),
+                ));
+            }
+        }
+        // The other state is asked for the searches before the profile.
+        let mut searched_first = Vec::new();
+        for uri in &searches {
+            searched_first.push(get(&second, uri).await);
+        }
+        let (_, asked_last) = get(&second, &profile).await;
+        assert_eq!(asked_first, asked_last, "{profile}");
+        for (uri, before) in searches.iter().zip(searched_first) {
+            assert_eq!(get(&first, uri).await, before, "{uri}");
+        }
+    }
+}

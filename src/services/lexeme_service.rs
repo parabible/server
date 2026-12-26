@@ -312,7 +312,7 @@ fn stripped(s: &str) -> String {
 }
 
 /// Union of the token sets of several keys. What a profile measures over once
-/// `pooled_keys` has said which keys that is.
+/// `Artifacts::pooled_keys` has said which keys that is.
 fn tokens_of_keys(mapped: &MappedIndex, keys: &[&str]) -> Option<RoaringBitmap> {
     let mut out: Option<RoaringBitmap> = None;
     for key in keys {
@@ -427,9 +427,6 @@ struct EditionTables {
 struct ProfileTables {
     editions: Vec<EditionTables>,
     by_slug: HashMap<String, usize>,
-    /// A bare key -> every key that shares its spelling, itself included, for
-    /// the keys that have such company. See `pooled_keys`.
-    homographs: HashMap<String, Vec<String>>,
     /// Edition indices in label-priority order.
     label_order: Vec<usize>,
     /// Diacritic-blind lexeme string -> lexeme value ids that strip to it.
@@ -443,23 +440,6 @@ struct ProfileTables {
 }
 
 impl ProfileTables {
-    /// The keys a profile of `key` measures over.
-    ///
-    /// Asking after a bare Hebrew form pools its homographs, because the thing
-    /// that separates them -- the ETCBC `=` marker -- is not in the text but in
-    /// the tagging, and a reader may well disagree with it. Pooling also keeps
-    /// the measurements honest: of the 723 split lemmas in the BHSA, 681 have a
-    /// homograph under ten tokens, and a collocation over four tokens is noise
-    /// rather than a finding. Asking after a marked key (ענה=) still measures
-    /// that one alone. Greek keys never carry a marker, so ὄρος and ὅρος are
-    /// never pooled: the page spells those apart.
-    fn pooled_keys<'a>(&'a self, key: &'a str) -> Vec<&'a str> {
-        match self.homographs.get(key) {
-            Some(all) => all.iter().map(String::as_str).collect(),
-            None => vec![key],
-        }
-    }
-
     /// The semantic-domain feature for a language and how its cells split:
     /// Louw-Nida cells are space-separated codes, SDBH cells `|`-joined names.
     fn domain_feature(&self, language: &str) -> Option<(usize, char)> {
@@ -854,7 +834,7 @@ impl LexemeService {
             .unwrap_or_else(|| population_tokens.clone());
 
         let mut population_occ =
-            tokens_of_keys(mapped, &tables.pooled_keys(&key)).unwrap_or_default();
+            tokens_of_keys(mapped, &artifacts.pooled_keys(&key)).unwrap_or_default();
         population_occ &= &population_tokens;
         let mut occ = population_occ.clone();
         occ &= &scope_tokens;
@@ -869,7 +849,7 @@ impl LexemeService {
             language: &population.language,
             witnesses: &witnesses,
             key_vid,
-            own_vids: tables
+            own_vids: artifacts
                 .pooled_keys(&key)
                 .iter()
                 .filter_map(|k| docs.feature_value_id(tables.fi_key, k))
@@ -1110,33 +1090,9 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         "Built lexeme profile tables"
     );
 
-    // Keys that differ only by an ETCBC homograph marker. The marker is not in
-    // the text -- it is the tagger's judgement that this ענה is a different
-    // word from that one -- so the bare form has to be able to mean all of
-    // them. Greek keys carry no marker, so this map never touches them.
-    let mut homographs: HashMap<String, Vec<String>> = HashMap::default();
-    for (_, key) in docs.feature_values(fi_key) {
-        let bare = key.trim_end_matches('=');
-        if bare.len() != key.len() || key.is_empty() {
-            homographs
-                .entry(bare.to_string())
-                .or_default()
-                .push(key.to_string());
-        }
-    }
-    homographs.retain(|bare, marked| {
-        if docs.feature_value_id(fi_key, bare).is_none() {
-            return false;
-        }
-        marked.push(bare.clone());
-        marked.sort();
-        true
-    });
-
     Ok(ProfileTables {
         editions,
         by_slug,
-        homographs,
         label_order,
         stripped_lexemes,
         fi_lexeme,
@@ -1407,7 +1363,7 @@ impl<'a> Ctx<'a> {
     /// the same scope would not find).
     fn ref_for_key(&self, key: &str) -> Option<LexemeRef> {
         let vid = self.docs.feature_value_id(self.tables.fi_key, key)?;
-        let mut tokens = tokens_of_keys(self.mapped, &self.tables.pooled_keys(key))?;
+        let mut tokens = tokens_of_keys(self.mapped, &self.artifacts.pooled_keys(key))?;
         tokens &= self.scope_tokens;
         if tokens.is_empty() {
             return None;
@@ -1549,7 +1505,7 @@ impl<'a> Ctx<'a> {
 
     /// A key's tokens inside the scope; None when it has none there.
     fn key_tokens_in_scope(&self, key: &str) -> Option<RoaringBitmap> {
-        let mut tokens = tokens_of_keys(self.mapped, &self.tables.pooled_keys(key))?;
+        let mut tokens = tokens_of_keys(self.mapped, &self.artifacts.pooled_keys(key))?;
         tokens &= self.scope_tokens;
         (!tokens.is_empty()).then_some(tokens)
     }
@@ -2115,8 +2071,8 @@ impl<'a> Ctx<'a> {
                 // Grouped over every occurrence of the lemma, not only those
                 // in scope, so a narrowed profile and the searches launched
                 // from it group alike.
-                let grouping = self.artifacts.grouping(&edition, self.key_vid, || {
-                    tokens_of_keys(self.mapped, &self.tables.pooled_keys(self.key))
+                let grouping = self.artifacts.grouping(&edition, self.key_vid, |keys| {
+                    tokens_of_keys(self.mapped, keys)
                         .map(|tokens| tokens.iter().collect())
                         .unwrap_or_default()
                 });

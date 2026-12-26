@@ -58,6 +58,9 @@ pub struct Artifacts {
     /// Groupings already worked out, by (rendering edition, lemma key): a
     /// profile and the searches launched from it ask for the same ones.
     groupings: Mutex<HashMap<(String, u16), Arc<Grouping>>>,
+    /// A bare key -> every key that shares its spelling, itself included, for
+    /// the keys that have such company (`homographs`).
+    homographs: HashMap<String, Vec<String>>,
     pub schema_version: u32,
     /// edition slug -> the reading order its builder declared
     /// (`textual_editions.order_tradition`, carried in meta.json).
@@ -205,6 +208,37 @@ pub fn order_traditions_from_meta(
     Ok(traditions)
 }
 
+/// Keys that differ only by an ETCBC homograph marker, under the bare key
+/// they share: `ענה` -> `ענה`, `ענה=`, `ענה==`, `ענה===`. The marker is not
+/// in the text -- it is the tagger's judgement that this ענה is a different
+/// word from that one -- so the bare form has to be able to mean all of them.
+/// Only bare forms that are keys themselves are listed. Greek keys carry no
+/// marker, so this never touches them.
+pub fn homographs(docs: &DocsIndex) -> HashMap<String, Vec<String>> {
+    let Some(fi_key) = docs.feature_index("lexeme_normalized") else {
+        return HashMap::default();
+    };
+    let mut homographs: HashMap<String, Vec<String>> = HashMap::default();
+    for (_, key) in docs.feature_values(fi_key) {
+        let bare = key.trim_end_matches('=');
+        if bare.len() != key.len() || key.is_empty() {
+            homographs
+                .entry(bare.to_string())
+                .or_default()
+                .push(key.to_string());
+        }
+    }
+    homographs.retain(|bare, marked| {
+        if docs.feature_value_id(fi_key, bare).is_none() {
+            return false;
+        }
+        marked.push(bare.clone());
+        marked.sort();
+        true
+    });
+    homographs
+}
+
 /// Layout version the server understands. `pb3-compile` stamps the artifacts with
 /// its own; a mismatch means the reader would misinterpret the bytes, so refuse to
 /// start rather than serve nonsense.
@@ -239,6 +273,7 @@ impl Artifacts {
         let (languages, witnesses) = languages_from_meta(&docs.meta);
         let coordinate_prefixes = coordinate_prefixes_from_meta(&docs.meta);
         let surfaces = SurfaceTable::build(docs.surfaces());
+        let homographs = homographs(&docs);
         Ok(Self {
             range: RangeIndex::open(dir)?,
             hydrate: HydrateIndex::open(dir)?,
@@ -252,6 +287,7 @@ impl Artifacts {
             rendering_groups: OnceLock::new(),
             rarity: OnceLock::new(),
             groupings: Mutex::new(HashMap::default()),
+            homographs,
             schema_version,
             order_traditions,
             reference_editions,
@@ -336,18 +372,43 @@ impl Artifacts {
         })
     }
 
+    /// The keys a profile of `key` measures over, and its renderings are
+    /// grouped over.
+    ///
+    /// Asking after a bare Hebrew form pools its homographs, because the thing
+    /// that separates them -- the ETCBC `=` marker -- is not in the text but in
+    /// the tagging, and a reader may well disagree with it. Pooling also keeps
+    /// the measurements honest: of the 723 split lemmas in the BHSA, 681 have a
+    /// homograph under ten tokens, and a collocation over four tokens is noise
+    /// rather than a finding. Asking after a marked key (ענה=) still measures
+    /// that one alone. Greek keys never carry a marker, so ὄρος and ὅρος are
+    /// never pooled: the page spells those apart.
+    pub fn pooled_keys<'a>(&'a self, key: &'a str) -> Vec<&'a str> {
+        match self.homographs.get(key) {
+            Some(all) => all.iter().map(String::as_str).collect(),
+            None => vec![key],
+        }
+    }
+
     /// How `edition` groups the renderings of the lemma `key`, worked out
-    /// from every occurrence of the lemma (`occurrences`, supplied by the
-    /// caller from the search postings, since only the search index knows
-    /// where a lemma occurs) and cached: whether a core word stands alone
-    /// often enough to be a word in its own right is a fact about the whole
-    /// set, and the profile and the searches launched from it must agree.
-    /// What the profile's `renderings` groups by and `aligned.rendering_group` tests.
+    /// from every occurrence of the lemma and cached: whether a core word
+    /// stands alone often enough to be a word in its own right is a fact
+    /// about the whole set, and the profile and the searches launched from it
+    /// must agree. What the profile's `renderings` groups by and
+    /// `aligned.rendering_group` tests.
+    ///
+    /// The occurrences are those of the keys the lemma stands for
+    /// (`pooled_keys`), which this decides and `tokens_of` only looks up in
+    /// the search postings, since only the search index knows where a key
+    /// occurs. Each caller used to bring its own occurrences: the profile a
+    /// bare Hebrew form's with its homographs', the search the one key's.
+    /// Both were cached under the key, so which a request got turned on
+    /// which had been asked first.
     pub fn grouping(
         &self,
         edition: &str,
         key: u16,
-        occurrences: impl FnOnce() -> Vec<u32>,
+        tokens_of: impl FnOnce(&[&str]) -> Vec<u32>,
     ) -> Arc<Grouping> {
         if let Some(found) = self
             .groupings
@@ -357,7 +418,15 @@ impl Artifacts {
         {
             return found;
         }
-        let occurrences = occurrences();
+        let name = self
+            .docs
+            .feature_index("lexeme_normalized")
+            .and_then(|fi| self.docs.feature_value(fi, key));
+        let mut occurrences = name.map_or_else(Vec::new, |name| tokens_of(&self.pooled_keys(name)));
+        // In token order whatever the caller's: a phrase takes its part of
+        // speech from its first occurrence.
+        occurrences.sort_unstable();
+        occurrences.dedup();
         // Per edition, per phrase: how often, and what its occurrences render.
         // Every edition at once, and every edition's grouping cached:
         // `renderings_of` reads all of a token's partners whichever edition

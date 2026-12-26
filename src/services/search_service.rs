@@ -590,7 +590,8 @@ enum RenderingTest {
 impl RenderingTest {
     /// Whether `anchor`, rendered `rendering` in `edition`, passes. A group
     /// is judged by the grouping of the anchor's lemma in the edition, worked
-    /// out (once, then cached) from every occurrence of that lemma.
+    /// out (once, then cached) from every occurrence of that lemma, as its
+    /// profile works it out.
     fn holds(
         &self,
         artifacts: &Artifacts,
@@ -605,12 +606,11 @@ impl RenderingTest {
                 let Some(lemma) = artifacts.lemma_key(anchor) else {
                     return false;
                 };
-                let grouping = artifacts.grouping(edition, lemma, || {
-                    let fi = artifacts.docs.feature_index("lexeme_normalized");
-                    fi.and_then(|fi| artifacts.docs.feature_value(fi, lemma))
-                        .and_then(|key| index.feature_tokens("lexeme_normalized", key))
-                        .map(|tokens| tokens.iter().collect())
-                        .unwrap_or_default()
+                let grouping = artifacts.grouping(edition, lemma, |keys| {
+                    keys.iter()
+                        .filter_map(|key| index.feature_tokens("lexeme_normalized", key))
+                        .flat_map(|tokens| tokens.iter().collect::<Vec<u32>>())
+                        .collect()
                 });
                 let key = grouping.key(rendering);
                 artifacts

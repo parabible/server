@@ -281,6 +281,11 @@ member (`sent` or `send`, `falling` or `fall`). Three sources decide
 Groups partition the occurrences, so their counts are shares of `aligned`.
 `Artifacts::rendering_key` is the one function both sides use; the tests in
 `search_service::alignment_tests` hold a group's count to its search's.
+A lemma's renderings are the renderings of the keys it stands for
+(`Artifacts::pooled_keys`): a bare Hebrew key's homographs together, as its
+profile measures them. `Artifacts::grouping` decides that for the profile and
+the search alike, so a grouping is a function of the lemma and not of which
+asked first (`api/determinism_tests.rs`).
 
 ### 4.5 Search Scope vs. Display Editions
 
