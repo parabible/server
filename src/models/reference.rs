@@ -313,7 +313,7 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
     });
     if let Some(caps) = bible_caps {
         let book = lookup_book(caps.get(1).unwrap().as_str())?;
-        let chapter: u32 = caps.get(2).unwrap().as_str().parse().unwrap();
+        let chapter = chapter_number(caps.get(2).unwrap().as_str());
 
         if caps.get(3).is_none() {
             return Ok(ParsedReference {
@@ -328,7 +328,7 @@ pub fn parse_reference(input: &str) -> Result<ParsedReference, AppError> {
         if let Some(end_match) = caps.get(5) {
             let end_chapter = caps
                 .get(4)
-                .map(|m| m.as_str().parse().unwrap())
+                .map(|m| chapter_number(m.as_str()))
                 .unwrap_or(chapter);
             let mut end_tail = vec![end_chapter.to_string()];
             end_tail.extend(split_verse_token(end_match.as_str()));
@@ -512,8 +512,8 @@ fn try_parse_chapter_range(input: &str) -> Result<Option<RangeClause>, AppError>
     };
 
     let book = lookup_book(caps.get(1).unwrap().as_str())?;
-    let start_chapter: u32 = caps.get(2).unwrap().as_str().parse().unwrap();
-    let end_chapter: u32 = caps.get(3).unwrap().as_str().parse().unwrap();
+    let start_chapter = chapter_number(caps.get(2).unwrap().as_str());
+    let end_chapter = chapter_number(caps.get(3).unwrap().as_str());
 
     if start_chapter > end_chapter {
         return Err(AppError::InvalidReference(format!(
@@ -527,6 +527,15 @@ fn try_parse_chapter_range(input: &str) -> Result<Option<RangeClause>, AppError>
         start_chapter,
         end_chapter,
     }))
+}
+
+/// A chapter's number, from the digits a pattern matched. Digits can fail to
+/// be a `u32` only by being too many, and that names a chapter no book has,
+/// so it reads as the largest there is: `GEN 99999999999999999999` is not
+/// found, as `GEN 999` is not, and a search's range ending there runs to the
+/// end of the book. Unwrapping the parse instead made it a panic and a 500.
+fn chapter_number(digits: &str) -> u32 {
+    digits.parse().unwrap_or(u32::MAX)
 }
 
 fn split_verse_token(token: &str) -> Vec<String> {
@@ -741,6 +750,44 @@ mod tests {
     fn parses_range_filter() {
         let filter = parse_range_filter("ot,Matt 5-7,Didache prologue 1").unwrap();
         assert_eq!(filter.clauses.len(), 3);
+    }
+
+    #[test]
+    fn a_chapter_number_past_u32_is_a_chapter_no_book_has() {
+        let huge = "99999999999999999999";
+        match parse_reference(&format!("GEN {huge}")).unwrap().selector {
+            ReferenceSelector::Chapter { chapter, .. } => assert_eq!(chapter, u32::MAX),
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        match parse_reference(&format!("GEN {huge}:1")).unwrap().selector {
+            ReferenceSelector::Exact { tail, .. } => {
+                assert_eq!(tail, vec![u32::MAX.to_string(), "1".to_string()])
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        match parse_reference(&format!("GEN 1:1-{huge}:1"))
+            .unwrap()
+            .selector
+        {
+            ReferenceSelector::Range { end_tail, .. } => {
+                assert_eq!(end_tail, vec![u32::MAX.to_string(), "1".to_string()])
+            }
+            other => panic!("unexpected selector: {:?}", other),
+        }
+        match &parse_range_filter(&format!("MAT 5-{huge}"))
+            .unwrap()
+            .clauses[0]
+        {
+            RangeClause::ChapterRange {
+                start_chapter,
+                end_chapter,
+                ..
+            } => assert_eq!((*start_chapter, *end_chapter), (5, u32::MAX)),
+            other => panic!("unexpected clause: {:?}", other),
+        }
+        assert!(parse_range_filter(&format!("MAT {huge}")).is_ok());
+        // Backwards, like any range whose first chapter is past its last.
+        assert!(parse_range_filter(&format!("MAT {huge}-5")).is_err());
     }
 
     #[test]

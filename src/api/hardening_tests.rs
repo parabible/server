@@ -163,6 +163,33 @@ async fn a_search_with_too_many_terms_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// A chapter number of more digits than a `u32` holds names a chapter no book
+/// has: not found when read, and nothing when searched within. It was a panic.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chapter_number_too_long_to_count_is_not_found() {
+    let Some(app) = app() else { return };
+    let huge = "99999999999999999999";
+    for uri in [
+        format!("/v1/text?editions=bible.sblgnt&ref=MAT%20{huge}"),
+        format!("/v1/text?editions=bible.sblgnt&ref=MAT%201:1-{huge}:1"),
+        format!("/v1/page?edition=bible.sblgnt&ref=MAT%20{huge}"),
+    ] {
+        let (status, body) = get(&app, &uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+    }
+    let search = "/v1/search?editions=bible.sblgnt&t.0.features.part_of_speech=noun&pageSize=1";
+    let (status, body) = get(&app, &format!("{search}&range=MAT%20{huge}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total_results"], 0, "{body}");
+    // A range of chapters ending there runs to the end of the book.
+    let (status, to_the_end) = get(&app, &format!("{search}&range=MAT%205-{huge}")).await;
+    assert_eq!(status, StatusCode::OK, "{to_the_end}");
+    let (_, counted) = get(&app, &format!("{search}&range=MAT%205-28")).await;
+    assert_eq!(to_the_end["total_results"], counted["total_results"]);
+    let (status, body) = get(&app, &format!("{search}&range=MAT%20{huge}-5")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
 async fn raw(
     app: &axum::Router,
     uri: &str,
