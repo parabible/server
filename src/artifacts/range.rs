@@ -378,6 +378,16 @@ impl References {
     }
 }
 
+/// A spine row's fields (`RangeIndex::row`).
+struct SpineRow<'a> {
+    ref_id: u32,
+    verse_id: u32,
+    order_in_tradition: u32,
+    corpus_rank: u8,
+    corpus_id: usize,
+    slug_ids: &'a [u32],
+}
+
 impl RangeIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
         let mut meta = HashMap::new();
@@ -552,41 +562,64 @@ impl RangeIndex {
             .map(|m| m.len)
     }
 
+    /// One spine position as its row holds it: the ids of its reference and
+    /// of its text units, not yet the strings they stand for.
+    fn row(&self, meta: &SpineMeta, pos: usize) -> Option<SpineRow<'_>> {
+        if pos >= meta.len {
+            return None;
+        }
+        let base = (meta.row_base + pos) * ROW_BYTES;
+        let rec = self.rows.get(base..base + ROW_BYTES)?;
+        let off = Self::u32s(&self.off);
+        let csr = Self::u32s(&self.csr);
+        let start = *off.get(meta.off_base + pos)? as usize;
+        let end = *off.get(meta.off_base + pos + 1)? as usize;
+        Some(SpineRow {
+            ref_id: u32::from_le_bytes(rec[0..4].try_into().ok()?),
+            verse_id: u32::from_le_bytes(rec[4..8].try_into().ok()?),
+            order_in_tradition: u32::from_le_bytes(rec[8..12].try_into().ok()?),
+            corpus_rank: rec[12],
+            corpus_id: rec[13] as usize,
+            slug_ids: csr.get(meta.csr_base + start..meta.csr_base + end)?,
+        })
+    }
+
     /// Materialise one spine position.
     pub fn verse_at(&self, edition: &str, tradition: &str, pos: u32) -> Option<SpineVerse> {
         let meta = self
             .meta
             .get(&(edition.to_string(), tradition.to_string()))?;
-        let pos = pos as usize;
-        if pos >= meta.len {
-            return None;
-        }
-
-        let base = (meta.row_base + pos) * ROW_BYTES;
-        let rec = self.rows.get(base..base + ROW_BYTES)?;
-        let ref_id = u32::from_le_bytes(rec[0..4].try_into().ok()?);
-        let verse_id = u32::from_le_bytes(rec[4..8].try_into().ok()?);
-        let order_in_tradition = u32::from_le_bytes(rec[8..12].try_into().ok()?);
-        let corpus_rank = rec[12];
-        let corpus_id = rec[13] as usize;
-
-        let off = Self::u32s(&self.off);
-        let csr = Self::u32s(&self.csr);
-        let start = *off.get(meta.off_base + pos)? as usize;
-        let end = *off.get(meta.off_base + pos + 1)? as usize;
-        let text_unit_slugs = csr
-            .get(meta.csr_base + start..meta.csr_base + end)?
-            .iter()
-            .filter_map(|id| self.slugs.get(*id).map(str::to_string))
-            .collect();
-
+        let row = self.row(meta, pos as usize)?;
         Some(SpineVerse {
-            verse_id,
-            verse_reference: self.refs.owned(ref_id).unwrap_or_default(),
-            text_unit_slugs,
-            corpus: self.corpora.get(corpus_id).cloned().unwrap_or_default(),
-            corpus_rank,
-            order_in_tradition,
+            verse_id: row.verse_id,
+            verse_reference: self.refs.owned(row.ref_id).unwrap_or_default(),
+            text_unit_slugs: row
+                .slug_ids
+                .iter()
+                .filter_map(|id| self.slugs.get(*id).map(str::to_string))
+                .collect(),
+            corpus: self.corpora.get(row.corpus_id).cloned().unwrap_or_default(),
+            corpus_rank: row.corpus_rank,
+            order_in_tradition: row.order_in_tradition,
+        })
+    }
+
+    /// The references of the positions `lo..=hi` of a spine, in order: what
+    /// `verse_at` gives each as its `verse_reference`, for a caller that
+    /// wants nothing else of the verses. `/v1/structure` reads whole books
+    /// this way, and materialising every verse's slugs and corpus to drop
+    /// them was most of its work.
+    pub fn references_between(
+        &self,
+        edition: &str,
+        tradition: &str,
+        lo: u32,
+        hi: u32,
+    ) -> impl Iterator<Item = Vec<String>> + '_ {
+        let meta = self.meta.get(&(edition.to_string(), tradition.to_string()));
+        (lo..=hi).filter_map(move |pos| {
+            let row = self.row(meta?, pos as usize)?;
+            Some(self.refs.owned(row.ref_id).unwrap_or_default())
         })
     }
 

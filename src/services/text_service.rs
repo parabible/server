@@ -659,9 +659,7 @@ impl TextService {
             }) else {
                 continue;
             };
-            let references = (lo..=hi)
-                .filter_map(|pos| index.verse_at(&scheme, &tradition, pos))
-                .map(|verse| verse.verse_reference);
+            let references = index.references_between(&scheme, &tradition, lo, hi);
             books.push(BookStructure {
                 // Its chapters are named as the scheme's references name the book, so each can be asked for as it stands.
                 chapters: structure_nodes(&name, references),
