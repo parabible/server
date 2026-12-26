@@ -96,6 +96,7 @@
 use crate::collections::HashSet;
 use crate::collections::{HashMap, StrTable};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use super::align::AlignIndex;
 use super::docs::DocsIndex;
@@ -303,10 +304,110 @@ impl Grouping {
         }
     }
 
+    /// Whether every phrase goes by itself.
+    fn is_empty(&self) -> bool {
+        self.phrases.len() == 0
+    }
+
     fn shrink_to_fit(&mut self) {
         self.phrases.shrink_to_fit();
         self.key_of.shrink_to_fit();
         self.keys.shrink_to_fit();
+    }
+
+    /// The heap this holds, in bytes.
+    pub fn heap_bytes(&self) -> usize {
+        self.phrases.heap_bytes() + 4 * self.key_of.capacity() + self.keys.heap_bytes()
+    }
+}
+
+/// A lemma's groupings in the editions that render it. One walk of the
+/// lemma's occurrences works them all out, so they are kept and dropped
+/// together.
+struct LemmaGroupings {
+    by_edition: HashMap<String, Arc<Grouping>>,
+    bytes: usize,
+    /// When it was last asked for, by the cache's count of askings.
+    used: u64,
+}
+
+/// What a grouping costs beside its own heap: itself behind its `Arc`, its
+/// place in the map, and the allocator's share of each allocation.
+const GROUPING_OVERHEAD: usize = std::mem::size_of::<Grouping>() + 160;
+
+/// Groupings already worked out, by lemma: a profile asks for each edition's
+/// in turn, a search for the same one at every word it tests, and the
+/// searches launched from a profile for the ones it showed.
+///
+/// It is bounded by what it holds, not by how many: one lemma's groupings
+/// run from a few hundred bytes to several megabytes, and a bound of 20,000
+/// groupings let the cache reach 229 MB on what readers profiled in seven
+/// weeks. When it is over, the lemmas asked for longest ago go.
+#[derive(Default)]
+pub struct GroupingCache {
+    lemmas: HashMap<u16, LemmaGroupings>,
+    bytes: usize,
+    asked: u64,
+    /// What an edition that renders none of a lemma's occurrences has.
+    none: Arc<Grouping>,
+}
+
+impl GroupingCache {
+    /// A lemma's grouping in `edition`, if the lemma's have been worked out.
+    pub fn get(&mut self, key: u16, edition: &str) -> Option<Arc<Grouping>> {
+        let lemma = self.lemmas.get_mut(&key)?;
+        self.asked += 1;
+        lemma.used = self.asked;
+        Some(Arc::clone(
+            lemma.by_edition.get(edition).unwrap_or(&self.none),
+        ))
+    }
+
+    /// Keep a lemma's groupings, one for each edition that renders it, and
+    /// drop the lemmas asked for longest ago until the cache holds at most
+    /// `budget` bytes. The lemma just kept stays however large it is, since
+    /// the request that worked it out is about to ask for it again.
+    pub fn insert(
+        &mut self,
+        key: u16,
+        mut by_edition: HashMap<String, Arc<Grouping>>,
+        budget: usize,
+    ) {
+        // An edition whose every phrase goes by itself is answered as one
+        // that renders nothing is.
+        by_edition.retain(|_, grouping| !grouping.is_empty());
+        by_edition.shrink_to_fit();
+        let bytes = by_edition
+            .iter()
+            .map(|(edition, grouping)| edition.len() + grouping.heap_bytes() + GROUPING_OVERHEAD)
+            .sum::<usize>();
+        self.asked += 1;
+        let kept = LemmaGroupings {
+            by_edition,
+            bytes,
+            used: self.asked,
+        };
+        if let Some(replaced) = self.lemmas.insert(key, kept) {
+            self.bytes -= replaced.bytes;
+        }
+        self.bytes += bytes;
+        while self.bytes > budget {
+            let oldest = self
+                .lemmas
+                .iter()
+                .filter(|(other, _)| **other != key)
+                .min_by_key(|(_, lemma)| lemma.used)
+                .map(|(other, _)| *other);
+            let Some(gone) = oldest.and_then(|other| self.lemmas.remove(&other)) else {
+                break;
+            };
+            self.bytes -= gone.bytes;
+        }
+    }
+
+    /// How many lemmas are held, and in how many bytes.
+    pub fn size(&self) -> (usize, usize) {
+        (self.lemmas.len(), self.bytes)
     }
 }
 
@@ -946,13 +1047,13 @@ fn same_word(a: &str, b: &str, prefixing: bool) -> bool {
 mod tests {
     use super::*;
 
-    fn grouping(pairs: &[(&str, &str)]) -> Grouping {
+    fn grouping(pairs: &[(&str, &str)]) -> Arc<Grouping> {
         let mut grouping = Grouping::default();
         for (phrase, key) in pairs {
             grouping.set(phrase, key);
         }
         grouping.shrink_to_fit();
-        grouping
+        Arc::new(grouping)
     }
 
     #[test]
@@ -975,12 +1076,61 @@ mod tests {
         assert_eq!(said.key("spoke"), "say");
         assert_eq!(said.phrases.len(), 4);
         assert_eq!(said.keys.len(), 3);
+        assert!(!said.is_empty());
 
         let back = grouping(&[("spoke", "speak"), ("spoke", "spoke")]);
         assert_eq!(back.key("spoke"), "spoke");
         let itself = grouping(&[("say", "say"), ("go", "go")]);
-        assert_eq!(itself.phrases.len(), 0);
+        assert!(itself.is_empty());
+        assert_eq!(itself.heap_bytes(), 0);
         assert_eq!(itself.key("say"), "say");
+    }
+
+    #[test]
+    fn the_cache_drops_the_lemmas_asked_for_longest_ago() {
+        let lemma = |n: usize| -> HashMap<String, Arc<Grouping>> {
+            [
+                (
+                    "bible.bsb".to_string(),
+                    grouping(&[(&format!("said {n}"), "say")]),
+                ),
+                ("bible.net".to_string(), grouping(&[("go", "go")])),
+            ]
+            .into_iter()
+            .collect()
+        };
+        let mut cache = GroupingCache::default();
+        cache.insert(1, lemma(1), usize::MAX);
+        let (_, one) = cache.size();
+        assert!(one > 0);
+        // Its edition, an edition whose phrases all go by themselves, and one
+        // that renders nothing; and a lemma not worked out.
+        assert_eq!(cache.get(1, "bible.bsb").unwrap().key("said 1"), "say");
+        assert_eq!(cache.get(1, "bible.net").unwrap().key("go"), "go");
+        assert_eq!(cache.get(1, "bible.ult").unwrap().key("said 1"), "said 1");
+        assert!(cache.get(2, "bible.bsb").is_none());
+
+        // Room for three: the fourth pushes out the one asked for longest ago,
+        // which is 2, since 1 was asked for after 2 and 3 were kept.
+        let budget = one * 3 + one / 2;
+        cache.insert(2, lemma(2), budget);
+        cache.insert(3, lemma(3), budget);
+        assert!(cache.get(1, "bible.bsb").is_some());
+        cache.insert(4, lemma(4), budget);
+        assert_eq!(cache.size(), (3, one * 3));
+        assert!(cache.get(2, "bible.bsb").is_none());
+        assert!(cache.get(1, "bible.bsb").is_some());
+        assert!(cache.get(3, "bible.bsb").is_some());
+        assert!(cache.get(4, "bible.bsb").is_some());
+
+        // Kept again, a lemma is counted once.
+        cache.insert(4, lemma(4), budget);
+        assert_eq!(cache.size(), (3, one * 3));
+        // One too large for the cache is still kept, alone: the request that
+        // worked it out asks for it again at once.
+        cache.insert(5, lemma(5), one / 2);
+        assert_eq!(cache.size(), (1, one));
+        assert!(cache.get(5, "bible.bsb").is_some());
     }
 
     #[test]

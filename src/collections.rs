@@ -41,7 +41,6 @@ pub struct StrTable {
 const FREE: u32 = u32::MAX;
 
 impl StrTable {
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.ends.len()
     }
@@ -86,6 +85,11 @@ impl StrTable {
     pub fn shrink_to_fit(&mut self) {
         self.text.shrink_to_fit();
         self.ends.shrink_to_fit();
+    }
+
+    /// The heap this holds, in bytes.
+    pub fn heap_bytes(&self) -> usize {
+        self.text.capacity() + 4 * (self.ends.capacity() + self.slots.capacity())
     }
 
     fn hash(string: &str) -> usize {
