@@ -692,6 +692,7 @@ dependencies = [
  "croaring",
  "memmap2",
  "roaring",
+ "rustc-hash",
  "thiserror",
 ]
 

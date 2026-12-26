@@ -66,26 +66,131 @@ fn read_lines(path: &Path) -> Result<Vec<String>, OpenError> {
         .map_err(io(path))
 }
 
-/// `key \t offset \t len`, one per line.
-fn read_offsets(path: &Path) -> Result<HashMap<String, (usize, usize)>, OpenError> {
-    let mut map = HashMap::new();
-    for line in read_lines(path)? {
-        // The key may itself contain tabs (feature values are arbitrary text),
-        // so split from the right and keep the remainder as the key.
-        let mut parts = line.rsplitn(3, '\t');
-        let (Some(len), Some(offset), Some(key)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let (Ok(offset), Ok(len)) = (offset.parse(), len.parse()) else {
+/// Where each posting begins in its blob and how long it is: an `.idx` file,
+/// `key \t offset \t len` to a line, mapped as the compiler wrote it.
+///
+/// Read into a map keyed by `String` the two tables were 113 MB of heap in
+/// 1.1 million allocations for 35 MB of text, a third of what the server
+/// held before its first request. A key is found by hashing it to its line.
+struct Offsets {
+    table: Mmap,
+    /// Where each key's line begins in `table`, hashed by the key: open
+    /// addressing, at most half full so a probe is short, `NO_LINE` where
+    /// free. A key that stands twice goes to its later line.
+    slots: Vec<u32>,
+}
+
+/// No line: a free slot of `Offsets::slots`.
+const NO_LINE: u32 = u32::MAX;
+
+impl Offsets {
+    fn open(path: &Path) -> Result<Self, OpenError> {
+        let table = map_file(path)?;
+        if table.len() >= NO_LINE as usize {
             return Err(OpenError::Malformed(format!(
-                "{}: bad offset record for {key}",
+                "{} is too large for 32-bit offsets",
                 path.display()
             )));
-        };
-        map.insert(key.to_string(), (offset, len));
+        }
+        if let Err(err) = std::str::from_utf8(&table) {
+            return Err(io(path)(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                err,
+            )));
+        }
+        let lines = table.iter().filter(|byte| **byte == b'\n').count() + 1;
+        let mask = (lines * 2).next_power_of_two() - 1;
+        let mut slots = vec![NO_LINE; mask + 1];
+        let mut offset = 0usize;
+        for line in table.split(|byte| *byte == b'\n') {
+            if let Some((key, at, len)) = Self::fields(line) {
+                if Self::number(at).is_none() || Self::number(len).is_none() {
+                    return Err(OpenError::Malformed(format!(
+                        "{}: bad offset record for {}",
+                        path.display(),
+                        String::from_utf8_lossy(key)
+                    )));
+                }
+                let mut slot = Self::hash(key) & mask;
+                while slots[slot] != NO_LINE
+                    && Self::fields(Self::line_at(&table, slots[slot])).map(|(other, _, _)| other)
+                        != Some(key)
+                {
+                    slot = (slot + 1) & mask;
+                }
+                slots[slot] = offset as u32;
+            }
+            offset += line.len() + 1;
+        }
+        Ok(Self { table, slots })
     }
-    Ok(map)
+
+    /// A line as its key, offset and length, or `None` when it has fewer
+    /// than three fields. The key may itself contain tabs (feature values
+    /// are arbitrary text), so the two numbers are taken from the right.
+    fn fields(line: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut parts = line.rsplitn(3, |byte| *byte == b'\t');
+        let (len, offset, key) = (parts.next()?, parts.next()?, parts.next()?);
+        Some((key, offset, len))
+    }
+
+    fn number(field: &[u8]) -> Option<usize> {
+        std::str::from_utf8(field).ok()?.parse().ok()
+    }
+
+    fn hash(key: &[u8]) -> usize {
+        use std::hash::Hasher;
+        let mut hasher = rustc_hash::FxHasher::default();
+        hasher.write(key);
+        hasher.finish() as usize
+    }
+
+    /// The line of `table` that begins at `offset`, without its newline.
+    fn line_at(table: &[u8], offset: u32) -> &[u8] {
+        let rest = table.get(offset as usize..).unwrap_or_default();
+        &rest[..rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(rest.len())]
+    }
+
+    /// The offset and length recorded for `key`.
+    fn get(&self, key: &str) -> Option<(usize, usize)> {
+        let key = key.as_bytes();
+        let mask = self.slots.len().checked_sub(1)?;
+        let mut slot = Self::hash(key) & mask;
+        loop {
+            match self.slots[slot] {
+                NO_LINE => return None,
+                offset => match Self::fields(Self::line_at(&self.table, offset)) {
+                    Some((found, at, len)) if found == key => {
+                        return Some((Self::number(at)?, Self::number(len)?))
+                    }
+                    _ => slot = (slot + 1) & mask,
+                },
+            }
+        }
+    }
+
+    /// Every key with its offset and length, in the file's order.
+    fn iter(&self) -> impl Iterator<Item = (&str, usize, usize)> + '_ {
+        let mut lines: Vec<u32> = self
+            .slots
+            .iter()
+            .copied()
+            .filter(|offset| *offset != NO_LINE)
+            .collect();
+        lines.sort_unstable();
+        lines.into_iter().filter_map(|offset| {
+            let (key, at, len) = Self::fields(Self::line_at(&self.table, offset))?;
+            Some((
+                std::str::from_utf8(key).ok()?,
+                Self::number(at)?,
+                Self::number(len)?,
+            ))
+        })
+    }
 }
 
 /// A u32 array file, viewed in place.
@@ -124,9 +229,9 @@ pub struct MappedIndex {
     features: HashMap<String, usize>,
 
     bitmaps: Mmap,
-    bitmap_idx: HashMap<String, (usize, usize)>,
+    bitmap_idx: Offsets,
     scopepost: Mmap,
-    scopepost_idx: HashMap<String, (usize, usize)>,
+    scopepost_idx: Offsets,
 
     tok2scope: Vec<U32Map>,
     tok2unit: U32Map,
@@ -211,9 +316,9 @@ impl MappedIndex {
             slug_ids,
             features,
             bitmaps: map_file(&dir.join("bitmaps.bin"))?,
-            bitmap_idx: read_offsets(&dir.join("bitmaps.idx"))?,
+            bitmap_idx: Offsets::open(&dir.join("bitmaps.idx"))?,
             scopepost: map_file(&dir.join("scopepost.bin"))?,
-            scopepost_idx: read_offsets(&dir.join("scopepost.idx"))?,
+            scopepost_idx: Offsets::open(&dir.join("scopepost.idx"))?,
             tok2scope: scope_files("tok2scope")?,
             tok2unit: U32Map::open(&dir.join("tok2unit.u32"))?,
             tok2local: U32Map::open(&dir.join("tok2local.u32"))?,
@@ -512,7 +617,7 @@ impl MappedIndex {
     /// which makes the whole term empty -- from "value present but no tokens".
     pub fn feature_tokens(&self, feature: &str, value: &str) -> Option<RoaringBitmap> {
         let fi = self.features.get(feature)?;
-        let &(offset, len) = self.bitmap_idx.get(&format!("f{fi}:{value}"))?;
+        let (offset, len) = self.bitmap_idx.get(&format!("f{fi}:{value}"))?;
         Self::view(&self.bitmaps, offset, len)
     }
 
@@ -531,7 +636,7 @@ impl MappedIndex {
     ) -> Option<RoaringBitmap> {
         let fi = self.features.get(feature)?;
         let kind = scope_index(scope);
-        let &(offset, len) = self.scopepost_idx.get(&format!("s{kind}:{fi}:{value}"))?;
+        let (offset, len) = self.scopepost_idx.get(&format!("s{kind}:{fi}:{value}"))?;
         let posted = Self::view(&self.scopepost, offset, len)?;
         if !matches!(scope, ScopeKind::Parallel) {
             return Some(posted);
@@ -593,7 +698,7 @@ impl MappedIndex {
 
         let mut postings = Vec::new();
         let mut counts = vec![Vec::new(); edition_count];
-        for (key, &(offset, len)) in &self.bitmap_idx {
+        for (key, offset, len) in self.bitmap_idx.iter() {
             let Some((feature, value)) = key.strip_prefix('f').and_then(|k| k.split_once(':'))
             else {
                 continue;
@@ -671,4 +776,118 @@ fn to_roaring(view: &BitmapView) -> RoaringBitmap {
 #[doc(hidden)]
 pub fn croaring_from(values: &[u32]) -> Bitmap {
     Bitmap::of(values)
+}
+
+#[cfg(test)]
+mod offsets_tests {
+    use super::{Offsets, OpenError};
+
+    fn offsets(name: &str, text: &[u8]) -> Result<Offsets, OpenError> {
+        let path =
+            std::env::temp_dir().join(format!("pb3-offsets-{}-{name}.idx", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let opened = Offsets::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        opened
+    }
+
+    #[test]
+    fn a_key_is_found_wherever_its_line_stands() {
+        let text = "f0:noun\t0\t16\nf0:verb\t16\t8\ns4:2:to fill, fulfill\t24\t248\nf10:\t272\t5\n";
+        for (name, text) in [
+            ("ended", text.to_string()),
+            ("unended", text.trim_end().to_string()),
+            ("crlf", text.replace('\n', "\r\n")),
+        ] {
+            let table = offsets(name, text.as_bytes()).unwrap();
+            assert_eq!(table.get("f0:noun"), Some((0, 16)));
+            assert_eq!(table.get("f0:verb"), Some((16, 8)));
+            assert_eq!(table.get("s4:2:to fill, fulfill"), Some((24, 248)));
+            assert_eq!(table.get("f10:"), Some((272, 5)));
+            for missing in [
+                "",
+                "f0",
+                "f0:",
+                "f0:nou",
+                "f0:nouns",
+                "f0:noun\t0",
+                "f1:noun",
+            ] {
+                assert_eq!(table.get(missing), None, "{missing:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_may_hold_tabs_and_a_later_line_replaces_an_earlier() {
+        let table = offsets(
+            "tabs",
+            b"f3:a\tb\t1\t2\nshort\t7\nf3:a\t3\t4\n\nf3:a\tb\t5\t6\n",
+        )
+        .unwrap();
+        assert_eq!(table.get("f3:a\tb"), Some((5, 6)));
+        assert_eq!(table.get("f3:a"), Some((3, 4)));
+        // A line of two fields is no record, as it never was.
+        assert_eq!(table.get("short"), None);
+        assert_eq!(
+            table.iter().collect::<Vec<_>>(),
+            vec![("f3:a", 3, 4), ("f3:a\tb", 5, 6)]
+        );
+    }
+
+    #[test]
+    fn a_record_whose_numbers_are_not_numbers_is_refused() {
+        for text in ["f0:noun\tx\t16\n", "f0:noun\t0\t-1\n", "f0:noun\t0\t\n"] {
+            assert!(matches!(
+                offsets("bad", text.as_bytes()),
+                Err(OpenError::Malformed(_))
+            ));
+        }
+    }
+
+    /// Both of the artifacts' tables answer as the map read from their lines
+    /// did: every key with its own numbers, and nothing else when listed.
+    /// Needs the compiled artifacts and passes vacuously without.
+    #[test]
+    fn the_artifacts_tables_answer_as_their_lines_read() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../data3/build/artifacts")
+            });
+        for name in ["bitmaps.idx", "scopepost.idx"] {
+            let Ok(lines) = super::read_lines(&dir.join(name)) else {
+                return;
+            };
+            let mut read: std::collections::HashMap<&str, (usize, usize)> = Default::default();
+            for line in &lines {
+                let mut parts = line.rsplitn(3, '\t');
+                let (Some(len), Some(offset), Some(key)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                read.insert(key, (offset.parse().unwrap(), len.parse().unwrap()));
+            }
+            assert!(!read.is_empty());
+            let table = Offsets::open(&dir.join(name)).unwrap();
+            for (key, numbers) in &read {
+                assert_eq!(table.get(key), Some(*numbers), "{name}: {key}");
+            }
+            let mut listed = 0usize;
+            for (key, offset, len) in table.iter() {
+                assert_eq!(read.get(key), Some(&(offset, len)), "{name}: {key}");
+                listed += 1;
+            }
+            assert_eq!(listed, read.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_table_holds_nothing() {
+        let table = offsets("empty", b"").unwrap();
+        assert_eq!(table.get("f0:noun"), None);
+        assert_eq!(table.iter().count(), 0);
+    }
 }
