@@ -15,6 +15,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use memmap2::Mmap;
+use parabible_search_index::dictionary::Dictionary;
 
 use crate::error::AppError;
 use parabible_search_index::RangeClause as SearchRangeClause;
@@ -56,10 +57,8 @@ pub struct RangeIndex {
     #[allow(dead_code)]
     refpos: Mmap,
     slug2pos: Mmap,
-    slug_ids: HashMap<String, u32>,
     refpos_editions: HashMap<String, u16>,
     refpos_traditions: HashMap<String, u8>,
-    ref_ids: HashMap<String, u32>,
     /// `prefix.idx` as the compiler wrote it, mapped: one line per key,
     /// `edition \t tradition \t reference \t first \t last`, for every
     /// verse as well as every book and chapter (1.77M lines). Held as a map
@@ -68,9 +67,10 @@ pub struct RangeIndex {
     prefix: Mmap,
     /// Where each key's line begins in `prefix` (`prefix_slots`).
     prefix_slots: Vec<u32>,
-    refs: Vec<Vec<String>>,
+    refs: References,
     corpora: Vec<String>,
-    slugs: Vec<String>,
+    /// `slugs.txt`: a text unit's slug by its id, and back.
+    slugs: Dictionary,
     /// `(edition, tradition)` -> one slug bitset per corpus id.
     corpus_slugs: HashMap<(String, String), Vec<SlugSet>>,
 }
@@ -236,6 +236,148 @@ fn prefix_lookup(table: &[u8], slots: &[u32], key: &[u8]) -> Option<(u32, u32)> 
     }
 }
 
+/// `refs.txt`: a reference by its id and back, as the line the compile
+/// wrote, its parts joined by `|`: its book, then its chapter and what
+/// follows. The empty line, the interner's reserved slot, has no parts.
+///
+/// The lines are cut into their parts once, here. Requests ask every
+/// reference for its book (a chapter list, a range by book) and every verse
+/// of a passage for all its parts, so neither may search a line for its
+/// bars: a book is a number to compare, and a part is a slice.
+struct References {
+    lines: Dictionary,
+    /// By id, the first of the reference's parts in `part_ends`, and after
+    /// the last id where the next would begin.
+    first_part: Vec<u32>,
+    /// Where each part ends in its line.
+    part_ends: Vec<u32>,
+    /// By id, which book the reference is in, as `books` numbers them;
+    /// `NO_BOOK` for the empty slot.
+    book_of: Vec<u32>,
+    /// A book's token -> its number: the references' distinct first parts.
+    books: HashMap<String, u32>,
+}
+
+const NO_BOOK: u32 = u32::MAX;
+
+impl References {
+    fn open(dir: &Path) -> Result<Self, AppError> {
+        Ok(Self::new(super::dictionary(dir, "refs.txt", super::named)?))
+    }
+
+    fn new(lines: Dictionary) -> Self {
+        let mut first_part = Vec::with_capacity(lines.len() + 1);
+        let mut part_ends = Vec::new();
+        let mut book_of = Vec::with_capacity(lines.len());
+        let mut books: HashMap<String, u32> = HashMap::new();
+        for line in lines.iter() {
+            first_part.push(part_ends.len() as u32);
+            if line.is_empty() {
+                book_of.push(NO_BOOK);
+                continue;
+            }
+            let mut end = 0;
+            for (k, part) in line.split('|').enumerate() {
+                end += part.len();
+                part_ends.push(end as u32);
+                // Past this part's bar.
+                end += 1;
+                if k == 0 {
+                    let next = books.len() as u32;
+                    book_of.push(*books.entry(part.to_string()).or_insert(next));
+                }
+            }
+        }
+        first_part.push(part_ends.len() as u32);
+        part_ends.shrink_to_fit();
+        Self {
+            lines,
+            first_part,
+            part_ends,
+            book_of,
+            books,
+        }
+    }
+
+    /// One more than the highest id.
+    fn len(&self) -> usize {
+        self.book_of.len()
+    }
+
+    /// The id of the reference with these parts.
+    fn id(&self, parts: &[String]) -> Option<u32> {
+        self.lines.id(&parts.join("|"))
+    }
+
+    /// The numbers of the books these tokens name, for `book` to be
+    /// compared with. A token that is no reference's book has none.
+    fn books(&self, tokens: &[String]) -> Vec<u32> {
+        tokens
+            .iter()
+            .filter_map(|token| self.books.get(token).copied())
+            .collect()
+    }
+
+    /// Each book's token, by its number.
+    fn book_tokens(&self) -> Vec<&str> {
+        let mut tokens = vec![""; self.books.len()];
+        for (token, &book) in &self.books {
+            tokens[book as usize] = token;
+        }
+        tokens
+    }
+
+    /// The number of the book a reference is in; `NO_BOOK` for an id out of
+    /// range and for the empty slot, which is in none.
+    #[inline]
+    fn book(&self, id: u32) -> u32 {
+        self.book_of.get(id as usize).copied().unwrap_or(NO_BOOK)
+    }
+
+    /// A reference's line and where each of its parts ends in it; `None`
+    /// for an id out of range.
+    #[inline]
+    fn cut(&self, id: u32) -> Option<(&str, &[u32])> {
+        let first = *self.first_part.get(id as usize)? as usize;
+        let next = *self.first_part.get(id as usize + 1)? as usize;
+        Some((self.lines.get(id)?, self.part_ends.get(first..next)?))
+    }
+
+    /// The `k`th part of a reference: 0 its book, 1 its chapter.
+    fn part(&self, id: u32, k: usize) -> Option<&str> {
+        let (line, ends) = self.cut(id)?;
+        let start = match k {
+            0 => 0,
+            _ => *ends.get(k - 1)? as usize + 1,
+        };
+        line.get(start..*ends.get(k)? as usize)
+    }
+
+    /// A reference's parts in order; none for an id out of range.
+    fn parts(&self, id: u32) -> impl Iterator<Item = &str> + '_ {
+        let (line, ends) = self.cut(id).unwrap_or(("", &[]));
+        let mut start = 0;
+        ends.iter().map(move |end| {
+            let part = line.get(start..*end as usize).unwrap_or("");
+            start = *end as usize + 1;
+            part
+        })
+    }
+
+    /// A reference's parts, each its own string; `None` for an id out of
+    /// range.
+    fn owned(&self, id: u32) -> Option<Vec<String>> {
+        let (line, ends) = self.cut(id)?;
+        let mut parts = Vec::with_capacity(ends.len());
+        let mut start = 0;
+        for end in ends {
+            parts.push(line.get(start..*end as usize)?.to_string());
+            start = *end as usize + 1;
+        }
+        Some(parts)
+    }
+}
+
 impl RangeIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
         let mut meta = HashMap::new();
@@ -275,34 +417,15 @@ impl RangeIndex {
         let prefix = mmap(dir, "prefix.idx")?;
 
         // Line N is id N; the compiler reserves id 0 as the empty slot.
-        let raw_refs = read_lines(dir, "refs.txt")?;
-        // Only ~41k distinct reference paths, so a lookup map here is cheap; it is
-        // the per-position table that had to move off the heap.
-        let ref_ids: HashMap<String, u32> = raw_refs
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| !line.is_empty())
-            .map(|(id, line)| (line.clone(), id as u32))
-            .collect();
-        let refs = raw_refs
-            .into_iter()
-            .map(|line| {
-                if line.is_empty() {
-                    Vec::new()
-                } else {
-                    line.split('|').map(str::to_string).collect()
-                }
-            })
-            .collect();
-
-        let slug_lines = read_lines(dir, "slugs.txt")?;
+        let refs = References::open(dir)?;
+        let slugs = super::dictionary(dir, "slugs.txt", super::named)?;
         let corpora = read_lines(dir, "corpora.txt")?;
 
         let rows = mmap(dir, "spine.rows")?;
         let csr = mmap(dir, "spine.csr")?;
         let off = mmap(dir, "spine.off")?;
         let corpus_slugs =
-            Self::build_corpus_slugs(&rows, &off, &csr, &meta, corpora.len(), slug_lines.len());
+            Self::build_corpus_slugs(&rows, &off, &csr, &meta, corpora.len(), slugs.len());
 
         Ok(Self {
             rows,
@@ -313,19 +436,12 @@ impl RangeIndex {
             slug2pos: mmap(dir, "slug2pos.bin")?,
             refpos_editions,
             refpos_traditions,
-            ref_ids,
             prefix_slots: prefix_slots(&prefix)?,
             prefix,
             refs,
             corpora,
             corpus_slugs,
-            slug_ids: slug_lines
-                .iter()
-                .enumerate()
-                .filter(|(_, line)| !line.is_empty())
-                .map(|(id, line)| (line.clone(), id as u32))
-                .collect(),
-            slugs: slug_lines,
+            slugs,
         })
     }
 
@@ -390,7 +506,7 @@ impl RangeIndex {
         };
         let mut out = Vec::new();
         for slug in slugs {
-            let Some(&slug_id) = self.slug_ids.get(slug) else {
+            let Some(slug_id) = self.slugs.id(slug) else {
                 continue;
             };
             let (start, n) = Self::seek(&self.slug2pos, (ed, tr, slug_id));
@@ -461,12 +577,12 @@ impl RangeIndex {
         let text_unit_slugs = csr
             .get(meta.csr_base + start..meta.csr_base + end)?
             .iter()
-            .filter_map(|id| self.slugs.get(*id as usize).cloned())
+            .filter_map(|id| self.slugs.get(*id).map(str::to_string))
             .collect();
 
         Some(SpineVerse {
             verse_id,
-            verse_reference: self.refs.get(ref_id as usize).cloned().unwrap_or_default(),
+            verse_reference: self.refs.owned(ref_id).unwrap_or_default(),
             text_unit_slugs,
             corpus: self.corpora.get(corpus_id).cloned().unwrap_or_default(),
             corpus_rank,
@@ -578,8 +694,8 @@ impl RangeIndex {
                         continue;
                     };
                     for slug in &verse.text_unit_slugs {
-                        if let Some(id) = self.slug_ids.get(slug) {
-                            selected.insert(*id);
+                        if let Some(id) = self.slugs.id(slug) {
+                            selected.insert(id);
                         }
                     }
                 }
@@ -591,45 +707,40 @@ impl RangeIndex {
         // There are ~41k labels against ~2M positions, and matching positionally
         // would mean materialising a reference and a slug list for every one --
         // which is what made `range=ot` twice the cost of the whole query.
-        let matches_reference = |reference: &[String]| -> bool {
+        let books = match clause {
+            SearchRangeClause::Book { book_tokens }
+            | SearchRangeClause::ChapterRange { book_tokens, .. }
+            | SearchRangeClause::ChapterLabel { book_tokens, .. } => self.refs.books(book_tokens),
+            _ => Vec::new(),
+        };
+        let matches_reference = |id: u32| -> bool {
+            let in_books = || books.contains(&self.refs.book(id));
             match clause {
-                SearchRangeClause::Book { book_tokens } => reference
-                    .first()
-                    .is_some_and(|book| book_tokens.contains(book)),
+                SearchRangeClause::Book { .. } => in_books(),
                 SearchRangeClause::ChapterRange {
-                    book_tokens,
                     start_chapter,
                     end_chapter,
+                    ..
                 } => {
-                    let chapter = reference
-                        .get(1)
-                        .and_then(|value| value.parse::<u32>().ok())
-                        .unwrap_or(0);
-                    reference
-                        .first()
-                        .is_some_and(|book| book_tokens.contains(book))
-                        && (*start_chapter..=*end_chapter).contains(&chapter)
+                    in_books() && {
+                        let chapter = self
+                            .refs
+                            .part(id, 1)
+                            .and_then(|value| value.parse::<u32>().ok())
+                            .unwrap_or(0);
+                        (*start_chapter..=*end_chapter).contains(&chapter)
+                    }
                 }
-                SearchRangeClause::ChapterLabel {
-                    book_tokens,
-                    chapter_label,
-                } => {
-                    reference
-                        .first()
-                        .is_some_and(|book| book_tokens.contains(book))
-                        && reference.get(1) == Some(chapter_label)
+                SearchRangeClause::ChapterLabel { chapter_label, .. } => {
+                    in_books() && self.refs.part(id, 1) == Some(chapter_label.as_str())
                 }
-                SearchRangeClause::Exact { references } => {
-                    references.iter().any(|candidate| candidate == reference)
-                }
+                SearchRangeClause::Exact { references } => references
+                    .iter()
+                    .any(|candidate| candidate.iter().map(String::as_str).eq(self.refs.parts(id))),
                 SearchRangeClause::Corpus { .. } | SearchRangeClause::VerseRange { .. } => false,
             }
         };
-        let matching_refs: Vec<bool> = self
-            .refs
-            .iter()
-            .map(|reference| matches_reference(reference))
-            .collect();
+        let matching_refs: Vec<bool> = (0..self.refs.len() as u32).map(matches_reference).collect();
 
         // Every label clause names its books, and the prefix table knows the
         // first and last position each book occupies in a spine. Walking only
@@ -744,15 +855,13 @@ impl RangeIndex {
             return Vec::new();
         };
         // Decide per label, not per position: ~41k references against 1.47M rows.
-        let label_of: Vec<Option<&str>> = self
-            .refs
-            .iter()
-            .map(|reference| {
-                let book = reference.first()?;
-                if !book_tokens.contains(book) {
-                    return None;
-                }
-                reference.get(1).map(String::as_str)
+        let books = self.refs.books(book_tokens);
+        let label_of: Vec<Option<&str>> = (0..self.refs.len() as u32)
+            .map(|id| {
+                books
+                    .contains(&self.refs.book(id))
+                    .then(|| self.refs.part(id, 1))
+                    .flatten()
             })
             .collect();
 
@@ -802,16 +911,15 @@ impl RangeIndex {
                 let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
                     continue;
                 };
-                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
-                let Some(reference) = self.refs.get(ref_id) else {
-                    continue;
-                };
-                let (Some(book), Some(chapter)) = (reference.first(), reference.get(1)) else {
+                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default());
+                let (Some(book), Some(chapter)) =
+                    (self.refs.part(ref_id, 0), self.refs.part(ref_id, 1))
+                else {
                     continue;
                 };
                 let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
                 min_verse
-                    .entry((edition.as_str(), book.as_str(), chapter.as_str()))
+                    .entry((edition.as_str(), book, chapter))
                     .and_modify(|seen| *seen = (*seen).min(verse_id))
                     .or_insert(verse_id);
             }
@@ -842,33 +950,36 @@ impl RangeIndex {
     /// is what an edition covers at the level a reader navigates by: a scroll
     /// of Isaiah is in the Old Testament and has nothing for Genesis.
     pub fn edition_books(&self) -> HashMap<String, Vec<String>> {
-        let mut first_seen: HashMap<&str, HashMap<&str, u32>> = HashMap::new();
+        // Every spine's every row is read, so a row's book is its number
+        // and the tokens are looked up once at the end.
+        let tokens = self.refs.book_tokens();
+        let mut first_seen: HashMap<&str, Vec<Option<u32>>> = HashMap::new();
         for ((edition, _tradition), meta) in &self.meta {
-            let books = first_seen.entry(edition.as_str()).or_default();
+            let books = first_seen
+                .entry(edition.as_str())
+                .or_insert_with(|| vec![None; tokens.len()]);
             for pos in 0..meta.len {
                 let base = (meta.row_base + pos) * ROW_BYTES;
                 let Some(rec) = self.rows.get(base..base + ROW_BYTES) else {
                     continue;
                 };
-                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default()) as usize;
-                let Some(book) = self
-                    .refs
-                    .get(ref_id)
-                    .and_then(|reference| reference.first())
-                else {
+                let ref_id = u32::from_le_bytes(rec[0..4].try_into().unwrap_or_default());
+                // `NO_BOOK` is past every book's number.
+                let Some(seen) = books.get_mut(self.refs.book(ref_id) as usize) else {
                     continue;
                 };
                 let verse_id = u32::from_le_bytes(rec[4..8].try_into().unwrap_or_default());
-                books
-                    .entry(book.as_str())
-                    .and_modify(|seen| *seen = (*seen).min(verse_id))
-                    .or_insert(verse_id);
+                *seen = Some(seen.map_or(verse_id, |first| first.min(verse_id)));
             }
         }
         first_seen
             .into_iter()
             .map(|(edition, books)| {
-                let mut books: Vec<(&str, u32)> = books.into_iter().collect();
+                let mut books: Vec<(&str, u32)> = tokens
+                    .iter()
+                    .zip(books)
+                    .filter_map(|(token, first)| Some((*token, first?)))
+                    .collect();
                 books.sort_by_key(|(book, verse_id)| (*verse_id, *book));
                 (
                     edition.to_string(),
@@ -976,7 +1087,7 @@ impl RangeIndex {
                     let base = (meta.row_base + pos) * ROW_BYTES;
                     let rec = self.rows.get(base..base + ROW_BYTES)?;
                     let ref_id = u32::from_le_bytes(rec[0..4].try_into().ok()?);
-                    self.refs.get(ref_id as usize).cloned()
+                    self.refs.owned(ref_id)
                 })
                 .collect()
         };
@@ -1052,7 +1163,7 @@ impl RangeIndex {
         let Some(meta) = self.meta.get(&(edition.to_string(), tradition.to_string())) else {
             return Vec::new();
         };
-        let Some(&ref_id) = self.ref_ids.get(&reference.join("|")) else {
+        let Some(ref_id) = self.refs.id(reference) else {
             return Vec::new();
         };
         if meta.len == 0 {
@@ -1093,6 +1204,87 @@ impl RangeIndex {
         let base = (meta.row_base + pos) * ROW_BYTES;
         let rec = self.rows.get(base..base + 4)?;
         Some(u32::from_le_bytes(rec.try_into().ok()?))
+    }
+}
+
+#[cfg(test)]
+mod references_tests {
+    use super::{References, NO_BOOK};
+    use parabible_search_index::dictionary::Dictionary;
+
+    const LINES: [&str; 10] = [
+        "",
+        "GEN",
+        "GEN|1",
+        "GEN|1|2",
+        "EXO|1|2|a",
+        "Ant|1|pr|1",
+        "|x",
+        "a||b",
+        "a|",
+        "GEN|10",
+    ];
+
+    fn references() -> References {
+        let text: String = LINES.iter().map(|line| format!("{line}\n")).collect();
+        References::new(Dictionary::new(text, |_, line| !line.is_empty()).unwrap())
+    }
+
+    /// The parts as every reference was held before: its line split at the
+    /// bars, and nothing for the empty line.
+    fn split(line: &str) -> Vec<String> {
+        match line {
+            "" => Vec::new(),
+            _ => line.split('|').map(str::to_string).collect(),
+        }
+    }
+
+    #[test]
+    fn a_reference_has_the_parts_its_line_splits_into() {
+        let refs = references();
+        assert_eq!(refs.len(), LINES.len());
+        for (id, line) in LINES.iter().enumerate() {
+            let (id, expected) = (id as u32, split(line));
+            assert_eq!(refs.owned(id), Some(expected.clone()), "{line:?}");
+            assert_eq!(refs.parts(id).collect::<Vec<_>>(), expected, "{line:?}");
+            for k in 0..expected.len() + 2 {
+                assert_eq!(
+                    refs.part(id, k),
+                    expected.get(k).map(String::as_str),
+                    "{line:?} {k}"
+                );
+            }
+            if !line.is_empty() {
+                assert_eq!(refs.id(&expected), Some(id), "{line:?}");
+            }
+        }
+        let past = LINES.len() as u32;
+        assert_eq!(refs.owned(past), None);
+        assert_eq!(refs.part(past, 0), None);
+        assert_eq!(refs.parts(past).count(), 0);
+        assert_eq!(refs.book(past), NO_BOOK);
+        assert_eq!(refs.id(&["GEN".to_string(), "3".to_string()]), None);
+        assert_eq!(refs.id(&[]), None);
+    }
+
+    #[test]
+    fn references_of_one_book_share_its_number() {
+        let refs = references();
+        let tokens = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for (id, line) in LINES.iter().enumerate() {
+            let book = split(line).first().cloned();
+            for token in ["GEN", "EXO", "Ant", "", "a", "LEV", "GE"] {
+                let wanted = refs.books(&tokens(&[token]));
+                assert_eq!(
+                    wanted.contains(&refs.book(id as u32)),
+                    book.as_deref() == Some(token),
+                    "{line:?} {token:?}"
+                );
+            }
+        }
+        // A token no reference begins with names no book.
+        assert!(refs.books(&tokens(&["LEV", "GE"])).is_empty());
+        assert_eq!(refs.books(&tokens(&["GEN", "LEV", "EXO"])).len(), 2);
     }
 }
 

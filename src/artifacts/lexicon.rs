@@ -12,6 +12,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use memmap2::Mmap;
+use parabible_search_index::dictionary::Dictionary;
 
 use crate::error::AppError;
 
@@ -66,9 +67,10 @@ pub struct LexiconIndex {
     norm: Mmap,
 
     lexicon_slugs: Vec<String>,
-    lexeme_strings: Vec<String>,
-    lexeme_ids: HashMap<String, u32>,
-    anchor_strings: Vec<String>,
+    /// `lexemes.txt`: a lexeme's spelling by its id, and back.
+    lexemes: Dictionary,
+    /// `lexanchors.txt`: an anchor's id by its number, never asked for by name.
+    anchors: Dictionary,
     corpus_ids: HashMap<String, u16>,
 }
 
@@ -134,13 +136,6 @@ type Neighbour = (u32, String);
 
 impl LexiconIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
-        let lexeme_strings = read_lines(dir, "lexemes.txt")?;
-        let lexeme_ids = lexeme_strings
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.is_empty())
-            .map(|(i, s)| (s.clone(), i as u32))
-            .collect();
         let corpus_ids = read_lines(dir, "lexcorpora.txt")?
             .into_iter()
             .enumerate()
@@ -159,9 +154,8 @@ impl LexiconIndex {
             lex_data: mmap(dir, "lexlex.bin")?,
             norm: mmap(dir, "lexnorm.bin")?,
             lexicon_slugs: read_lines(dir, "lexslugs.txt")?,
-            lexeme_strings,
-            lexeme_ids,
-            anchor_strings: read_lines(dir, "lexanchors.txt")?,
+            lexemes: super::dictionary(dir, "lexemes.txt", super::named)?,
+            anchors: super::dictionary(dir, "lexanchors.txt", |_, _| false)?,
             corpus_ids,
         })
     }
@@ -312,9 +306,9 @@ impl LexiconIndex {
                 headword: entry_fields[1].clone(),
                 part_of_speech: entry_fields[3].clone(),
                 anchor_id: self
-                    .anchor_strings
-                    .get(anchor as usize)
-                    .cloned()
+                    .anchors
+                    .get(anchor)
+                    .map(str::to_string)
                     .unwrap_or_default(),
                 short_def: self.anchor_short_def(lexicon, entry, anchor),
             });
@@ -343,7 +337,7 @@ impl LexiconIndex {
     }
 
     pub fn entries_for_lexeme(&self, lexeme: &str, lexicons: &[String]) -> Vec<EntryRef> {
-        let Some(&key) = self.lexeme_ids.get(lexeme) else {
+        let Some(key) = self.lexemes.id(lexeme) else {
             return Vec::new();
         };
         let Some((start, count)) = Self::csr_span(&self.lex_keys, GROUP_LEXEME, key) else {
@@ -360,11 +354,11 @@ impl LexiconIndex {
         limit: u32,
     ) -> Vec<Headword> {
         let mut matches: Vec<(&str, u32)> = self
-            .lexeme_strings
+            .lexemes
             .iter()
             .enumerate()
             .filter(|(_, s)| !s.is_empty() && s.starts_with(prefix))
-            .map(|(i, s)| (s.as_str(), i as u32))
+            .map(|(i, s)| (s, i as u32))
             .collect();
         matches.sort_by(|a, b| a.0.cmp(b.0));
 
@@ -427,7 +421,7 @@ impl LexiconIndex {
         }
         let (k, spelling) = at(lo)?;
         (k == normalized)
-            .then(|| self.lexeme_strings.get(spelling as usize).cloned())
+            .then(|| self.lexemes.get(spelling).map(str::to_string))
             .flatten()
     }
 

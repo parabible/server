@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use memmap2::Mmap;
+use parabible_search_index::dictionary::Dictionary;
 
 use crate::error::AppError;
 
@@ -127,7 +128,8 @@ pub struct DocsIndex {
 
     notes_keys: Mmap,
     notes_blob: Mmap,
-    note_ids: HashMap<String, u32>,
+    /// `noteids.txt`: a note's number by its id.
+    note_ids: Dictionary,
     edition_ids: HashMap<String, u32>,
 
     tok_keys: Mmap,
@@ -156,12 +158,12 @@ pub struct DocsIndex {
     /// hot lookup is then a compare, not a search; the map above is the
     /// general case, kept for an artifact set laid out otherwise.
     feat_identity_limit: Option<u32>,
-    /// Feature names in id order, with the per-feature value dictionaries.
+    /// Feature names in id order, with the per-feature value dictionaries
+    /// (`featdict.N.txt`). The lexeme profile looks values up by string (the
+    /// requested lexeme, a collocate's posting key) as often as by id; id 0
+    /// is no value and is never found.
     feature_names: Vec<String>,
-    feature_values: Vec<Vec<String>>,
-    /// value -> id, per feature. The lexeme profile looks values up by string
-    /// (the requested lexeme, a collocate's posting key) as often as by id.
-    feature_value_ids: Vec<HashMap<String, u16>>,
+    feature_values: Vec<Dictionary>,
 }
 
 impl DocsIndex {
@@ -188,19 +190,12 @@ impl DocsIndex {
             feature_names[id] = name.to_string();
         }
         let feature_values = (0..feature_names.len())
-            .map(|fi| read_lines(dir, &format!("featdict.{fi}.txt")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let feature_value_ids = feature_values
-            .iter()
-            .map(|values| {
-                values
-                    .iter()
-                    .enumerate()
-                    .filter(|(id, value)| *id > 0 && !value.is_empty())
-                    .map(|(id, value)| (value.clone(), id as u16))
-                    .collect()
+            .map(|fi| {
+                super::dictionary(dir, &format!("featdict.{fi}.txt"), |id, value| {
+                    id > 0 && !value.is_empty()
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut edition_ranges = Vec::new();
         for line in read_lines(dir, "edranges.idx")? {
@@ -252,7 +247,7 @@ impl DocsIndex {
             meta,
             notes_keys: mmap(dir, "notes.idx")?,
             notes_blob: mmap(dir, "notes.bin")?,
-            note_ids: index_of(&read_lines(dir, "noteids.txt")?),
+            note_ids: super::dictionary(dir, "noteids.txt", super::named)?,
             edition_ids: index_of(&edition_slugs),
             tok_keys: mmap(dir, "tokidx.bin")?,
             tok_feat: mmap(dir, "tokfeat.u16")?,
@@ -267,7 +262,6 @@ impl DocsIndex {
             feat_identity_limit,
             feature_names,
             feature_values,
-            feature_value_ids,
         })
     }
 
@@ -344,17 +338,14 @@ impl DocsIndex {
 
     /// Value id of a feature value, or `None` when no token carries it.
     pub fn feature_value_id(&self, fi: usize, value: &str) -> Option<u16> {
-        self.feature_value_ids.get(fi)?.get(value).copied()
+        Some(self.feature_values.get(fi)?.id(value)? as u16)
     }
 
     pub fn feature_value(&self, fi: usize, vid: u16) -> Option<&str> {
         if vid == 0 {
             return None;
         }
-        self.feature_values
-            .get(fi)?
-            .get(vid as usize)
-            .map(String::as_str)
+        self.feature_values.get(fi)?.get(vid as u32)
     }
 
     /// Every value of a feature with its id, for scans that match on substrings
@@ -365,7 +356,7 @@ impl DocsIndex {
             .into_iter()
             .flat_map(|values| values.iter().enumerate())
             .filter(|(id, value)| *id > 0 && !value.is_empty())
-            .map(|(id, value)| (id as u16, value.as_str()))
+            .map(|(id, value)| (id as u16, value))
     }
 
     /// Feature value id of one token; 0 means the column was NULL, or the
@@ -421,7 +412,7 @@ impl DocsIndex {
 
     pub fn note(&self, source: &str, note_id: &str) -> Option<Note> {
         let source = *self.edition_ids.get(source)? as u16;
-        let note = *self.note_ids.get(note_id)?;
+        let note = self.note_ids.id(note_id)?;
 
         let n = self.notes_keys.len() / NOTE_KEY_BYTES;
         let key_at = |i: usize| -> Option<(u16, u32, u64, u32)> {
@@ -519,8 +510,8 @@ impl DocsIndex {
                         if vid == 0 {
                             return None;
                         }
-                        let value = self.feature_values.get(fi)?.get(vid)?;
-                        Some((self.feature_names.get(fi)?.clone(), value.clone()))
+                        let value = self.feature_values.get(fi)?.get(vid as u32)?;
+                        Some((self.feature_names.get(fi)?.clone(), value.to_string()))
                     })
                     .collect()
             }

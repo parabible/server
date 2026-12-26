@@ -13,6 +13,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use memmap2::Mmap;
+use parabible_search_index::dictionary::Dictionary;
 
 use crate::error::AppError;
 
@@ -35,7 +36,7 @@ pub struct HydrateIndex {
     /// Same `editions.txt` / `slugs.txt` every stage shares, so these ids agree
     /// with the search and range artifacts.
     edition_ids: HashMap<String, u16>,
-    slug_ids: HashMap<String, u32>,
+    slugs: Dictionary,
 }
 
 fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
@@ -83,7 +84,7 @@ impl HydrateIndex {
                 .into_iter()
                 .map(|(k, v)| (k, v as u16))
                 .collect(),
-            slug_ids: read_index(dir, "slugs.txt")?,
+            slugs: super::dictionary(dir, "slugs.txt", super::named)?,
         };
         if !index.keys.len().is_multiple_of(KEY_BYTES) {
             return Err(AppError::Internal(
@@ -115,10 +116,9 @@ impl HydrateIndex {
 
     /// Units for one (edition, slug) by name, already in `offset` order.
     pub fn units_for(&self, edition: &str, slug: &str) -> Vec<ContentUnit<'_>> {
-        let (Some(edition), Some(slug)) = (
-            self.edition_ids.get(edition).copied(),
-            self.slug_ids.get(slug).copied(),
-        ) else {
+        let (Some(edition), Some(slug)) =
+            (self.edition_ids.get(edition).copied(), self.slugs.id(slug))
+        else {
             return Vec::new();
         };
         self.units(edition, slug)

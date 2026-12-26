@@ -31,9 +31,29 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use parabible_search_index::dictionary::Dictionary;
+
 use crate::collections::{HashMap, HashSet};
 
 use crate::error::AppError;
+
+/// One of the dictionaries the compile interned against (`Dictionary`), from
+/// the artifact directory. `findable` says which lines `id` should find.
+fn dictionary(
+    dir: &Path,
+    name: &str,
+    findable: impl Fn(u32, &str) -> bool,
+) -> Result<Dictionary, AppError> {
+    let path = dir.join(name);
+    Dictionary::open(&path, findable)
+        .map_err(|err| AppError::Internal(format!("artifact {} unreadable: {err}", path.display())))
+}
+
+/// The lines every reader's id map held: all but the empty one, which is
+/// the interner's reserved slot.
+fn named(_: u32, line: &str) -> bool {
+    !line.is_empty()
+}
 
 /// Everything the server mmaps. Search artifacts are opened separately by
 /// SearchService; lexicon, token and note artifacts land in a later phase.

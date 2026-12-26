@@ -18,6 +18,7 @@ use croaring::{Bitmap, BitmapView, Frozen};
 use memmap2::Mmap;
 use roaring::RoaringBitmap;
 
+use crate::dictionary::Dictionary;
 use crate::{EditionId, ScopeKind, TextUnitId, TokenKey};
 
 pub const N_SCOPES: usize = 5;
@@ -222,8 +223,8 @@ impl U32Map {
 pub struct MappedIndex {
     editions: Vec<String>,
     edition_ids: HashMap<String, EditionId>,
-    slugs: Vec<String>,
-    slug_ids: HashMap<String, TextUnitId>,
+    /// `slugs.txt`: a text unit's slug by its id, and back.
+    slugs: Dictionary,
 
     /// Feature name (as the compiler saw it) -> its dictionary index.
     features: HashMap<String, usize>,
@@ -267,13 +268,8 @@ impl MappedIndex {
             .map(|(i, slug)| (slug.clone(), EditionId(i as u16)))
             .collect();
 
-        let slugs = read_lines(&dir.join("slugs.txt"))?;
-        let slug_ids = slugs
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(i, slug)| (slug.clone(), TextUnitId(i as u32)))
-            .collect();
+        let slugs_path = dir.join("slugs.txt");
+        let slugs = Dictionary::open(&slugs_path, |id, _| id > 0).map_err(io(&slugs_path))?;
 
         // The compiler names features after the token columns, so `case` arrives
         // as `case_`. Canonicalise on open, since the query side normalises the
@@ -313,7 +309,6 @@ impl MappedIndex {
             editions,
             edition_ids,
             slugs,
-            slug_ids,
             features,
             bitmaps: map_file(&dir.join("bitmaps.bin"))?,
             bitmap_idx: Offsets::open(&dir.join("bitmaps.idx"))?,
@@ -416,11 +411,11 @@ impl MappedIndex {
     }
 
     pub fn text_unit_id(&self, slug: &str) -> Option<TextUnitId> {
-        self.slug_ids.get(slug).copied()
+        self.slugs.id(slug).map(TextUnitId)
     }
 
     pub fn text_unit_slug(&self, id: TextUnitId) -> Option<&str> {
-        self.slugs.get(id.0 as usize).map(String::as_str)
+        self.slugs.get(id.0)
     }
 
     pub fn slug_meta(&self, id: TextUnitId) -> SlugMeta {

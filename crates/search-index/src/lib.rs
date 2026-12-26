@@ -1,3 +1,4 @@
+pub mod dictionary;
 pub mod mapped;
 
 #[cfg(test)]
