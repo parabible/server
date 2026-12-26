@@ -32,6 +32,61 @@ fn mmap(dir: &Path, name: &str) -> Result<Mmap, AppError> {
         .map_err(|err| AppError::Internal(format!("mmap {} failed: {err}", path.display())))
 }
 
+/// A text artifact of one string to a line, mapped, with where each line
+/// starts: the strings `BufRead::lines` would give, without a heap allocation
+/// apiece. `surfaces.txt` has 629k of them, 11 MB of text that cost 66 MB held
+/// as `String`s.
+struct Lines {
+    text: Mmap,
+    /// Start of each line, then the length of the text.
+    starts: Vec<u32>,
+}
+
+impl Lines {
+    fn open(dir: &Path, name: &str) -> Result<Self, AppError> {
+        let text = mmap(dir, name)?;
+        std::str::from_utf8(&text).map_err(|err| {
+            AppError::Internal(format!("reading {}: {err}", dir.join(name).display()))
+        })?;
+        if text.len() >= u32::MAX as usize {
+            return Err(AppError::Internal(format!(
+                "{} is too large to index",
+                dir.join(name).display()
+            )));
+        }
+        let mut starts = vec![0u32];
+        starts.extend(
+            text.iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(at, _)| at as u32 + 1),
+        );
+        // A last line without a newline still ends at the end of the text.
+        if starts.last().copied() != Some(text.len() as u32) {
+            starts.push(text.len() as u32 + 1);
+        }
+        starts.shrink_to_fit();
+        Ok(Self { text, starts })
+    }
+
+    fn len(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    fn get(&self, index: usize) -> Option<&str> {
+        let start = *self.starts.get(index)? as usize;
+        // The next line's start is one past this line's newline.
+        let end = (*self.starts.get(index + 1)? as usize - 1).min(self.text.len());
+        let line = self.text.get(start..end)?;
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        std::str::from_utf8(line).ok()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.len()).map(|index| self.get(index).unwrap_or(""))
+    }
+}
+
 fn read_lines(dir: &Path, name: &str) -> Result<Vec<String>, AppError> {
     let path = dir.join(name);
     let file = File::open(&path).map_err(|err| {
@@ -83,7 +138,7 @@ pub struct DocsIndex {
     /// stage); 0 where a token has none. Lets a token's neighbours be judged
     /// to be in the same verse without going through the search index.
     tok2unit: Mmap,
-    surfaces: Vec<String>,
+    surfaces: Lines,
     /// edition id -> [lo, hi) token numbers, ascending by lo.
     edition_ranges: Vec<(u16, u32, u32)>,
     /// Index into `edition_ranges` of the last token looked up. Callers walk
@@ -204,7 +259,7 @@ impl DocsIndex {
             tok2surf: mmap(dir, "tok2surf.u32")?,
             tok2local: mmap(dir, "tok2local.u32")?,
             tok2unit: mmap(dir, "tok2unit.u32")?,
-            surfaces: read_lines(dir, "surfaces.txt")?,
+            surfaces: Lines::open(dir, "surfaces.txt")?,
             edition_ranges,
             last_range: AtomicUsize::new(0),
             edition_slugs,
@@ -329,9 +384,7 @@ impl DocsIndex {
     }
 
     pub fn token_surface(&self, token: u32) -> Option<&str> {
-        self.surfaces
-            .get(self.token_surface_id(token)? as usize)
-            .map(String::as_str)
+        self.surfaces.get(self.token_surface_id(token)? as usize)
     }
 
     /// The text unit a token belongs to, or `None` where it has none.
@@ -350,8 +403,8 @@ impl DocsIndex {
     }
 
     /// Every distinct surface, by id.
-    pub fn surfaces(&self) -> &[String] {
-        &self.surfaces
+    pub fn surfaces(&self) -> impl Iterator<Item = &str> + '_ {
+        self.surfaces.iter()
     }
 
     /// Every edition with tokens: its slug and its `[lo, hi)` token numbers.

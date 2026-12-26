@@ -60,7 +60,14 @@ pub struct RangeIndex {
     refpos_editions: HashMap<String, u16>,
     refpos_traditions: HashMap<String, u8>,
     ref_ids: HashMap<String, u32>,
-    prefix: HashMap<(String, String, String), (u32, u32)>,
+    /// `prefix.idx` as the compiler wrote it, mapped: one line per key,
+    /// `edition \t tradition \t reference \t first \t last`, for every
+    /// verse as well as every book and chapter (1.77M lines). Held as a map
+    /// keyed by three strings it was 385 MB of heap, more than the rest of
+    /// the server's startup heap together.
+    prefix: Mmap,
+    /// Where each key's line begins in `prefix` (`prefix_slots`).
+    prefix_slots: Vec<u32>,
     refs: Vec<Vec<String>>,
     corpora: Vec<String>,
     slugs: Vec<String>,
@@ -137,6 +144,98 @@ fn read_lines(dir: &Path, name: &str) -> Result<Vec<String>, AppError> {
         .map_err(|err| AppError::Internal(format!("reading {}: {err}", path.display())))
 }
 
+/// No line: a free slot of `prefix_slots`.
+const NO_LINE: u32 = u32::MAX;
+
+/// A line of `prefix.idx` as its key (the first three fields, each with its
+/// tab) and its span, or `None` unless it has exactly five fields.
+fn prefix_line(line: &[u8]) -> Option<(&[u8], (u32, u32))> {
+    let mut tabs = line
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\t')
+        .map(|(at, _)| at);
+    let (_, _, third, fourth) = (tabs.next()?, tabs.next()?, tabs.next()?, tabs.next()?);
+    if tabs.next().is_some() {
+        return None;
+    }
+    let number = |field: &[u8]| {
+        std::str::from_utf8(field)
+            .ok()
+            .and_then(|text| text.parse().ok())
+    };
+    Some((
+        &line[..=third],
+        (
+            number(&line[third + 1..fourth]).unwrap_or(0),
+            number(&line[fourth + 1..]).unwrap_or(0),
+        ),
+    ))
+}
+
+fn prefix_hash(key: &[u8]) -> usize {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(key);
+    hasher.finish() as usize
+}
+
+/// The line of `table` that begins at `offset`, without its newline.
+fn prefix_line_at(table: &[u8], offset: u32) -> &[u8] {
+    let rest = table.get(offset as usize..).unwrap_or_default();
+    &rest[..rest
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(rest.len())]
+}
+
+/// The offset of every line of `prefix.idx`, hashed by the line's key: open
+/// addressing, at most half full so a probe is short, `NO_LINE` where free.
+/// A lookup is then one slot and one line of the mapped table, where a
+/// binary search of the table read some twenty lines, each on a page of its
+/// own. A key that stands twice goes to its later line.
+fn prefix_slots(table: &[u8]) -> Result<Vec<u32>, AppError> {
+    if table.len() >= NO_LINE as usize {
+        return Err(AppError::Internal(
+            "prefix.idx is too large for 32-bit offsets".into(),
+        ));
+    }
+    let lines = table.iter().filter(|byte| **byte == b'\n').count() + 1;
+    let mask = (lines * 2).next_power_of_two() - 1;
+    let mut slots = vec![NO_LINE; mask + 1];
+    let mut offset = 0usize;
+    for line in table.split(|byte| *byte == b'\n') {
+        if let Some((key, _)) = prefix_line(line) {
+            let mut slot = prefix_hash(key) & mask;
+            while slots[slot] != NO_LINE
+                && prefix_line(prefix_line_at(table, slots[slot])).map(|(other, _)| other)
+                    != Some(key)
+            {
+                slot = (slot + 1) & mask;
+            }
+            slots[slot] = offset as u32;
+        }
+        offset += line.len() + 1;
+    }
+    Ok(slots)
+}
+
+/// The span `prefix.idx` gives `key`: a line's first three fields, each
+/// followed by its tab.
+fn prefix_lookup(table: &[u8], slots: &[u32], key: &[u8]) -> Option<(u32, u32)> {
+    let mask = slots.len().checked_sub(1)?;
+    let mut slot = prefix_hash(key) & mask;
+    loop {
+        match slots[slot] {
+            NO_LINE => return None,
+            offset => match prefix_line(prefix_line_at(table, offset)) {
+                Some((found, span)) if found == key => return Some(span),
+                _ => slot = (slot + 1) & mask,
+            },
+        }
+    }
+}
+
 impl RangeIndex {
     pub fn open(dir: &Path) -> Result<Self, AppError> {
         let mut meta = HashMap::new();
@@ -173,20 +272,7 @@ impl RangeIndex {
             .map(|(k, v)| (k, v as u8))
             .collect();
 
-        let mut prefix = HashMap::new();
-        for line in read_lines(dir, "prefix.idx")? {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() == 5 {
-                prefix.insert(
-                    (
-                        parts[0].to_string(),
-                        parts[1].to_string(),
-                        parts[2].to_string(),
-                    ),
-                    (parts[3].parse().unwrap_or(0), parts[4].parse().unwrap_or(0)),
-                );
-            }
-        }
+        let prefix = mmap(dir, "prefix.idx")?;
 
         // Line N is id N; the compiler reserves id 0 as the empty slot.
         let raw_refs = read_lines(dir, "refs.txt")?;
@@ -228,6 +314,7 @@ impl RangeIndex {
             refpos_editions,
             refpos_traditions,
             ref_ids,
+            prefix_slots: prefix_slots(&prefix)?,
             prefix,
             refs,
             corpora,
@@ -328,13 +415,19 @@ impl RangeIndex {
         tradition: &str,
         reference: &[String],
     ) -> Option<(u32, u32)> {
-        self.prefix
-            .get(&(
-                edition.to_string(),
-                tradition.to_string(),
-                reference.join("|"),
-            ))
-            .copied()
+        let mut key = Vec::with_capacity(edition.len() + tradition.len() + 32);
+        key.extend_from_slice(edition.as_bytes());
+        key.push(b'\t');
+        key.extend_from_slice(tradition.as_bytes());
+        key.push(b'\t');
+        for (i, part) in reference.iter().enumerate() {
+            if i > 0 {
+                key.push(b'|');
+            }
+            key.extend_from_slice(part.as_bytes());
+        }
+        key.push(b'\t');
+        prefix_lookup(&self.prefix, &self.prefix_slots, &key)
     }
 
     pub fn spine_len(&self, edition: &str, tradition: &str) -> Option<usize> {
@@ -1000,5 +1093,107 @@ impl RangeIndex {
         let base = (meta.row_base + pos) * ROW_BYTES;
         let rec = self.rows.get(base..base + 4)?;
         Some(u32::from_le_bytes(rec.try_into().ok()?))
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::{prefix_lookup, prefix_slots};
+
+    fn key(edition: &str, tradition: &str, reference: &str) -> Vec<u8> {
+        format!("{edition}\t{tradition}\t{reference}\t").into_bytes()
+    }
+
+    fn lookup(table: &[u8], edition: &str, tradition: &str, reference: &str) -> Option<(u32, u32)> {
+        prefix_lookup(
+            table,
+            &prefix_slots(table).unwrap(),
+            &key(edition, tradition, reference),
+        )
+    }
+
+    #[test]
+    fn a_key_is_found_wherever_its_line_stands() {
+        let table = b"a.x\tbhs\tGEN\t0\t9\na.x\tbhs\tGEN|1\t0\t4\na.x\tbhs\tGEN|10\t7\t7\na.x\tbhs\tGEN|2\t5\t6\na.x\tlxx\tGEN\t0\t9\na.xy\tbhs\tGEN\t3\t3\n";
+        assert_eq!(lookup(table, "a.x", "bhs", "GEN"), Some((0, 9)));
+        assert_eq!(lookup(table, "a.x", "bhs", "GEN|1"), Some((0, 4)));
+        assert_eq!(lookup(table, "a.x", "bhs", "GEN|10"), Some((7, 7)));
+        assert_eq!(lookup(table, "a.x", "bhs", "GEN|2"), Some((5, 6)));
+        assert_eq!(lookup(table, "a.x", "lxx", "GEN"), Some((0, 9)));
+        assert_eq!(lookup(table, "a.xy", "bhs", "GEN"), Some((3, 3)));
+        // The same table without its last newline.
+        let unterminated = &table[..table.len() - 1];
+        assert_eq!(lookup(unterminated, "a.xy", "bhs", "GEN"), Some((3, 3)));
+        assert_eq!(lookup(unterminated, "a.x", "bhs", "GEN"), Some((0, 9)));
+    }
+
+    #[test]
+    fn a_key_the_table_lacks_is_not_found() {
+        let table = b"a.x\tbhs\tGEN\t0\t9\na.x\tbhs\tGEN|1\t0\t4\n";
+        for (edition, tradition, reference) in [
+            ("a.x", "bhs", "GE"),
+            ("a.x", "bhs", "GEN|"),
+            ("a.x", "bhs", "GEN|11"),
+            ("a.x", "bh", "GEN"),
+            ("a", "bhs", "GEN"),
+            ("a.w", "bhs", "GEN"),
+            ("a.y", "bhs", "GEN"),
+            ("", "", ""),
+            // A key reaching into the line's numbers is not a key.
+            ("a.x", "bhs", "GEN\t0"),
+            ("a.x", "bhs\tGEN", "0"),
+        ] {
+            assert_eq!(
+                lookup(table, edition, tradition, reference),
+                None,
+                "{reference:?}"
+            );
+        }
+        assert_eq!(lookup(b"", "a.x", "bhs", "GEN"), None);
+    }
+
+    /// The table is read as the map it replaced was: only lines of five
+    /// fields count, in any order, and a key's later line stands.
+    #[test]
+    fn lines_are_read_as_the_map_read_them() {
+        let table = b"b\tbhs\tGEN\t5\t6\nshort\tline\t1\t2\na\tbhs\tGEN\t0\t9\none\ttoo\tmany\t1\t2\t3\n\nb\tbhs\tGEN\t7\t8\nc\tbhs\tGEN\tx\t4\n";
+        assert_eq!(lookup(table, "a", "bhs", "GEN"), Some((0, 9)));
+        assert_eq!(lookup(table, "b", "bhs", "GEN"), Some((7, 8)));
+        assert_eq!(lookup(table, "c", "bhs", "GEN"), Some((0, 4)));
+        assert_eq!(lookup(table, "short", "line", "1"), None);
+        assert_eq!(lookup(table, "one", "too", "many"), None);
+    }
+
+    /// Every line of the artifacts' table is found under its own key with its
+    /// own span. Needs the compiled artifacts and passes vacuously without.
+    #[test]
+    fn every_line_of_the_artifacts_table_is_found() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../data3/build/artifacts")
+            });
+        let Ok(table) = std::fs::read(dir.join("prefix.idx")) else {
+            return;
+        };
+        let slots = prefix_slots(&table).unwrap();
+        let mut lines = 0usize;
+        for line in table
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let text = std::str::from_utf8(line).unwrap();
+            let parts: Vec<&str> = text.split('\t').collect();
+            assert_eq!(parts.len(), 5, "{text}");
+            let expected = (parts[3].parse().unwrap(), parts[4].parse().unwrap());
+            assert_eq!(
+                prefix_lookup(&table, &slots, &key(parts[0], parts[1], parts[2])),
+                Some(expected),
+                "{text}"
+            );
+            lines += 1;
+        }
+        assert!(lines > 0);
     }
 }
