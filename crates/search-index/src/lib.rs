@@ -1398,6 +1398,8 @@ mod tests {
             rows.sort();
             rows
         };
+        // Postings stand in the order of feature, then value.
+        assert!(vocabulary.postings.windows(2).all(|two| two[0] < two[1]));
         // `case_` is reported as a query names it.
         assert_eq!(named(parsed), vec![("case".into(), "nom".into(), 2)]);
         assert_eq!(

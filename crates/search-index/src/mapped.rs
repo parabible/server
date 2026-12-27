@@ -174,16 +174,15 @@ impl Offsets {
         }
     }
 
-    /// Every key with its offset and length, in the file's order.
+    /// Every key with its offset and length, in no order that means
+    /// anything, as the map this replaced gave them.
     fn iter(&self) -> impl Iterator<Item = (&str, usize, usize)> + '_ {
-        let mut lines: Vec<u32> = self
+        let lines = self
             .slots
             .iter()
             .copied()
-            .filter(|offset| *offset != NO_LINE)
-            .collect();
-        lines.sort_unstable();
-        lines.into_iter().filter_map(|offset| {
+            .filter(|offset| *offset != NO_LINE);
+        lines.filter_map(|offset| {
             let (key, at, len) = Self::fields(Self::line_at(&self.table, offset))?;
             Some((
                 std::str::from_utf8(key).ok()?,
@@ -653,7 +652,8 @@ impl MappedIndex {
 pub struct Vocabulary {
     /// Feature names by dictionary index, as a query names them (`case`).
     pub features: Vec<String>,
-    /// (feature index, value) of each posting.
+    /// (feature index, value) of each posting, in that order: of two
+    /// postings of one feature, the lesser has the lesser value.
     pub postings: Vec<(usize, String)>,
     /// Edition id -> (posting, tokens of the edition carrying it). Postings
     /// the edition has no tokens in are left out.
@@ -691,19 +691,25 @@ impl MappedIndex {
             .max()
             .unwrap_or(0);
 
+        // By feature and then value, so that a posting's number says where
+        // its value stands among its feature's: whoever lists a feature's
+        // values in their order (after their counts, as `/v1/features` does)
+        // compares two numbers and no text.
+        let mut keyed: Vec<(usize, &str, usize, usize)> = self
+            .bitmap_idx
+            .iter()
+            .filter_map(|(key, offset, len)| {
+                let (feature, value) = key.strip_prefix('f')?.split_once(':')?;
+                let feature = feature.parse::<usize>().ok()?;
+                let named = !features.get(feature).is_none_or(String::is_empty);
+                named.then_some((feature, value, offset, len))
+            })
+            .collect();
+        keyed.sort_unstable();
+
         let mut postings = Vec::new();
         let mut counts = vec![Vec::new(); edition_count];
-        for (key, offset, len) in self.bitmap_idx.iter() {
-            let Some((feature, value)) = key.strip_prefix('f').and_then(|k| k.split_once(':'))
-            else {
-                continue;
-            };
-            let Ok(feature) = feature.parse::<usize>() else {
-                continue;
-            };
-            if features.get(feature).is_none_or(String::is_empty) {
-                continue;
-            }
+        for (feature, value, offset, len) in keyed {
             let Some(bytes) = self.bitmaps.get(offset..offset + len) else {
                 continue;
             };
@@ -824,10 +830,9 @@ mod offsets_tests {
         assert_eq!(table.get("f3:a"), Some((3, 4)));
         // A line of two fields is no record, as it never was.
         assert_eq!(table.get("short"), None);
-        assert_eq!(
-            table.iter().collect::<Vec<_>>(),
-            vec![("f3:a", 3, 4), ("f3:a\tb", 5, 6)]
-        );
+        let mut listed = table.iter().collect::<Vec<_>>();
+        listed.sort_unstable();
+        assert_eq!(listed, vec![("f3:a", 3, 4), ("f3:a\tb", 5, 6)]);
     }
 
     #[test]
@@ -877,6 +882,25 @@ mod offsets_tests {
             }
             assert_eq!(listed, read.len(), "{name}");
         }
+    }
+
+    /// The artifacts' postings are numbered by feature and then value, which
+    /// is what lets a list of a feature's values be ordered by number. Needs
+    /// the compiled artifacts and passes vacuously without.
+    #[test]
+    fn the_artifacts_postings_stand_in_the_order_of_their_values() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../data3/build/artifacts")
+            });
+        let Ok(index) = super::MappedIndex::open(&dir) else {
+            return;
+        };
+        let vocabulary = index.vocabulary();
+        assert!(!vocabulary.postings.is_empty());
+        assert!(vocabulary.postings.windows(2).all(|two| two[0] < two[1]));
     }
 
     #[test]

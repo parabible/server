@@ -362,11 +362,10 @@ impl SearchService {
         }
 
         let value = |posting: u32| vocabulary.postings[posting as usize].1.as_str();
-        let by_frequency = |a: &u32, b: &u32| {
-            summed[*b as usize]
-                .cmp(&summed[*a as usize])
-                .then_with(|| value(*a).cmp(value(*b)))
-        };
+        // Most frequent first, and of two as frequent the lesser value: the
+        // lesser posting, since a feature's postings are numbered in the
+        // order of their values (`Vocabulary::postings`).
+        let by_frequency = |posting: &u32| (std::cmp::Reverse(summed[*posting as usize]), *posting);
         let features = touched
             .into_iter()
             .zip(carriers)
@@ -379,11 +378,11 @@ impl SearchService {
                 // features have tens of thousands of values.
                 if postings.len() > limit {
                     if limit > 0 {
-                        postings.select_nth_unstable_by(limit - 1, by_frequency);
+                        postings.select_nth_unstable_by_key(limit - 1, by_frequency);
                     }
                     postings.truncate(limit);
                 }
-                postings.sort_unstable_by(by_frequency);
+                postings.sort_unstable_by_key(by_frequency);
                 FeatureVocabulary {
                     name: vocabulary.features[f].clone(),
                     editions: carriers,
