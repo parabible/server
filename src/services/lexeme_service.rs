@@ -1227,6 +1227,24 @@ fn sorted_counts(counts: HashMap<String, u32>, limit: usize) -> Vec<CountedValue
     out
 }
 
+/// Each cell contributes its token count once to each domain it names.
+fn domain_counts<'a>(
+    cells: impl IntoIterator<Item = (&'a str, u32)>,
+    sep: char,
+) -> HashMap<String, u32> {
+    let mut counts = HashMap::default();
+    let mut seen = HashSet::default();
+    for (cell, n) in cells {
+        seen.clear();
+        for code in cell.split(sep).map(str::trim) {
+            if !code.is_empty() && seen.insert(code) {
+                *counts.entry(code.to_string()).or_default() += n;
+            }
+        }
+    }
+    counts
+}
+
 fn sort_by_score(items: &mut [Collocate]) {
     items.sort_by(|a, b| {
         b.score
@@ -1540,15 +1558,11 @@ impl<'a> Ctx<'a> {
     /// Domain cells hold several codes (Louw-Nida: space-separated, SDBH:
     /// `|`-joined); count each code once per token.
     fn domain_codes(&self, fi: usize, sep: char, limit: usize) -> Vec<CountedValue> {
-        let mut counts: HashMap<String, u32> = HashMap::default();
-        for (vid, n) in self.value_id_counts(fi) {
-            if let Some(cell) = self.docs.feature_value(fi, vid) {
-                for code in cell.split(sep).map(str::trim).filter(|c| !c.is_empty()) {
-                    *counts.entry(code.to_string()).or_default() += n;
-                }
-            }
-        }
-        sorted_counts(counts, limit)
+        let cells = self
+            .value_id_counts(fi)
+            .into_iter()
+            .filter_map(|(vid, n)| self.docs.feature_value(fi, vid).map(|cell| (cell, n)));
+        sorted_counts(domain_counts(cells, sep), limit)
     }
 
     /// A key's tokens inside the scope; None when it has none there.
@@ -2440,8 +2454,27 @@ impl<'a> Ctx<'a> {
 
 #[cfg(test)]
 mod domain_tests {
-    use super::cells_by_code;
+    use super::{cells_by_code, domain_counts};
     use crate::artifacts::DocsIndex;
+
+    #[test]
+    fn a_repeated_domain_counts_once_per_token() {
+        // Five occurrences of עָנִי in the BHSA repeat the same SDBH code.
+        let counts = domain_counts(
+            [
+                ("Classes|Insignificant|Insignificant", 5),
+                ("Classes|Unsafe|Poor", 68),
+            ],
+            '|',
+        );
+        assert_eq!(counts["Insignificant"], 5);
+        assert_eq!(counts["Classes"], 73);
+
+        let counts = domain_counts([("1.1  2.2 1.1", 3), ("2.2 3.3", 2)], ' ');
+        assert_eq!(counts["1.1"], 3);
+        assert_eq!(counts["2.2"], 5);
+        assert!(!counts.contains_key(""));
+    }
 
     /// A code is given every cell that names it, no cell that does not, and
     /// each once in id order: what reading the whole dictionary for the code
