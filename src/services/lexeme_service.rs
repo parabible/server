@@ -1228,12 +1228,25 @@ impl<'a> Ctx<'a> {
         Some((ed, &ed.books[*b as usize], *c))
     }
 
+    /// How many of the occurrences carry each value of a feature, by the
+    /// value's id. A common word has a value to count for every occurrence,
+    /// so they are counted as the numbers the tokens hold and each value is
+    /// named once.
+    fn value_id_counts(&self, fi: usize) -> HashMap<u16, u32> {
+        let mut counts: HashMap<u16, u32> = HashMap::default();
+        for token in self.occ.iter() {
+            *counts
+                .entry(self.docs.token_feature_id(token, fi))
+                .or_default() += 1;
+        }
+        counts
+    }
+
     fn value_counts(&self, fi: usize, limit: usize) -> Vec<CountedValue> {
         let mut counts: HashMap<String, u32> = HashMap::default();
-        for token in self.occ.iter() {
-            let vid = self.docs.token_feature_id(token, fi);
+        for (vid, n) in self.value_id_counts(fi) {
             if let Some(value) = self.docs.feature_value(fi, vid) {
-                *counts.entry(value.to_string()).or_default() += 1;
+                *counts.entry(value.to_string()).or_default() += n;
             }
         }
         sorted_counts(counts, limit)
@@ -1492,11 +1505,10 @@ impl<'a> Ctx<'a> {
     /// `|`-joined); count each code once per token.
     fn domain_codes(&self, fi: usize, sep: char, limit: usize) -> Vec<CountedValue> {
         let mut counts: HashMap<String, u32> = HashMap::default();
-        for token in self.occ.iter() {
-            let vid = self.docs.token_feature_id(token, fi);
+        for (vid, n) in self.value_id_counts(fi) {
             if let Some(cell) = self.docs.feature_value(fi, vid) {
                 for code in cell.split(sep).map(str::trim).filter(|c| !c.is_empty()) {
-                    *counts.entry(code.to_string()).or_default() += 1;
+                    *counts.entry(code.to_string()).or_default() += n;
                 }
             }
         }
