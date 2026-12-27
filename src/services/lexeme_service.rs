@@ -2499,16 +2499,24 @@ mod domain_tests {
             let cells = cells_by_code(&docs, Some(fi), sep);
             assert!(!cells.is_empty(), "{feature}");
             for (code, naming) in &cells {
-                assert!(naming.windows(2).all(|two| two[0] < two[1]), "{code:?}");
+                let ordered = naming.windows(2).all(|two| two[0] < two[1]);
+                assert!(ordered, "{feature} {code:?}");
                 for vid in naming {
-                    let cell = docs.feature_value(fi, *vid);
-                    assert!(cell.is_some_and(|cell| names(cell, code)), "{code:?}");
+                    // An empty cell was never read, so it names nothing.
+                    let cell = docs.feature_value(fi, *vid).filter(|cell| !cell.is_empty());
+                    assert!(
+                        cell.is_some_and(|cell| names(cell, code)),
+                        "{feature} {code:?} {vid}"
+                    );
                 }
             }
             for (vid, cell) in docs.feature_values(fi) {
                 for code in cell.split(sep).map(str::trim) {
                     let naming = cells.get(code).map_or(&[][..], Vec::as_slice);
-                    assert!(naming.binary_search(&vid).is_ok(), "{feature} {code:?}");
+                    assert!(
+                        naming.binary_search(&vid).is_ok(),
+                        "{feature} {code:?} {vid}"
+                    );
                 }
             }
         }

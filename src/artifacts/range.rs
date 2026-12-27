@@ -1359,13 +1359,12 @@ mod references_tests {
         }
     }
 
-    /// Every reference the artifacts name is looked up as itself, so all of
-    /// them are found together, and none is when two of its parts are given
-    /// as one; a run of neighbours is found as comparing every reference
-    /// with them finds it. Needs the compiled artifacts and passes vacuously
-    /// without.
+    /// Every reference the artifacts name is looked up as itself; asked for
+    /// an eighth of them at a time, those are found and no other; and none
+    /// is found when two of its parts are given as one. Needs the compiled
+    /// artifacts and passes vacuously without.
     #[test]
-    fn every_reference_of_the_artifacts_is_found_as_comparing_finds_it() {
+    fn every_reference_of_the_artifacts_is_found_as_itself_and_no_other() {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| {
@@ -1376,20 +1375,34 @@ mod references_tests {
             return;
         };
         let lines: Vec<&str> = text.lines().collect();
-        let each: Vec<Vec<String>> = lines.iter().map(|line| split(line)).collect();
         let refs = References::open(&dir).unwrap();
         assert_eq!(refs.len(), lines.len());
 
-        // No two references are one line, so a candidate is at most one, and
-        // the one it is is its own.
+        // No two references are one line, so comparing parts finds a
+        // candidate in one place at most, and that place is its own.
         let mut seen = std::collections::HashSet::new();
-        for (id, (line, parts)) in lines.iter().zip(&each).enumerate() {
+        for (id, line) in lines.iter().enumerate() {
             assert!(seen.insert(*line), "{line:?} stands twice");
             if !line.is_empty() {
-                assert_eq!(refs.id(parts), Some(id as u32), "{line:?}");
+                assert_eq!(refs.id(&split(line)), Some(id as u32), "{line:?}");
             }
         }
-        assert!(refs.among(&each).iter().all(|found| *found));
+
+        const SHARE: usize = 8;
+        for first in 0..SHARE.min(lines.len()) {
+            let asked = |id: usize| id % SHARE == first;
+            let candidates: Vec<Vec<String>> = (first..lines.len())
+                .step_by(SHARE)
+                .map(|id| split(lines[id]))
+                .collect();
+            let found = refs.among(&candidates);
+            let wrong = (0..lines.len()).find(|id| found[*id] != asked(*id));
+            assert_eq!(
+                wrong.map(|id| lines[id]),
+                None,
+                "every {SHARE}th from {first}"
+            );
+        }
 
         let merged: Vec<Vec<String>> = lines
             .iter()
@@ -1397,16 +1410,8 @@ mod references_tests {
             .filter(|(_, rest)| rest.contains('|'))
             .map(|(book, rest)| vec![book.to_string(), rest.to_string()])
             .collect();
-        assert!(!refs.among(&merged).contains(&true));
-
-        for start in (0..each.len()).step_by(each.len() / 7 + 1) {
-            let candidates = &each[start..each.len().min(start + 12)];
-            assert_eq!(
-                refs.among(candidates),
-                compared(&lines, candidates),
-                "from {start}"
-            );
-        }
+        let found = refs.among(&merged).iter().position(|found| *found);
+        assert_eq!(found.map(|id| lines[id]), None, "found for merged parts");
     }
 
     #[test]
