@@ -437,6 +437,31 @@ struct ProfileTables {
     fi_pos: Option<usize>,
     fi_ln: Option<usize>,
     fi_sdbh: Option<usize>,
+    /// A Louw-Nida code -> the cells that name it, by their value ids.
+    ln_cells: HashMap<String, Vec<u16>>,
+    /// The same for an SDBH domain.
+    sdbh_cells: HashMap<String, Vec<u16>>,
+}
+
+/// A domain code -> the cells of its feature that name it, in the order of
+/// their ids. A cell is a list of codes and the postings are keyed by whole
+/// cell, so a profile wants every cell naming each of its codes, and used to
+/// read the whole dictionary once for each to find them.
+fn cells_by_code(
+    docs: &crate::artifacts::DocsIndex,
+    fi: Option<usize>,
+    sep: char,
+) -> HashMap<String, Vec<u16>> {
+    let mut cells: HashMap<String, Vec<u16>> = HashMap::default();
+    for (vid, cell) in fi.into_iter().flat_map(|fi| docs.feature_values(fi)) {
+        for code in cell.split(sep).map(str::trim) {
+            let naming = cells.entry(code.to_string()).or_default();
+            if naming.last() != Some(&vid) {
+                naming.push(vid);
+            }
+        }
+    }
+    cells
 }
 
 impl ProfileTables {
@@ -447,6 +472,15 @@ impl ProfileTables {
             "hbo" => self.fi_sdbh.map(|fi| (fi, '|')),
             _ => self.fi_ln.map(|fi| (fi, ' ')),
         }
+    }
+
+    /// The cells of a language's domain feature that name `code`.
+    fn domain_cells(&self, language: &str, code: &str) -> &[u16] {
+        let cells = match language {
+            "hbo" => &self.sdbh_cells,
+            _ => &self.ln_cells,
+        };
+        cells.get(code).map_or(&[], Vec::as_slice)
     }
 
     /// The spelling shown for a key wherever one label is needed.
@@ -1101,6 +1135,8 @@ fn build_tables(index: &SearchIndex, artifacts: &Artifacts) -> Result<ProfileTab
         fi_pos: docs.feature_index("part_of_speech"),
         fi_ln: docs.feature_index("louw_nida"),
         fi_sdbh: docs.feature_index("sdbh_domain"),
+        ln_cells: cells_by_code(docs, docs.feature_index("louw_nida"), ' '),
+        sdbh_cells: cells_by_code(docs, docs.feature_index("sdbh_domain"), '|'),
     })
 }
 
@@ -2350,11 +2386,13 @@ impl<'a> Ctx<'a> {
                         // code contributes; the postings are keyed by whole cell.
                         let feature = self.docs.feature_name(fi)?;
                         let mut tokens = RoaringBitmap::new();
-                        for (_, cell) in self.docs.feature_values(fi) {
-                            if cell.split(sep).any(|c| c.trim() == code.value) {
-                                if let Some(posting) = self.mapped.feature_tokens(feature, cell) {
-                                    tokens |= posting;
-                                }
+                        for &cell in self.tables.domain_cells(self.language, &code.value) {
+                            let posting = self
+                                .docs
+                                .feature_value(fi, cell)
+                                .and_then(|cell| self.mapped.feature_tokens(feature, cell));
+                            if let Some(posting) = posting {
+                                tokens |= posting;
                             }
                         }
                         tokens &= self.scope_tokens;
@@ -2397,5 +2435,48 @@ impl<'a> Ctx<'a> {
             family: self.family(),
             domains,
         }
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::cells_by_code;
+    use crate::artifacts::DocsIndex;
+
+    /// Every code names the cells that reading the whole dictionary for it
+    /// finds, and a code no cell names has none. Needs the compiled
+    /// artifacts and passes vacuously without.
+    #[test]
+    fn a_code_names_the_cells_a_reading_of_them_all_finds() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../data3/build/artifacts")
+            });
+        let Ok(docs) = DocsIndex::open(&dir) else {
+            return;
+        };
+        for (feature, sep) in [("louw_nida", ' '), ("sdbh_domain", '|')] {
+            let Some(fi) = docs.feature_index(feature) else {
+                continue;
+            };
+            let read = |code: &str| -> Vec<u16> {
+                docs.feature_values(fi)
+                    .filter(|(_, cell)| cell.split(sep).any(|c| c.trim() == code))
+                    .map(|(vid, _)| vid)
+                    .collect()
+            };
+            let cells = cells_by_code(&docs, Some(fi), sep);
+            assert!(!cells.is_empty(), "{feature}");
+            for (code, naming) in &cells {
+                assert_eq!(naming, &read(code), "{feature} {code:?}");
+            }
+            for code in ["", " ", "nope", "33", "33.9 ", "|", "a|b"] {
+                let named = cells.get(code).cloned().unwrap_or_default();
+                assert_eq!(named, read(code), "{feature} {code:?}");
+            }
+        }
+        assert!(cells_by_code(&docs, None, ' ').is_empty());
     }
 }
