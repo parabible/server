@@ -61,9 +61,12 @@ impl AppState {
             ),
         };
         // Rendering groups take about half a second to derive from the
-        // alignment; do it now rather than on the first profile.
+        // alignment; do it now rather than on the first profile. The
+        // lexemes' order, ten milliseconds, likewise before the first
+        // headword is looked up by prefix.
         let warm = Arc::clone(&artifacts);
         std::thread::spawn(move || {
+            warm.lexicon.warm();
             let started = std::time::Instant::now();
             let groups = warm.rendering_groups();
             tracing::info!(

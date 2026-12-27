@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use memmap2::Mmap;
 use parabible_search_index::dictionary::Dictionary;
@@ -69,6 +70,9 @@ pub struct LexiconIndex {
     lexicon_slugs: Vec<String>,
     /// `lexemes.txt`: a lexeme's spelling by its id, and back.
     lexemes: Dictionary,
+    /// The lexemes' ids in the order of their spellings, the empty slot left
+    /// out: what a lookup by prefix walks (`by_spelling`).
+    by_spelling: OnceLock<Vec<u32>>,
     /// `lexanchors.txt`: an anchor's id by its number, never asked for by name.
     anchors: Dictionary,
     corpus_ids: HashMap<String, u16>,
@@ -155,6 +159,7 @@ impl LexiconIndex {
             norm: mmap(dir, "lexnorm.bin")?,
             lexicon_slugs: read_lines(dir, "lexslugs.txt")?,
             lexemes: super::dictionary(dir, "lexemes.txt", super::named)?,
+            by_spelling: OnceLock::new(),
             anchors: super::dictionary(dir, "lexanchors.txt", |_, _| false)?,
             corpus_ids,
         })
@@ -346,6 +351,43 @@ impl LexiconIndex {
         self.refs_from(&self.lex_data, start, count, lexicons)
     }
 
+    /// The lexemes' ids in the order of their spellings, and of their ids
+    /// where a spelling stands twice; the empty slot is left out. Sorted
+    /// once, as the server starts (`warm`): every lookup by prefix used to
+    /// read all 51,000 spellings and sort the ones it kept, which for a
+    /// short prefix is most of this.
+    fn by_spelling(&self) -> &[u32] {
+        self.by_spelling.get_or_init(|| {
+            let mut spelled: Vec<(&str, u32)> = self
+                .lexemes
+                .iter()
+                .enumerate()
+                .filter(|(_, spelling)| !spelling.is_empty())
+                .map(|(id, spelling)| (spelling, id as u32))
+                .collect();
+            spelled.sort_unstable();
+            spelled.into_iter().map(|(_, id)| id).collect()
+        })
+    }
+
+    /// Sort the lexemes by spelling now, so that no lookup by prefix does.
+    pub fn warm(&self) {
+        self.by_spelling();
+    }
+
+    /// The lexemes whose spelling starts with `prefix`, in the order of
+    /// their spellings. They stand together in that order, from the first
+    /// spelling that is not less than the prefix.
+    fn spelled_from<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, u32)> + 'a {
+        let ordered = self.by_spelling();
+        let spelling = |id: u32| self.lexemes.get(id).unwrap_or("");
+        let first = ordered.partition_point(|id| spelling(*id) < prefix);
+        ordered[first..]
+            .iter()
+            .map(move |id| (spelling(*id), *id))
+            .take_while(move |(spelling, _)| spelling.starts_with(prefix))
+    }
+
     /// Normalized headwords starting with `prefix`, in normalized order.
     pub fn headwords_by_prefix(
         &self,
@@ -353,17 +395,8 @@ impl LexiconIndex {
         prefix: &str,
         limit: u32,
     ) -> Vec<Headword> {
-        let mut matches: Vec<(&str, u32)> = self
-            .lexemes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.is_empty() && s.starts_with(prefix))
-            .map(|(i, s)| (s, i as u32))
-            .collect();
-        matches.sort_by(|a, b| a.0.cmp(b.0));
-
         let mut out = Vec::new();
-        for (normalized, key) in matches {
+        for (normalized, key) in self.spelled_from(prefix) {
             let Some((start, count)) = Self::csr_span(&self.lex_keys, GROUP_NORMALIZED, key) else {
                 continue;
             };
@@ -494,5 +527,69 @@ impl LexiconIndex {
         let prev = if at > block_start { nav(at - 1) } else { None };
         let next = nav(at + 1);
         (prev, next)
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::LexiconIndex;
+
+    /// A prefix finds the spellings a reading of every one of them finds,
+    /// in the order sorting those gave. Needs the compiled artifacts and
+    /// passes vacuously without.
+    #[test]
+    fn a_prefix_finds_what_reading_every_spelling_finds() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../data3/build/artifacts")
+            });
+        let Ok(lexicon) = LexiconIndex::open(&dir) else {
+            return;
+        };
+        let read = |prefix: &str| -> Vec<(&str, u32)> {
+            let mut matches: Vec<(&str, u32)> = lexicon
+                .lexemes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_empty() && s.starts_with(prefix))
+                .map(|(i, s)| (s, i as u32))
+                .collect();
+            matches.sort_by(|a, b| a.0.cmp(b.0));
+            matches
+        };
+        assert!(!read("").is_empty());
+
+        // Every spelling's first character, first two, and whole; then
+        // prefixes before the first spelling, after the last, and between.
+        let mut prefixes: Vec<String> = vec![String::new()];
+        for spelling in lexicon.lexemes.iter().step_by(97) {
+            let mut ends = spelling.char_indices().map(|(at, c)| at + c.len_utf8());
+            prefixes.extend(ends.by_ref().take(2).map(|end| spelling[..end].to_string()));
+            prefixes.push(spelling.to_string());
+            prefixes.push(format!("{spelling}\u{0}"));
+        }
+        for odd in [
+            "\u{0}",
+            " ",
+            "..",
+            "a",
+            "zzz",
+            "α",
+            "λογ",
+            "א",
+            "שמע",
+            "\u{10ffff}",
+        ] {
+            prefixes.push(odd.to_string());
+        }
+        for prefix in &prefixes {
+            assert_eq!(
+                lexicon.spelled_from(prefix).collect::<Vec<_>>(),
+                read(prefix),
+                "{prefix:?}"
+            );
+        }
     }
 }
