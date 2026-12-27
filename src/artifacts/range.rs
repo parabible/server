@@ -309,6 +309,33 @@ impl References {
         self.lines.id(&parts.join("|"))
     }
 
+    /// Which references are one of these, by id: the ones whose parts are a
+    /// candidate's parts, each found by its line rather than by comparing
+    /// every reference with every candidate. A book goes by several tokens
+    /// and a candidate is made for each, so there are a dozen of them to
+    /// 63,000 references.
+    ///
+    /// A line is its parts with a bar between them, so the candidate's line
+    /// is its parts joined, unless one of them has a bar of its own
+    /// (`range=EST 10|3 a` reads `10|3` as one part): such a candidate is
+    /// no reference, though its joined text may be one's line. A candidate
+    /// of no parts is the empty slot.
+    fn among(&self, candidates: &[Vec<String>]) -> Vec<bool> {
+        let mut among = vec![false; self.len()];
+        for parts in candidates {
+            if parts.is_empty() {
+                for (found, book) in among.iter_mut().zip(&self.book_of) {
+                    *found |= *book == NO_BOOK;
+                }
+            } else if !parts.iter().any(|part| part.contains('|')) {
+                if let Some(found) = self.id(parts).and_then(|id| among.get_mut(id as usize)) {
+                    *found = true;
+                }
+            }
+        }
+        among
+    }
+
     /// The numbers of the books these tokens name, for `book` to be
     /// compared with. A token that is no reference's book has none.
     fn books(&self, tokens: &[String]) -> Vec<u32> {
@@ -351,17 +378,6 @@ impl References {
             _ => *ends.get(k - 1)? as usize + 1,
         };
         line.get(start..*ends.get(k)? as usize)
-    }
-
-    /// A reference's parts in order; none for an id out of range.
-    fn parts(&self, id: u32) -> impl Iterator<Item = &str> + '_ {
-        let (line, ends) = self.cut(id).unwrap_or(("", &[]));
-        let mut start = 0;
-        ends.iter().map(move |end| {
-            let part = line.get(start..*end as usize).unwrap_or("");
-            start = *end as usize + 1;
-            part
-        })
     }
 
     /// A reference's parts, each its own string; `None` for an id out of
@@ -767,13 +783,16 @@ impl RangeIndex {
                 SearchRangeClause::ChapterLabel { chapter_label, .. } => {
                     in_books() && self.refs.part(id, 1) == Some(chapter_label.as_str())
                 }
-                SearchRangeClause::Exact { references } => references
-                    .iter()
-                    .any(|candidate| candidate.iter().map(String::as_str).eq(self.refs.parts(id))),
-                SearchRangeClause::Corpus { .. } | SearchRangeClause::VerseRange { .. } => false,
+                SearchRangeClause::Exact { .. }
+                | SearchRangeClause::Corpus { .. }
+                | SearchRangeClause::VerseRange { .. } => false,
             }
         };
-        let matching_refs: Vec<bool> = (0..self.refs.len() as u32).map(matches_reference).collect();
+        let matching_refs: Vec<bool> = match clause {
+            // References named whole are looked up, not looked for.
+            SearchRangeClause::Exact { references } => self.refs.among(references),
+            _ => (0..self.refs.len() as u32).map(matches_reference).collect(),
+        };
 
         // Every label clause names its books, and the prefix table knows the
         // first and last position each book occupies in a spine. Walking only
@@ -1279,7 +1298,6 @@ mod references_tests {
         for (id, line) in LINES.iter().enumerate() {
             let (id, expected) = (id as u32, split(line));
             assert_eq!(refs.owned(id), Some(expected.clone()), "{line:?}");
-            assert_eq!(refs.parts(id).collect::<Vec<_>>(), expected, "{line:?}");
             for k in 0..expected.len() + 2 {
                 assert_eq!(
                     refs.part(id, k),
@@ -1294,10 +1312,93 @@ mod references_tests {
         let past = LINES.len() as u32;
         assert_eq!(refs.owned(past), None);
         assert_eq!(refs.part(past, 0), None);
-        assert_eq!(refs.parts(past).count(), 0);
         assert_eq!(refs.book(past), NO_BOOK);
         assert_eq!(refs.id(&["GEN".to_string(), "3".to_string()]), None);
         assert_eq!(refs.id(&[]), None);
+    }
+
+    /// The references a comparison of each one's parts with every candidate
+    /// finds, which is how a range naming a reference whole was read.
+    fn compared(lines: &[&str], candidates: &[Vec<String>]) -> Vec<bool> {
+        lines
+            .iter()
+            .map(|line| candidates.contains(&split(line)))
+            .collect()
+    }
+
+    #[test]
+    fn a_candidate_is_found_where_comparing_parts_finds_it() {
+        let refs = references();
+        let parts = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let mut each: Vec<Vec<String>> = LINES.iter().map(|line| split(line)).collect();
+        each.extend([
+            // Joined, these are lines; in parts they are no reference.
+            parts(&["GEN|1"]),
+            parts(&["GEN", "1|2"]),
+            parts(&["GEN|1", "2"]),
+            parts(&["EXO", "1|2", "a"]),
+            parts(&["a|", "b"]),
+            parts(&["a", "|b"]),
+            parts(&["|x"]),
+            parts(&["a|"]),
+            parts(&["|"]),
+            // Lines' beginnings and no line at all.
+            parts(&[""]),
+            parts(&["", ""]),
+            parts(&["GEN", ""]),
+            parts(&["GEN", "1", "2", "a"]),
+            parts(&["GEN", "3"]),
+            parts(&["LEV"]),
+        ]);
+        for candidate in &each {
+            let one = std::slice::from_ref(candidate);
+            assert_eq!(refs.among(one), compared(&LINES, one), "{candidate:?}");
+        }
+        for some in [&each[..], &each[1..4], &each[10..], &[]] {
+            assert_eq!(refs.among(some), compared(&LINES, some));
+        }
+    }
+
+    /// Every reference the artifacts name is found as itself and as no
+    /// other, alone and beside its neighbours, and stays unfound when two of
+    /// its parts are given as one. Needs the compiled artifacts and passes
+    /// vacuously without.
+    #[test]
+    fn every_reference_of_the_artifacts_is_found_as_comparing_finds_it() {
+        let dir = std::env::var("PB3_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../data3/build/artifacts")
+            });
+        let Ok(text) = std::fs::read_to_string(dir.join("refs.txt")) else {
+            return;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let refs = References::open(&dir).unwrap();
+        assert_eq!(refs.len(), lines.len());
+
+        // No two references are one line, so a candidate is at most one.
+        let mut seen = std::collections::HashSet::new();
+        for line in &lines {
+            assert!(seen.insert(*line), "{line:?} stands twice");
+        }
+        for (id, line) in lines.iter().enumerate() {
+            let found = refs.among(&[split(line)]);
+            assert_eq!(found.iter().filter(|found| **found).count(), 1, "{line:?}");
+            assert!(found[id], "{line:?}");
+            if let Some((book, rest)) = line.split_once('|') {
+                if rest.contains('|') {
+                    let merged = vec![book.to_string(), rest.to_string()];
+                    assert!(!refs.among(&[merged]).contains(&true), "{line:?}");
+                }
+            }
+        }
+        for window in [0..40, 1000..1012, lines.len() - 25..lines.len()] {
+            let candidates: Vec<Vec<String>> =
+                lines[window].iter().map(|line| split(line)).collect();
+            assert_eq!(refs.among(&candidates), compared(&lines, &candidates));
+        }
     }
 
     #[test]
