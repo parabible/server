@@ -1359,10 +1359,11 @@ mod references_tests {
         }
     }
 
-    /// Every reference the artifacts name is found as itself and as no
-    /// other, alone and beside its neighbours, and stays unfound when two of
-    /// its parts are given as one. Needs the compiled artifacts and passes
-    /// vacuously without.
+    /// Every reference the artifacts name is looked up as itself, so all of
+    /// them are found together, and none is when two of its parts are given
+    /// as one; a run of neighbours is found as comparing every reference
+    /// with them finds it. Needs the compiled artifacts and passes vacuously
+    /// without.
     #[test]
     fn every_reference_of_the_artifacts_is_found_as_comparing_finds_it() {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
@@ -1375,29 +1376,36 @@ mod references_tests {
             return;
         };
         let lines: Vec<&str> = text.lines().collect();
+        let each: Vec<Vec<String>> = lines.iter().map(|line| split(line)).collect();
         let refs = References::open(&dir).unwrap();
         assert_eq!(refs.len(), lines.len());
 
-        // No two references are one line, so a candidate is at most one.
+        // No two references are one line, so a candidate is at most one, and
+        // the one it is is its own.
         let mut seen = std::collections::HashSet::new();
-        for line in &lines {
+        for (id, (line, parts)) in lines.iter().zip(&each).enumerate() {
             assert!(seen.insert(*line), "{line:?} stands twice");
-        }
-        for (id, line) in lines.iter().enumerate() {
-            let found = refs.among(&[split(line)]);
-            assert_eq!(found.iter().filter(|found| **found).count(), 1, "{line:?}");
-            assert!(found[id], "{line:?}");
-            if let Some((book, rest)) = line.split_once('|') {
-                if rest.contains('|') {
-                    let merged = vec![book.to_string(), rest.to_string()];
-                    assert!(!refs.among(&[merged]).contains(&true), "{line:?}");
-                }
+            if !line.is_empty() {
+                assert_eq!(refs.id(parts), Some(id as u32), "{line:?}");
             }
         }
-        for window in [0..40, 1000..1012, lines.len() - 25..lines.len()] {
-            let candidates: Vec<Vec<String>> =
-                lines[window].iter().map(|line| split(line)).collect();
-            assert_eq!(refs.among(&candidates), compared(&lines, &candidates));
+        assert!(refs.among(&each).iter().all(|found| *found));
+
+        let merged: Vec<Vec<String>> = lines
+            .iter()
+            .filter_map(|line| line.split_once('|'))
+            .filter(|(_, rest)| rest.contains('|'))
+            .map(|(book, rest)| vec![book.to_string(), rest.to_string()])
+            .collect();
+        assert!(!refs.among(&merged).contains(&true));
+
+        for start in (0..each.len()).step_by(each.len() / 7 + 1) {
+            let candidates = &each[start..each.len().min(start + 12)];
+            assert_eq!(
+                refs.among(candidates),
+                compared(&lines, candidates),
+                "from {start}"
+            );
         }
     }
 

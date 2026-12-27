@@ -2443,9 +2443,9 @@ mod domain_tests {
     use super::cells_by_code;
     use crate::artifacts::DocsIndex;
 
-    /// Every code names the cells that reading the whole dictionary for it
-    /// finds, and a code no cell names has none. Needs the compiled
-    /// artifacts and passes vacuously without.
+    /// A code is given every cell that names it, no cell that does not, and
+    /// each once in id order: what reading the whole dictionary for the code
+    /// finds. Needs the compiled artifacts and passes vacuously without.
     #[test]
     fn a_code_names_the_cells_a_reading_of_them_all_finds() {
         let dir = std::env::var("PB3_ARTIFACT_DIR")
@@ -2461,20 +2461,22 @@ mod domain_tests {
             let Some(fi) = docs.feature_index(feature) else {
                 continue;
             };
-            let read = |code: &str| -> Vec<u16> {
-                docs.feature_values(fi)
-                    .filter(|(_, cell)| cell.split(sep).any(|c| c.trim() == code))
-                    .map(|(vid, _)| vid)
-                    .collect()
-            };
+            // How a cell was asked whether it names a code.
+            let names = |cell: &str, code: &str| cell.split(sep).any(|c| c.trim() == code);
             let cells = cells_by_code(&docs, Some(fi), sep);
             assert!(!cells.is_empty(), "{feature}");
             for (code, naming) in &cells {
-                assert_eq!(naming, &read(code), "{feature} {code:?}");
+                assert!(naming.windows(2).all(|two| two[0] < two[1]), "{code:?}");
+                for vid in naming {
+                    let cell = docs.feature_value(fi, *vid);
+                    assert!(cell.is_some_and(|cell| names(cell, code)), "{code:?}");
+                }
             }
-            for code in ["", " ", "nope", "33", "33.9 ", "|", "a|b"] {
-                let named = cells.get(code).cloned().unwrap_or_default();
-                assert_eq!(named, read(code), "{feature} {code:?}");
+            for (vid, cell) in docs.feature_values(fi) {
+                for code in cell.split(sep).map(str::trim) {
+                    let naming = cells.get(code).map_or(&[][..], Vec::as_slice);
+                    assert!(naming.binary_search(&vid).is_ok(), "{feature} {code:?}");
+                }
             }
         }
         assert!(cells_by_code(&docs, None, ' ').is_empty());
