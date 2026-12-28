@@ -37,7 +37,7 @@ utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], default-features = false }
 axum = "0.8.8"
 memmap2 = "0.9.11"
-roaring = "0.10"
+roaring = "0.12"
 unicode-normalization = "0.1.25"
 rustybuzz = "0.20.1"
 tiny-skia = "0.12.0"
