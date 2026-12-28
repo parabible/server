@@ -8,6 +8,6 @@ rust-version = "1.100"
 [dependencies]
 croaring = "=2.6.0"
 memmap2 = "0.9"
-roaring = "0.10"
+roaring = "0.12"
 rustc-hash = "2.1.1"
 thiserror = "2.0"
